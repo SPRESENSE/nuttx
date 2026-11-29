@@ -66,6 +66,11 @@ static int msync_rammap(FAR struct mm_map_entry_s *entry, FAR void *start,
   off_t fpos;
   off_t opos;
 
+  if ((entry->prot & PROT_WRITE) == 0)
+    {
+      return OK;
+    }
+
   offset = (uintptr_t)start - (uintptr_t)entry->vaddr;
   if (length > entry->length - offset)
     {
@@ -107,6 +112,13 @@ static int msync_rammap(FAR struct mm_map_entry_s *entry, FAR void *start,
           continue;
         }
 
+      if (nwrite == 0)
+        {
+          ferr("ERROR: Write made no progress\n");
+          nwrite = -EIO;
+          break;
+        }
+
       /* Increment number of bytes written */
 
       wrbuffer += nwrite;
@@ -139,7 +151,7 @@ static int unmap_rammap(FAR struct task_group_s *group,
   FAR struct file *filep = (FAR void *)((uintptr_t)entry->priv.p & ~3);
   enum mm_map_type_e type =
                     (enum mm_map_type_e)((uintptr_t)entry->priv.p & 3);
-  FAR void *newaddr = NULL;
+  FAR void *newaddr = entry->vaddr;
   off_t offset;
   int ret = OK;
 
@@ -259,8 +271,22 @@ int rammap(FAR struct file *filep, FAR struct mm_map_entry_s *entry,
   size_t length = entry->length;
 
   ret = file_ioctl(filep, BIOC_XIPBASE, (unsigned long)&entry->vaddr);
-  if (ret == OK)
+  if (ret == OK &&
+      ((entry->flags & MAP_PRIVATE) == 0 || (entry->prot & PROT_WRITE) == 0))
     {
+      if (entry->offset < 0)
+        {
+          return -EINVAL;
+        }
+
+      if ((uintmax_t)entry->offset >
+          UINTPTR_MAX - (uintptr_t)entry->vaddr)
+        {
+          return -EOVERFLOW;
+        }
+
+      entry->vaddr = (FAR void *)((uintptr_t)entry->vaddr +
+                                  (uintptr_t)entry->offset);
       type = MAP_XIP;
       goto out;
     }
@@ -353,7 +379,12 @@ int rammap(FAR struct file *filep, FAR struct mm_map_entry_s *entry,
   /* Zero any memory beyond the amount read from the file */
 
   memset(rdbuffer, 0, length);
-  file_seek(filep, opos, SEEK_SET);
+  fpos = file_seek(filep, opos, SEEK_SET);
+  if (fpos < 0)
+    {
+      ret = fpos;
+      goto errout_with_region;
+    }
 
   /* Add the buffer to the list of regions */
 

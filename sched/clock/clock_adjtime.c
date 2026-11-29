@@ -38,6 +38,7 @@
 #include <nuttx/arch.h>
 #include <nuttx/spinlock.h>
 #include <nuttx/fs/fs.h>
+#include <nuttx/hrtimer.h>
 #include <nuttx/timers/ptp_clock.h>
 
 #include "clock/clock.h"
@@ -53,7 +54,7 @@
 /* CLOCK_TIMEKEEPING provides its own software-based adjtime(). */
 
 #ifndef CONFIG_CLOCK_TIMEKEEPING
-static struct wdog_s g_adjtime_wdog;
+static hrtimer_t g_adjtime_timer;
 static long g_adjtime_ppb;
 static spinlock_t g_adjtime_lock = SP_UNLOCKED;
 
@@ -63,54 +64,54 @@ static spinlock_t g_adjtime_lock = SP_UNLOCKED;
 
 /* Restore default rate after adjustment period expires */
 
-static void adjtime_wdog_callback(wdparm_t arg)
+static uint64_t adjtime_timer_callback(FAR const hrtimer_t *timer,
+                                       uint64_t expired)
 {
-  irqstate_t flags;
+  irqstate_t flags = spin_lock_irqsave(&g_adjtime_lock);
 
-  UNUSED(arg);
-
-  flags = spin_lock_irqsave(&g_adjtime_lock);
-
+  if (g_adjtime_ppb != 0)
+    {
 #ifdef CONFIG_ARCH_HAVE_ADJTIME
-  up_adjtime(0);
+      up_adjtime(0);
 #endif
 
 #ifdef CONFIG_RTC_ADJTIME
-  up_rtc_adjtime(0);
+      up_rtc_adjtime(0);
 #endif
 
-  g_adjtime_ppb = 0;
+      g_adjtime_ppb = 0;
+    }
+
   spin_unlock_irqrestore(&g_adjtime_lock, flags);
+  return 0;
 }
 
 /* Query remaining adjustment in microseconds */
 
 static long long adjtime_remaining_usec(void)
 {
-  return (long long)g_adjtime_ppb
-    * TICK2MSEC(wd_gettime(&g_adjtime_wdog))
-    / (MSEC_PER_SEC * NSEC_PER_USEC);
+  return g_adjtime_ppb * hrtimer_gettime(&g_adjtime_timer) /
+         NSEC_PER_SEC / NSEC_PER_USEC;
 }
 
 /* Start new adjustment period */
 
-static int adjtime_start(long long adjust_usec)
+static int adjtime_start(long long adjust_us)
 {
+  long long ppb_limit = CONFIG_CLOCK_ADJTIME_SLEWLIMIT_PPM * 1000ll;
   long long ppb;
-  long long ppb_limit;
   irqstate_t flags;
   int ret = OK;
 
-  /* Calculate rate adjustmend to get adjust_usec change over the
-   * CONFIG_CLOCK_ADJTIME_PERIOD_MS.
+  /* Calculate rate adjustment to apply adjust_us over the
+   * CONFIG_CLOCK_ADJTIME_PERIOD_NS.
    */
 
-  ppb = adjust_usec * NSEC_PER_USEC;
-  ppb = ppb * MSEC_PER_SEC / CONFIG_CLOCK_ADJTIME_PERIOD_MS;
+  ppb = adjust_us * NSEC_PER_USEC * NSEC_PER_SEC /
+        CONFIG_CLOCK_ADJTIME_PERIOD_NS;
 
   /* Limit to maximum rate adjustment */
 
-  ppb_limit = CONFIG_CLOCK_ADJTIME_SLEWLIMIT_PPM * 1000;
   if (ppb > ppb_limit)
     {
       ppb = ppb_limit;
@@ -138,12 +139,12 @@ static int adjtime_start(long long adjust_usec)
 
   if (g_adjtime_ppb != 0)
     {
-      wd_start(&g_adjtime_wdog, MSEC2TICK(CONFIG_CLOCK_ADJTIME_PERIOD_MS),
-               adjtime_wdog_callback, 0);
+      hrtimer_start(&g_adjtime_timer, adjtime_timer_callback,
+                    CONFIG_CLOCK_ADJTIME_PERIOD_NS, HRTIMER_MODE_REL);
     }
   else
     {
-      wd_cancel(&g_adjtime_wdog);
+      hrtimer_cancel(&g_adjtime_timer);
     }
 
   spin_unlock_irqrestore_nopreempt(&g_adjtime_lock, flags);
@@ -198,9 +199,9 @@ int adjtime(FAR const struct timeval *delta, FAR struct timeval *olddelta)
 
   if (olddelta)
     {
-      adjust_usec_old = adjtime_remaining_usec();
+      adjust_usec_old   = adjtime_remaining_usec();
       olddelta->tv_sec  = adjust_usec_old / USEC_PER_SEC;
-      olddelta->tv_usec = adjust_usec_old;
+      olddelta->tv_usec = adjust_usec_old % USEC_PER_SEC;
     }
 
   if (delta)

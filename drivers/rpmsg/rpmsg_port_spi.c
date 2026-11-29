@@ -30,6 +30,7 @@
 
 #include <nuttx/lib/xorsum.h>
 #include <nuttx/nuttx.h>
+#include <nuttx/clock.h>
 #include <nuttx/kmalloc.h>
 #include <nuttx/kthread.h>
 #include <nuttx/power/pm.h>
@@ -97,6 +98,7 @@ struct rpmsg_port_spi_s
   FAR struct rpmsg_port_header_s *rxhdr;
 
   rpmsg_port_rx_cb_t             rxcb;
+  pid_t                          tid;
   volatile uint8_t               state;
   spinlock_t                     lock;
 #ifdef CONFIG_PM
@@ -113,7 +115,18 @@ struct rpmsg_port_spi_s
   uint16_t                       rxavail;
   uint16_t                       rxthres;
 
+  /* Count of consecutive rx errors, latched for recovery logging */
+
+  uint16_t                       rxerr_count;
+
   atomic_t                       transferring;
+
+  /* Debug counters to locate a stalled exchange from a single dump */
+
+  uint32_t                       sreq_count;
+  uint32_t                       exchange_count;
+  uint32_t                       complete_count;
+  clock_t                        complete_tick;
 };
 
 /****************************************************************************
@@ -124,6 +137,7 @@ static void rpmsg_port_spi_notify_tx_ready(FAR struct rpmsg_port_s *port);
 static void rpmsg_port_spi_notify_rx_free(FAR struct rpmsg_port_s *port);
 static void rpmsg_port_spi_register_cb(FAR struct rpmsg_port_s *port,
                                        rpmsg_port_rx_cb_t callback);
+static void rpmsg_port_spi_dump(FAR struct rpmsg_port_s *port, bool verbose);
 
 /****************************************************************************
  * Private Data
@@ -135,6 +149,7 @@ static const struct rpmsg_port_ops_s g_rpmsg_port_spi_ops =
   rpmsg_port_spi_notify_rx_free,
   NULL,
   rpmsg_port_spi_register_cb,
+  rpmsg_port_spi_dump,
 };
 
 /****************************************************************************
@@ -175,7 +190,7 @@ static void rpmsg_port_spi_pm_callback(wdparm_t arg)
   if (count > 0 && atomic_read(&rpspi->transferring) == 0 &&
       rpmsg_port_queue_nused(&rpspi->port.txq) == 0 &&
       rpmsg_port_queue_nused(&rpspi->port.rxq) == 0 &&
-      !rpmsg_port_retx_is_pending(&rpspi->port))
+      rpmsg_port_retx_is_empty(&rpspi->port))
     {
       pm_wakelock_relax(&rpspi->wakelock);
     }
@@ -270,6 +285,48 @@ static void rpmsg_port_spi_register_cb(FAR struct rpmsg_port_s *port,
 }
 
 /****************************************************************************
+ * Name: rpmsg_port_spi_dump
+ ****************************************************************************/
+
+static void rpmsg_port_spi_dump(FAR struct rpmsg_port_s *port, bool verbose)
+{
+  FAR struct rpmsg_port_spi_s *rpspi =
+    container_of(port, struct rpmsg_port_spi_s, port);
+  bool mreqval = false;
+  bool sreqval = false;
+
+  IOEXP_READPIN(rpspi->ioe, rpspi->mreq, &mreqval);
+  IOEXP_READPIN(rpspi->ioe, rpspi->sreq, &sreqval);
+
+  _emerg("Dump rpmsg port spi master:\n");
+  _emerg("state: %u shutdown: %d transferring: %" PRId32 "\n",
+         rpspi->state, rpspi->shutdown,
+         atomic_read(&rpspi->transferring));
+  _emerg("txavail: %u rxavail: %u rxthres: %u\n",
+         rpspi->txavail, rpspi->rxavail, rpspi->rxthres);
+  _emerg("mreq pin: %u level: %d sreq pin: %u level: %d\n",
+         rpspi->mreq, mreqval, rpspi->sreq, sreqval);
+  _emerg("freq: %" PRIu32 " devid: %" PRIu32 " nbits: %d\n",
+         rpspi->freq, rpspi->devid, rpspi->nbits);
+  _emerg("cmdhdr: %p txhdr: %p rxhdr: %p\n",
+         rpspi->cmdhdr, rpspi->txhdr, rpspi->rxhdr);
+  _emerg("sreq: %" PRIu32 " exchange: %" PRIu32 " complete: %" PRIu32
+         " last complete: %" PRIu32 " ms ago\n",
+         rpspi->sreq_count, rpspi->exchange_count, rpspi->complete_count,
+         (uint32_t)TICK2MSEC(clock_systime_ticks() - rpspi->complete_tick));
+
+  if (rpspi->tid != 0)
+    {
+      _emerg("Dump rpmsg-spi thread: %d\n", rpspi->tid);
+      sched_dumpstack(rpspi->tid);
+    }
+  else
+    {
+      _emerg("rpmsg-spi thread not running\n");
+    }
+}
+
+/****************************************************************************
  * Name: rpmsg_port_spi_exchange
  ****************************************************************************/
 
@@ -304,23 +361,32 @@ static void rpmsg_port_spi_exchange(FAR struct rpmsg_port_spi_s *rpspi)
     {
       txhdr->cmd = RPMSG_PORT_SPI_CMD_SHUTDOWN;
     }
-#ifdef CONFIG_RPMSG_PORT_RETX
-  else if (rpmsg_port_retx_is_pending(&rpspi->port))
+  else if (rpspi->txavail > 0)
     {
-      node = rpmsg_port_retx_get(&rpspi->port);
-      node->retry_count++;
-      txhdr = RPMSG_PORT_NODE_TO_BUF(&rpspi->port.txq, node);
-    }
-#endif
-  else if (rpspi->txavail > 0 &&
-           rpmsg_port_queue_nused(&rpspi->port.txq) > 0)
-    {
-      txhdr = rpmsg_port_queue_get_buffer(&rpspi->port.txq, false);
-      DEBUGASSERT(txhdr != NULL);
+      /* A retransmitted frame occupies a peer rx buffer as well */
 
-      txhdr->cmd = RPMSG_PORT_SPI_CMD_DATA;
-      rpspi->txhdr = txhdr;
-      rpmsg_port_retx_add(&rpspi->port, txhdr);
+#ifdef CONFIG_RPMSG_PORT_RETX
+      if (rpmsg_port_retx_is_pending(&rpspi->port))
+        {
+          node = rpmsg_port_retx_get(&rpspi->port);
+          node->retry_count++;
+          txhdr = RPMSG_PORT_NODE_TO_BUF(&rpspi->port.txq, node);
+        }
+      else
+#endif
+      if (rpmsg_port_queue_nused(&rpspi->port.txq) > 0)
+        {
+          txhdr = rpmsg_port_queue_get_buffer(&rpspi->port.txq, false);
+          DEBUGASSERT(txhdr != NULL);
+
+          txhdr->cmd = RPMSG_PORT_SPI_CMD_DATA;
+          rpspi->txhdr = txhdr;
+          rpmsg_port_retx_add(&rpspi->port, txhdr);
+        }
+      else
+        {
+          txhdr->cmd = RPMSG_PORT_SPI_CMD_AVAIL;
+        }
     }
   else
     {
@@ -330,6 +396,7 @@ static void rpmsg_port_spi_exchange(FAR struct rpmsg_port_spi_s *rpspi)
   rpmsg_port_retx_tx_fill(&rpspi->port, txhdr);
   txhdr->avail = rpmsg_port_queue_navail(&rpspi->port.rxq);
   txhdr->avail = txhdr->avail > 1 ? txhdr->avail - 1 : 0;
+  rpmsg_port_update_timestamp(&rpspi->port.txq, txhdr, true);
   txhdr->crc = rpmsg_port_spi_crc16(txhdr);
 
 #ifdef CONFIG_RPMSG_PORT_RETX
@@ -342,7 +409,7 @@ static void rpmsg_port_spi_exchange(FAR struct rpmsg_port_spi_s *rpspi)
 #endif
 
   rpmsg_port_spi_pm_action(rpspi, true);
-  rpmsg_port_update_timestamp(&rpspi->port.txq, txhdr, true);
+  rpspi->exchange_count++;
   SPI_SELECT(rpspi->spi, rpspi->devid, true);
   SPI_EXCHANGE(rpspi->spi, txhdr, rpspi->rxhdr,
                RPMSG_PORT_SPI_BYTES2WORDS(rpspi, rpspi->port.txq.len));
@@ -358,15 +425,25 @@ static void rpmsg_port_spi_complete_handler(FAR void *arg)
 {
   FAR struct rpmsg_port_spi_s *rpspi = arg;
   irqstate_t flags;
+  uint16_t crc;
 
+  rpspi->complete_count++;
+  rpspi->complete_tick = clock_systime_ticks();
   SPI_SELECT(rpspi->spi, rpspi->devid, false);
 
   rpmsginfo("received cmd:%u avail:%u\n",
             rpspi->rxhdr->cmd, rpspi->rxhdr->avail);
+#ifdef CONFIG_RPMSG_PORT_RETX
+  rpmsginfo("received retx state: seq=%u ack=%u min_seq=%u\n",
+            rpspi->rxhdr->seqno, rpspi->rxhdr->ackno,
+            rpspi->rxhdr->min_seq);
+#endif
 
-  rpmsg_port_update_timestamp(&rpspi->port.rxq, rpspi->rxhdr, false);
   if (rpspi->txhdr != NULL)
     {
+#ifndef CONFIG_RPMSG_PORT_RETX
+      rpmsg_port_queue_return_buffer(&rpspi->port.txq, rpspi->txhdr);
+#endif
       rpspi->txhdr = NULL;
     }
   else if (rpspi->cmdhdr->cmd == RPMSG_PORT_SPI_CMD_SHUTDOWN)
@@ -375,24 +452,59 @@ static void rpmsg_port_spi_complete_handler(FAR void *arg)
     }
 
   if (rpspi->rxhdr->len < sizeof(struct rpmsg_port_header_s) ||
-      rpspi->rxhdr->len > rpspi->port.rxq.len)
+      rpspi->rxhdr->len > rpspi->port.rxq.len ||
+      rpspi->rxhdr->cmd < RPMSG_PORT_SPI_CMD_CONNECT ||
+      rpspi->rxhdr->cmd > RPMSG_PORT_SPI_CMD_SHUTDOWN)
     {
-      rpmsgerr("drop malformed rx: len=%u crc=%u cmd=%u\n",
-               rpspi->rxhdr->len, rpspi->rxhdr->crc, rpspi->rxhdr->cmd);
+      rpmsgerr("drop malformed rx: len=%u crc=%u cmd=%u avail=%u\n",
+               rpspi->rxhdr->len, rpspi->rxhdr->crc, rpspi->rxhdr->cmd,
+               rpspi->rxhdr->avail);
+#ifdef CONFIG_RPMSG_PORT_RETX
+      rpmsgerr("malformed rx retx state: seq=%u ack=%u min_seq=%u "
+               "rx_next=%u\n",
+               rpspi->rxhdr->seqno, rpspi->rxhdr->ackno,
+               rpspi->rxhdr->min_seq, rpspi->port.retx.rx_next);
+#endif
+      if (rpspi->rxerr_count != UINT16_MAX)
+        {
+          rpspi->rxerr_count++;
+        }
+
       goto out;
     }
 
-  if (rpspi->rxhdr->crc != 0)
-    {
-      uint16_t crc = rpmsg_port_spi_crc16(rpspi->rxhdr);
+  /* When RETX is enabled the CRC is compiled in and a valid frame's CRC is
+   * never zero (the crc16 macro folds a zero result to 1), so validate
+   * unconditionally: a torn frame carrying crc==0 would otherwise bypass
+   * the check and poison the retx state machine.
+   */
 
-      if (crc != 0 && rpspi->rxhdr->crc != crc)
+  crc = rpmsg_port_spi_crc16(rpspi->rxhdr);
+  if (crc != 0 && rpspi->rxhdr->crc != crc)
+    {
+      rpmsgerr("crc check fail received: %u calculated: %u "
+               "len=%u cmd=%u\n",
+               rpspi->rxhdr->crc, crc, rpspi->rxhdr->len,
+               rpspi->rxhdr->cmd);
+#ifdef CONFIG_RPMSG_PORT_RETX
+      rpmsgerr("crc check fail retx state: seq=%u\n", rpspi->rxhdr->seqno);
+#endif
+      if (rpspi->rxerr_count != UINT16_MAX)
         {
-          rpmsgerr("crc check fail received: %u calculated: %u\n",
-                   rpspi->rxhdr->crc, crc);
-          goto out;
+          rpspi->rxerr_count++;
         }
+
+      goto out;
     }
+
+  if (rpspi->rxerr_count != 0)
+    {
+      rpmsgerr("rx recovered after %u errors, cmd=%u\n",
+               rpspi->rxerr_count, rpspi->rxhdr->cmd);
+      rpspi->rxerr_count = 0;
+    }
+
+  rpmsg_port_update_timestamp(&rpspi->port.rxq, rpspi->rxhdr, false);
 
   /* Skip any data received when connection is not established until a
    * connect req data packet has been received.
@@ -487,9 +599,10 @@ out:
     {
       rpmsg_port_spi_exchange(rpspi);
     }
-  else if (rpmsg_port_retx_is_pending(&rpspi->port) ||
-      (rpspi->state == RPMSG_PORT_SPI_STATE_CONNECTED &&
-      rpspi->txavail > 0 && rpmsg_port_queue_nused(&rpspi->port.txq) > 0))
+  else if (rpspi->txavail > 0 &&
+           (!rpmsg_port_retx_is_empty(&rpspi->port) ||
+            (rpspi->state == RPMSG_PORT_SPI_STATE_CONNECTED &&
+             rpmsg_port_queue_nused(&rpspi->port.txq) > 0)))
     {
       IOEXP_WRITEPIN(rpspi->ioe, rpspi->mreq, 1);
     }
@@ -509,6 +622,7 @@ static int rpmsg_port_spi_sreq_handler(FAR struct ioexpander_dev_s *dev,
   FAR struct rpmsg_port_spi_s *rpspi = arg;
 
   rpmsginfo("sreq enter\n");
+  rpspi->sreq_count++;
 
   if (rpspi->state == RPMSG_PORT_SPI_STATE_UNCONNECTED)
     {
@@ -650,6 +764,7 @@ static int rpmsg_port_spi_thread(int argc, FAR char *argv[])
   FAR struct rpmsg_port_queue_s *queue = &rpspi->port.rxq;
   FAR struct rpmsg_port_header_s *rxhdr;
 
+  rpspi->tid = nxsched_getpid();
   rpmsg_port_spi_connect(rpspi);
   for (; ; )
     {
@@ -676,7 +791,7 @@ rpmsg_port_spi_init_gpio(FAR struct ioexpander_dev_s *ioe,
   int ret;
 
   ret = IOEXP_SETOPTION(ioe, pin, IOEXPANDER_OPTION_INVERT,
-                        (FAR void *)invert);
+                        (FAR void *)(intptr_t)invert);
   if (ret < 0)
     {
       rpmsgerr("gpio set invert option error: %d\n", ret);
@@ -697,7 +812,7 @@ rpmsg_port_spi_init_gpio(FAR struct ioexpander_dev_s *ioe,
       FAR void *ptr;
 
       ret = IOEXP_SETOPTION(ioe, pin, IOEXPANDER_OPTION_INTCFG,
-                            (FAR void *)intcfg);
+                            (FAR void *)(intptr_t)intcfg);
       if (ret < 0)
         {
           rpmsgerr("gpio set int option %d error: %d\n", intcfg, ret);

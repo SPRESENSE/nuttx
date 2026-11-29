@@ -183,6 +183,7 @@ static int rpmsg_port_create_queue(FAR struct rpmsg_port_queue_s *queue,
     }
 
   queue->len = len;
+  queue->num = count;
   queue->buf = buf;
 
   /* Init free list */
@@ -264,7 +265,7 @@ rpmsg_port_get_tx_payload_buffer(FAR struct rpmsg_device *rdev,
     }
 
   *len = hdr->len - sizeof(struct rpmsg_port_header_s) -
-         sizeof(struct rpmsg_hdr) - sizeof(struct rpmsg_timestamp_s);
+         sizeof(struct rpmsg_hdr);
 
   return RPMSG_LOCATE_DATA(hdr->buf);
 }
@@ -384,7 +385,7 @@ static int rpmsg_port_get_tx_buffer_size(FAR struct rpmsg_device *rdev)
   FAR struct rpmsg_port_s *port = rpmsg_port_from_rdev(rdev);
 
   return port->txq.len - sizeof(struct rpmsg_port_header_s) -
-         sizeof(struct rpmsg_hdr) - sizeof(struct rpmsg_timestamp_s);
+         sizeof(struct rpmsg_hdr);
 }
 
 /****************************************************************************
@@ -396,7 +397,7 @@ static int rpmsg_port_get_rx_buffer_size(FAR struct rpmsg_device *rdev)
   FAR struct rpmsg_port_s *port = rpmsg_port_from_rdev(rdev);
 
   return port->rxq.len - sizeof(struct rpmsg_port_header_s) -
-         sizeof(struct rpmsg_hdr) - sizeof(struct rpmsg_timestamp_s);
+         sizeof(struct rpmsg_hdr);
 }
 
 /****************************************************************************
@@ -407,20 +408,11 @@ static int rpmsg_port_get_timestamp(FAR struct rpmsg_s *rpmsg,
                                     FAR const void *data,
                                     FAR struct rpmsg_timestamp_s *ts)
 {
-  FAR struct rpmsg_port_s *port = (FAR struct rpmsg_port_s *)rpmsg;
   FAR const struct rpmsg_hdr *rphdr = RPMSG_LOCATE_HDR(data);
   FAR const struct rpmsg_port_header_s *hdr = rpmsg_port_hdr_from_buf(rphdr);
-  FAR const struct rpmsg_timestamp_s *rpts =
-    (FAR const struct rpmsg_timestamp_s *)((uint8_t *)hdr + port->rxq.len -
-                                           sizeof(struct rpmsg_timestamp_s));
 
-  if (hdr->len > port->rxq.len - sizeof(struct rpmsg_timestamp_s))
-    {
-      return -EINVAL;
-    }
-
-  ts->tx_nsec = rpts->tx_nsec;
-  ts->rx_nsec = rpts->rx_nsec;
+  ts->tx_nsec = hdr->tx_nsec;
+  ts->rx_nsec = hdr->rx_nsec;
 
   return RPMSG_SUCCESS;
 }
@@ -698,19 +690,16 @@ void rpmsg_port_update_timestamp(FAR struct rpmsg_port_queue_s *queue,
                                  FAR struct rpmsg_port_header_s *hdr,
                                  bool tx)
 {
-  FAR struct rpmsg_timestamp_s *rpts =
-    (FAR struct rpmsg_timestamp_s *)((uint8_t *)hdr + queue->len -
-                                     sizeof(struct rpmsg_timestamp_s));
   struct timespec ts;
 
   clock_gettime(CLOCK_MONOTONIC, &ts);
   if (tx)
     {
-      rpts->tx_nsec = 1000000000ull * ts.tv_sec + ts.tv_nsec;
+      hdr->tx_nsec = 1000000000ull * ts.tv_sec + ts.tv_nsec;
     }
-  else if (hdr->len <= queue->len - sizeof(struct rpmsg_timestamp_s))
+  else
     {
-      rpts->rx_nsec = 1000000000ull * ts.tv_sec + ts.tv_nsec;
+      hdr->rx_nsec = 1000000000ull * ts.tv_sec + ts.tv_nsec;
     }
 }
 
@@ -793,13 +782,30 @@ void rpmsg_port_retx_process_ack(FAR struct rpmsg_port_s *port,
             atomic_read(&port->retx.ackdup_count));
   port->retx.last_ackno = ackno;
 
-  /* Advance rx_next based on peer's min_seq to skip abandoned frames */
+  /* Advance rx_next based on peer's min_seq to skip abandoned frames.
+   * A valid min_seq only advances rx_next within the peer's in-flight
+   * window, bounded by the rx queue depth. A larger jump means the
+   * min_seq is corrupt (e.g. a torn frame carrying min_seq==0 that
+   * SEQ_LT misreads as a huge forward wrap), so drop it instead of
+   * dragging rx_next backwards and stalling the rx channel.
+   */
 
   if (RPMSG_PORT_SEQ_LT(port->retx.rx_next, min_seq))
     {
-      rpmsgerr("Peer abandoned seqno [%u, %u), advancing rx_next\n",
-               port->retx.rx_next, min_seq);
-      port->retx.rx_next = min_seq;
+      uint16_t gap = min_seq - port->retx.rx_next;
+
+      if (gap <= port->rxq.num)
+        {
+          rpmsgerr("Peer abandoned seqno [%u, %u), advancing rx_next\n",
+                   port->retx.rx_next, min_seq);
+          port->retx.rx_next = min_seq;
+        }
+      else
+        {
+          rpmsgerr("drop bogus min_seq %u: gap %u exceeds window %u, "
+                   "rx_next %u\n",
+                   min_seq, gap, port->rxq.num, port->retx.rx_next);
+        }
     }
 
   spin_unlock_irqrestore(&port->retx.lock, flags);
@@ -818,11 +824,23 @@ bool rpmsg_port_retx_rx_valid(FAR struct rpmsg_port_s *port,
   flags = spin_lock_irqsave(&port->retx.lock);
   if (hdr->seqno == port->retx.rx_next)
     {
+      if (port->retx.rx_valid_fail != 0)
+        {
+          rpmsgerr("rx_validate recovered after %u fails, seq:%u\n",
+                   port->retx.rx_valid_fail, hdr->seqno);
+          port->retx.rx_valid_fail = 0;
+        }
+
       port->retx.rx_next++;
       valid = true;
     }
   else
     {
+      if (port->retx.rx_valid_fail != UINT16_MAX)
+        {
+          port->retx.rx_valid_fail++;
+        }
+
       rpmsgerr("rx_validate FAIL got seq:%u expect:%u cmd:%u\n",
                hdr->seqno, port->retx.rx_next, hdr->cmd);
     }
@@ -942,6 +960,37 @@ static void rpmsg_port_dump_buffer(FAR struct rpmsg_device *rdev,
 }
 
 /****************************************************************************
+ * Name: rpmsg_port_dump_retx
+ ****************************************************************************/
+
+#ifdef CONFIG_RPMSG_PORT_RETX
+static void rpmsg_port_dump_retx(FAR struct rpmsg_port_s *port)
+{
+  FAR struct rpmsg_port_retx_s *retx = &port->retx;
+  irqstate_t flags;
+  size_t pending;
+  uint16_t tx_next;
+  uint16_t rx_next;
+  uint16_t last_ackno;
+
+  flags = spin_lock_irqsave(&retx->lock);
+  pending = list_length(&retx->queue);
+  tx_next = retx->tx_next;
+  rx_next = retx->rx_next;
+  last_ackno = retx->last_ackno;
+  spin_unlock_irqrestore(&retx->lock, flags);
+
+  _emerg("retx pending: %zu ackdup: %" PRId32 "\n",
+         pending, atomic_read(&retx->ackdup_count));
+  _emerg("retx tx_next: %u rx_next: %u last_ackno: %u\n",
+         tx_next, rx_next, last_ackno);
+  _emerg("retx max_retry: %u\n", retx->retx_max_retry);
+}
+#else
+#  define rpmsg_port_dump_retx(port)
+#endif
+
+/****************************************************************************
  * Name: rpmsg_port_dump
  ****************************************************************************/
 
@@ -962,6 +1011,8 @@ static void rpmsg_port_dump(FAR struct rpmsg_s *rpmsg, bool verbose)
     }
 
   metal_mutex_release(&rdev->lock);
+
+  rpmsg_port_dump_retx(port);
 
   if (port->ops->dump)
     {

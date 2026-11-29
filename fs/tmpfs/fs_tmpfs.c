@@ -104,6 +104,7 @@ static int  tmpfs_realloc_directory(FAR struct tmpfs_directory_s *tdo,
               unsigned int nentries);
 static int  tmpfs_realloc_file(FAR struct tmpfs_file_s *tfo,
               size_t newsize);
+static void tmpfs_orphan_file(FAR struct tmpfs_file_s *tfo);
 static void tmpfs_release_lockedobject(FAR struct tmpfs_object_s *to);
 static void tmpfs_release_lockedfile(FAR struct tmpfs_file_s *tfo);
 static int  tmpfs_release_file(FAR struct tmpfs_file_s *tfo);
@@ -450,6 +451,23 @@ static int tmpfs_realloc_file(FAR struct tmpfs_file_s *tfo,
 }
 
 /****************************************************************************
+ * Name: tmpfs_orphan_file
+ *
+ * Description:
+ *   The name of an open file goes: the file stays until its last close,
+ *   but it is in no directory.  Its directory can go before it, so the file
+ *   must not keep a pointer to that directory.  The caller holds the lock
+ *   of the file system.
+ *
+ ****************************************************************************/
+
+static void tmpfs_orphan_file(FAR struct tmpfs_file_s *tfo)
+{
+  tfo->tfo_flags  |= TFO_FLAG_UNLINKED;
+  tfo->tfo_parent  = NULL;
+}
+
+/****************************************************************************
  * Name: tmpfs_release_lockedobject
  ****************************************************************************/
 
@@ -733,7 +751,7 @@ static int tmpfs_replace_dirent(FAR struct tmpfs_directory_s *tdo,
 
       if (oldfile->tfo_refs > 0)
         {
-          oldfile->tfo_flags |= TFO_FLAG_UNLINKED;
+          tmpfs_orphan_file(oldfile);
           tmpfs_unlock_file(oldfile);
         }
       else
@@ -1667,7 +1685,7 @@ static int tmpfs_free_callout(FAR struct tmpfs_directory_s *tdo,
         {
           /* Yes.. We cannot delete the file now. Just mark it as unlinked. */
 
-          tfo->tfo_flags |= TFO_FLAG_UNLINKED;
+          tmpfs_orphan_file(tfo);
           return TMPFS_UNLINKED;
         }
 
@@ -2000,19 +2018,20 @@ static ssize_t tmpfs_readv(FAR struct file *filep, FAR struct uio *uio)
 
   tfo = filep->f_priv;
 
-  /* Directly return when the f_pos bigger then tfo_size */
-
-  if (filep->f_pos > tfo->tfo_size)
-    {
-      return 0;
-    }
-
   /* Get exclusive access to the file */
 
   ret = tmpfs_lock_file(tfo);
   if (ret < 0)
     {
       return ret;
+    }
+
+  /* The file size can change while waiting for its lock. */
+
+  if (filep->f_pos > tfo->tfo_size)
+    {
+      nread = 0;
+      goto out;
     }
 
   /* Handle attempts to read beyond the end of the file. */
@@ -2046,6 +2065,7 @@ static ssize_t tmpfs_readv(FAR struct file *filep, FAR struct uio *uio)
 
   /* Release the lock on the file */
 
+out:
   tmpfs_unlock_file(tfo);
   return nread;
 }
@@ -2081,11 +2101,34 @@ static ssize_t tmpfs_writev(FAR struct file *filep, FAR struct uio *uio)
 
   if ((filep->f_oflags & O_APPEND) != 0)
     {
+      if (tfo->tfo_size > TMPFS_OFF_MAX)
+        {
+          ret = -EFBIG;
+          goto errout_with_lock;
+        }
+
       startpos = tfo->tfo_size;
     }
   else
     {
       startpos = filep->f_pos;
+    }
+
+  if (startpos < 0)
+    {
+      ret = -EINVAL;
+      goto errout_with_lock;
+    }
+
+  /* Both the file offset and the backing allocation must represent the end.
+   */
+
+  if ((uintmax_t)startpos > SIZE_MAX ||
+      uio->uio_resid > SIZE_MAX - (size_t)startpos ||
+      uio->uio_resid > TMPFS_OFF_MAX - startpos)
+    {
+      ret = -EFBIG;
+      goto errout_with_lock;
     }
 
   nwritten = uio->uio_resid;
@@ -2359,9 +2402,9 @@ static int tmpfs_mmap(FAR struct file *filep, FAR struct mm_map_entry_s *map)
       goto errout_with_lock;
     }
 
-  /* Each mapping also holds a reference, so tfo_maps <= tfo_refs */
+  /* Keep the 8-bit tfo_maps in range */
 
-  if (tfo->tfo_refs == UINT8_MAX)
+  if (tfo->tfo_maps == UINT8_MAX)
     {
       ret = -ENOMEM;
       goto errout_with_lock;
@@ -2462,6 +2505,13 @@ static int tmpfs_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       if (ret < 0)
         {
           return ret;
+        }
+
+      /* An unlinked file has no path */
+
+      if ((tfo->tfo_flags & TFO_FLAG_UNLINKED) != 0)
+        {
+          return -ENOENT;
         }
 
       ret = tmpfs_getpath((FAR struct tmpfs_object_s *)tfo, ptr, PATH_MAX);
@@ -3098,7 +3148,7 @@ static int tmpfs_unlink(FAR struct inode *mountpt, FAR const char *relpath)
     {
       /* Make the file object as unlinked */
 
-      tfo->tfo_flags |= TFO_FLAG_UNLINKED;
+      tmpfs_orphan_file(tfo);
 
       /* Release the reference count on the file object */
 

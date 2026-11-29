@@ -65,6 +65,8 @@ begin_packed_struct struct rpmsg_port_header_s
   uint16_t cmd;                   /* Reserved for uart/spi port driver */
   uint16_t avail;                 /* Available rx buffer of peer side */
   uint16_t len;                   /* Data frame length */
+  uint64_t tx_nsec;               /* TX timestamp in nanoseconds */
+  uint64_t rx_nsec;               /* RX timestamp in nanoseconds */
 #ifdef CONFIG_RPMSG_PORT_RETX
   uint16_t seqno;
   uint16_t ackno;
@@ -113,6 +115,10 @@ struct rpmsg_port_queue_s
   /* Length of buffers current queue managed */
 
   uint16_t                     len;
+
+  /* Total number of buffers, fixed at init time */
+
+  uint16_t                     num;
 
   /* Free list of buffers which have not been occupied data yet */
 
@@ -163,6 +169,7 @@ struct rpmsg_port_retx_s
   uint16_t                          rx_next;
   uint16_t                          last_ackno;
   uint16_t                          retx_max_retry;
+  uint16_t                          rx_valid_fail;
 };
 #endif
 
@@ -465,6 +472,29 @@ bool rpmsg_port_retx_is_pending(FAR struct rpmsg_port_s *port)
 }
 
 /****************************************************************************
+ * Name: rpmsg_port_retx_is_empty
+ *
+ * Description:
+ *   Check whether all sent frames have been acknowledged. Unlike
+ *   rpmsg_port_retx_is_pending(), which reports whether fast retransmit
+ *   has been triggered, this tells the caller whether the link still has
+ *   unacknowledged frames and must keep exchanging to collect their acks.
+ *
+ ****************************************************************************/
+
+static inline_function
+bool rpmsg_port_retx_is_empty(FAR struct rpmsg_port_s *port)
+{
+  irqstate_t flags;
+  bool ret;
+
+  flags = spin_lock_irqsave(&port->retx.lock);
+  ret = list_is_empty(&port->retx.queue);
+  spin_unlock_irqrestore(&port->retx.lock, flags);
+  return ret;
+}
+
+/****************************************************************************
  * Name: rpmsg_port_retx_tx_fill
  *
  * Description:
@@ -506,6 +536,7 @@ void rpmsg_port_retx_tx_fill(FAR struct rpmsg_port_s *port,
 #  define rpmsg_port_retx_del(port, node)
 #  define rpmsg_port_retx_get(port)                         NULL
 #  define rpmsg_port_retx_is_pending(port)                  false
+#  define rpmsg_port_retx_is_empty(port)                    true
 #  define rpmsg_port_retx_tx_fill(port, txhdr)
 #  define rpmsg_port_retx_process_ack(port, ackno, min_seq)
 #  define rpmsg_port_retx_rx_valid(port, hdr)               true

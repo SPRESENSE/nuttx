@@ -160,6 +160,18 @@ config ARCH_CHIP_EFM32
 	---help---
 		Energy Micro EFM32 microcontrollers (ARM Cortex-M).
 
+config ARCH_CHIP_EFR32
+	bool "Silicon Labs EFR32 Series 2"
+	select ARCH_CORTEXM33
+	select ARCH_HAVE_FPU
+	select ARCH_HAVE_MPU
+	select ARCH_HAVE_RESET
+	select ARM_HAVE_DSP
+	select ARM_HAVE_MPU_UNIFIED
+	select ARMV8M_HAVE_STACKCHECK
+	---help---
+		Silicon Labs EFR32 Series 2 wireless SoCs (ARM Cortex-M33).
+
 config ARCH_CHIP_EOSS3
 	bool "QuickLogic EOS S3"
 	select ARCH_CORTEXM4
@@ -414,6 +426,15 @@ config ARCH_CHIP_MCX_NXXX
 	select ARCH_HAVE_DFPU
 	---help---
 		NXXx architectures (Cortex-M33)
+
+config ARCH_CHIP_PP502X
+	bool "PortalPlayer PP502x"
+	select ARCH_ARM7TDMI
+	select ARCH_HAVE_UDELAY
+	select ARCH_HAVE_DYNAMIC_UDELAY
+	---help---
+		PortalPlayer PP502x architectures (ARM7TDMI).  Only the main core
+		runs; the coprocessor stays asleep.
 
 config ARCH_CHIP_RA4
 	bool "Renesas RA4"
@@ -1454,6 +1475,7 @@ config ARCH_CHIP
 	default "c5471"		if ARCH_CHIP_C5471
 	default "dm320"		if ARCH_CHIP_DM320
 	default "efm32"		if ARCH_CHIP_EFM32
+	default "efr32"		if ARCH_CHIP_EFR32
 	default "eoss3"		if ARCH_CHIP_EOSS3
 	default "gd32f4"	if ARCH_CHIP_GD32F4
 	default "gd32w51x"	if ARCH_CHIP_GD32W51X
@@ -1479,6 +1501,7 @@ config ARCH_CHIP
 	default "nrf54l"	if ARCH_CHIP_NRF54L
 	default "nrf91"		if ARCH_CHIP_NRF91
 	default "nuc1xx"	if ARCH_CHIP_NUC1XX
+	default "pp502x"	if ARCH_CHIP_PP502X
 	default "ra4"			if ARCH_CHIP_RA4
 	default "ra8m1"			if ARCH_CHIP_RA8M1
 	default "rp2040"	if ARCH_CHIP_RP2040
@@ -1943,6 +1966,9 @@ endif
 if ARCH_CHIP_EFM32
 source "arch/arm/src/efm32/Kconfig"
 endif
+if ARCH_CHIP_EFR32
+source "arch/arm/src/efr32/Kconfig"
+endif
 if ARCH_CHIP_EOSS3
 source "arch/arm/src/eoss3/Kconfig"
 endif
@@ -2023,6 +2049,9 @@ source "arch/arm/src/nrf91/Kconfig"
 endif
 if ARCH_CHIP_NUC1XX
 source "arch/arm/src/nuc1xx/Kconfig"
+endif
+if ARCH_CHIP_PP502X
+source "arch/arm/src/pp502x/Kconfig"
 endif
 if ARCH_CHIP_RA4
 source "arch/arm/src/ra4/Kconfig"
