@@ -32,6 +32,7 @@
 #include <syslog.h>
 #include <sys/param.h>
 
+#include <nuttx/addrenv.h>
 #include <nuttx/kmalloc.h>
 #include <nuttx/mm/kasan.h>
 #include <nuttx/mm/mempool.h>
@@ -42,6 +43,14 @@
 /****************************************************************************
  * Pre-processor Definitions
  ****************************************************************************/
+
+#ifdef CONFIG_MM_BACKTRACE_SEQNO
+#  define MEMDUMP_SEQNO_FORMAT    "%12lu"
+#  define MEMDUMP_SEQNO_ARG(n)    (n),
+#else
+#  define MEMDUMP_SEQNO_FORMAT    ""
+#  define MEMDUMP_SEQNO_ARG(n)
+#endif
 
 #if CONFIG_MM_BACKTRACE >= 0
 #define MEMPOOL_MAGIC_FREE  0x55555555
@@ -154,6 +163,7 @@ static void mempool_foreach(FAR struct mempool_s *pool,
                             FAR const void *input, FAR void *output)
 {
   size_t blocksize = MEMPOOL_REALBLOCKSIZE(pool->blocksize);
+  size_t chunksize = pool->expandsize;
   FAR struct mempool_backtrace_s *buf;
   FAR sq_entry_t *entry;
   FAR char *base ;
@@ -171,9 +181,32 @@ static void mempool_foreach(FAR struct mempool_s *pool,
         }
     }
 
+  if (pool->initialsize >= blocksize + MEMPOOL_HEADER_SIZE)
+    {
+      if (pool->initialbase != NULL)
+        {
+          /* Static storage is not linked into the expansion queue. */
+
+          nblks = (pool->initialsize - MEMPOOL_HEADER_SIZE) / blocksize;
+          base = pool->initialbase;
+          while (nblks--)
+            {
+              buf = (FAR struct mempool_backtrace_s *)
+                      (base + nblks * blocksize + pool->blocksize);
+              callback(pool, buf, input, output);
+            }
+        }
+      else
+        {
+          /* The first queued chunk can differ from subsequent expansions. */
+
+          chunksize = pool->initialsize;
+        }
+    }
+
   sq_for_every(&pool->equeue, entry)
     {
-      nblks = (pool->expandsize - MEMPOOL_HEADER_SIZE) / blocksize;
+      nblks = (chunksize - MEMPOOL_HEADER_SIZE) / blocksize;
       base = (FAR char *)entry - (nblks * blocksize);
 
       while (nblks--)
@@ -182,6 +215,8 @@ static void mempool_foreach(FAR struct mempool_s *pool,
                   (base + nblks * blocksize + pool->blocksize);
           callback(pool, buf, input, output);
         }
+
+      chunksize = pool->expandsize;
     }
 }
 
@@ -233,14 +268,10 @@ static void mempool_memdump_callback(FAR struct mempool_s *pool,
 #  endif
 
       syslog(LOG_INFO, "%6d%12zu%9zu"
-#ifdef CONFIG_MM_BACKTRACE_SEQNO
-             "%12lu"
-#endif
+             MEMDUMP_SEQNO_FORMAT
              "%*p %s\n",
              buf->pid, blocksize, overhead,
-#ifdef CONFIG_MM_BACKTRACE_SEQNO
-             buf->seqno,
-#endif
+             MEMDUMP_SEQNO_ARG(buf->seqno)
              BACKTRACE_PTR_FMT_WIDTH,
              ((FAR char *)buf - pool->blocksize), tmp);
     }

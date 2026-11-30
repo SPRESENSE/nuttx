@@ -54,7 +54,16 @@
 
 #define VIRTIO_NET_HDRSIZE    (sizeof(struct virtio_net_hdr_s))
 #define VIRTIO_NET_LLHDRSIZE  (sizeof(struct virtio_net_llhdr_s))
-#define VIRTIO_NET_BUFSIZE    (CONFIG_NET_ETH_PKTSIZE + CONFIG_NET_GUARDSIZE)
+
+/* Largest frame the driver accepts on TX and posts room for on RX.  With
+ * 802.1Q enabled, a VLAN device keeps the MTU of the real device and
+ * inserts a 4-byte tag in front of the EtherType, so a full-sized tagged
+ * frame is that many bytes longer than CONFIG_NET_ETH_PKTSIZE.
+ */
+
+#define VIRTIO_NET_BUFSIZE    (CONFIG_NET_ETH_PKTSIZE + \
+                               VIRTIO_NET_ETH_HDRSIZE - ETH_HDRLEN + \
+                               CONFIG_NET_GUARDSIZE)
 
 /* Virtio net virtqueue index and number */
 
@@ -888,11 +897,9 @@ static void virtio_net_dump(FAR struct virtio_device *vdev)
   FAR struct net_driver_s *dev = &netdev->netdev;
   FAR uint8_t *mac = dev->d_mac.ether.ether_addr_octet;
 
-  syslog(LOG_EMERG, "    name=%s, "
-         "mac=%02x:%02x:%02x:%02x:%02x:%02x\n",
-         dev->d_ifname,
-         mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-  syslog(LOG_EMERG, "    bufnum=%d, iob_free=%d"
+  _emerg("    name=%s, mac=%02x:%02x:%02x:%02x:%02x:%02x\n",
+         dev->d_ifname, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+  _emerg("    bufnum=%d, iob_free=%d"
 #ifdef CONFIG_NET_IPv4
          ", ipv4=%u.%u.%u.%u"
 #endif

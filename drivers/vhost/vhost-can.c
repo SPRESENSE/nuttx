@@ -27,6 +27,7 @@
 #include <nuttx/config.h>
 
 #include <assert.h>
+#include <debug.h>
 #include <errno.h>
 #include <poll.h>
 #include <string.h>
@@ -38,6 +39,7 @@
 #include <nuttx/kmalloc.h>
 #include <nuttx/net/net.h>
 #include <nuttx/net/netdev.h>
+#include <nuttx/percpu.h>
 #include <nuttx/spinlock.h>
 #include <nuttx/vhost/vhost.h>
 #include <nuttx/virtio/virtio.h>
@@ -81,7 +83,7 @@ struct vhost_can_priv_s
   FAR struct vhost_device *hdev;
   FAR struct net_driver_s *dev;
   struct socket            sock;
-  struct pollfd            pfd;
+  struct pollfd_s          pfd;
   struct work_s            txwork;
   struct work_s            ctlwork;
   struct work_s            rxwork;
@@ -105,12 +107,13 @@ static void vhost_can_remove(FAR struct vhost_device *hdev);
  * Private Data
  ****************************************************************************/
 
-static struct vhost_driver g_vhost_can_driver =
+static DEFINE_PER_CPU_BMP(struct vhost_driver, g_vhost_can_driver) =
 {
   VIRTIO_ID_CAN,    /* Device id */
   vhost_can_probe,  /* Probe */
   vhost_can_remove, /* Remove */
 };
+#define g_vhost_can_driver this_cpu_var_bmp(g_vhost_can_driver)
 
 /****************************************************************************
  * Private Functions
@@ -216,7 +219,6 @@ static size_t vhost_can_wire2frame(FAR struct vhost_can_priv_s *priv,
                                    FAR void **frame)
 {
   FAR struct canfd_frame *cfd;
-  uint64_t features;
   uint32_t flags;
   uint32_t canid;
   uint16_t len;
@@ -244,29 +246,20 @@ static size_t vhost_can_wire2frame(FAR struct vhost_can_priv_s *priv,
   canid = le32toh(out->can_id);
   len   = le16toh(out->length);
 
-  /* The negotiated set lives in the shared resource table; the cached
-   * vdev->features field is not maintained for the device role.
-   */
-
-  if (vhost_get_features(priv->hdev, &features) < 0)
-    {
-      return 0;
-    }
-
   /* Reject a frame type that was not negotiated, and an out of range
    * can_id or sdu length.  The spec forbids scheduling any of these.
+   * hdev->features holds the negotiated set, refreshed at probe.
    */
 
-  if ((features & (1ULL << ((flags & VIRTIO_CAN_FLAGS_FD) != 0 ?
-                            VIRTIO_CAN_F_CAN_FD :
-                            VIRTIO_CAN_F_CAN_CLASSIC))) == 0)
+  if (!vhost_has_feature(priv->hdev, (flags & VIRTIO_CAN_FLAGS_FD) != 0 ?
+                         VIRTIO_CAN_F_CAN_FD : VIRTIO_CAN_F_CAN_CLASSIC))
     {
       return 0;
     }
 
   if ((flags & VIRTIO_CAN_FLAGS_RTR) != 0 &&
       ((flags & VIRTIO_CAN_FLAGS_FD) != 0 ||
-       (features & (1ULL << VIRTIO_CAN_F_RTR_FRAMES)) == 0))
+       !vhost_has_feature(priv->hdev, VIRTIO_CAN_F_RTR_FRAMES)))
     {
       return 0;
     }
@@ -322,7 +315,25 @@ static size_t vhost_can_wire2frame(FAR struct vhost_can_priv_s *priv,
 
   cfd->can_id = canid;
   cfd->len    = len;
-  cfd->flags  = 0;
+
+  /* Rebuild canfd_frame.flags from the wire flags.  An FD frame carries
+   * FDF plus any BRS/ESI the sender set; a classic frame leaves flags 0.
+   */
+
+  if (flags & VIRTIO_CAN_FLAGS_FD)
+    {
+      cfd->flags = CANFD_FDF;
+
+      if (flags & VIRTIO_CAN_FLAGS_BRS)
+        {
+          cfd->flags |= CANFD_BRS;
+        }
+    }
+  else
+    {
+      cfd->flags = 0;
+    }
+
   cfd->__res0 = 0;
   cfd->__res1 = 0;
   *frame = cfd;
@@ -338,9 +349,24 @@ static size_t vhost_can_wire2frame(FAR struct vhost_can_priv_s *priv,
  ****************************************************************************/
 
 static void vhost_can_rxhdr(FAR struct virtio_can_rx_s *rx, uint32_t canid,
-                            uint8_t dlen)
+                            uint8_t dlen, uint8_t fdflags)
 {
-  uint32_t flags = dlen > CAN_MAX_DLEN ? VIRTIO_CAN_FLAGS_FD : 0;
+  uint32_t flags = 0;
+
+  /* The CANFD_FDF flag is the authoritative FD indicator; deriving it from
+   * the sdu length would misclassify an 8-byte FD frame as classic.  BRS
+   * only applies to an FD frame.
+   */
+
+  if (fdflags & CANFD_FDF)
+    {
+      flags |= VIRTIO_CAN_FLAGS_FD;
+
+      if (fdflags & CANFD_BRS)
+        {
+          flags |= VIRTIO_CAN_FLAGS_BRS;
+        }
+    }
 
   if (canid & CAN_EFF_FLAG)
     {
@@ -373,6 +399,7 @@ static void vhost_can_rxhdr(FAR struct virtio_can_rx_s *rx, uint32_t canid,
 static size_t vhost_can_frame2wire(FAR struct virtqueue_buf *vb, size_t n,
                                    FAR const void *data, size_t len)
 {
+  FAR const struct canfd_frame *cfd = data;
   struct virtio_can_rx_s rx;
   FAR const uint8_t *sdu;
   size_t total = 0;
@@ -390,25 +417,20 @@ static size_t vhost_can_frame2wire(FAR struct virtqueue_buf *vb, size_t n,
       return 0;
     }
 
-  if (len >= sizeof(struct canfd_frame))
-    {
-      FAR const struct canfd_frame *cfd = data;
+  canid   = cfd->can_id;
+  sdu     = cfd->data;
 
-      canid = cfd->can_id;
-      dlen  = MIN(cfd->len, CANFD_MAX_DLEN);
-      sdu   = cfd->data;
+  if (cfd->flags & CANFD_FDF)
+    {
+      dlen = MIN(cfd->len, CANFD_MAX_DLEN);
     }
   else
     {
-      FAR const struct can_frame *cf = data;
-
-      canid = cf->can_id;
-      dlen  = MIN(cf->can_dlc, CAN_MAX_DLEN);
-      sdu   = cf->data;
+      dlen = MIN(cfd->len, CAN_MAX_DLEN);
     }
 
   dlen = MIN(dlen, total - VHOST_CAN_HDRLEN);
-  vhost_can_rxhdr(&rx, canid, dlen);
+  vhost_can_rxhdr(&rx, canid, dlen, cfd->flags);
   vhost_can_stream_write(vb, n, 0, &rx, VHOST_CAN_HDRLEN);
   vhost_can_stream_write(vb, n, VHOST_CAN_HDRLEN, sdu, dlen);
   return VIRTIO_CAN_RX_SIZE(dlen);
@@ -521,41 +543,18 @@ static void vhost_can_txq(FAR void *arg)
  * Name: vhost_can_start
  *
  * Description:
- *   Start the controller: drop stale frames queued while stopped,
- *   register the socket poll that drives RX, and bring the bridged
- *   interface up.
+ *   Start the controller: bring the bridged interface up.  The interface
+ *   is shared with local users, so it may already be up.
  *
  ****************************************************************************/
 
 static int vhost_can_start(FAR struct vhost_can_priv_s *priv)
 {
-  struct canfd_frame frame;
   int ret;
 
-  if (IFF_IS_UP(priv->dev->d_flags))
-    {
-      return OK;
-    }
-
-  /* A stopped controller receives nothing. */
-
-  while (psock_recvfrom(&priv->sock, &frame, sizeof(frame),
-                        MSG_DONTWAIT, NULL, NULL) > 0)
-    {
-    }
-
-  ret = psock_poll(&priv->sock, &priv->pfd, true);
-  if (ret < 0)
-    {
-      return ret;
-    }
-
+  netdev_lock(priv->dev);
   ret = netdev_ifup(priv->dev);
-  if (ret < 0)
-    {
-      psock_poll(&priv->sock, &priv->pfd, false);
-    }
-
+  netdev_unlock(priv->dev);
   return ret;
 }
 
@@ -563,15 +562,18 @@ static int vhost_can_start(FAR struct vhost_can_priv_s *priv)
  * Name: vhost_can_stop
  *
  * Description:
- *   Stop the controller: unregister the socket poll and bring the
- *   bridged interface down.
+ *   Stop the controller: bring the bridged interface down.
  *
  ****************************************************************************/
 
-static void vhost_can_stop(FAR struct vhost_can_priv_s *priv)
+static int vhost_can_stop(FAR struct vhost_can_priv_s *priv)
 {
-  psock_poll(&priv->sock, &priv->pfd, false);
-  netdev_ifdown(priv->dev);
+  int ret;
+
+  netdev_lock(priv->dev);
+  ret = netdev_ifdown(priv->dev);
+  netdev_unlock(priv->dev);
+  return ret;
 }
 
 /****************************************************************************
@@ -619,8 +621,10 @@ static void vhost_can_ctlq(FAR void *arg)
                     break;
 
                   case VIRTIO_CAN_SET_CTRL_MODE_STOP:
-                    vhost_can_stop(priv);
-                    in->result = VIRTIO_CAN_RESULT_OK;
+                    if (vhost_can_stop(priv) >= 0)
+                      {
+                        in->result = VIRTIO_CAN_RESULT_OK;
+                      }
                     break;
 
                   default:
@@ -752,12 +756,15 @@ static void vhost_can_rxq(FAR void *arg)
        * chain is consumed with length 0, dropping the frame.
        */
 
+      frame->flags = nread >= sizeof(buf) ? frame->flags : 0;
       if (frame != &buf)
         {
-          dlen = MIN(frame->len, nread >= (ssize_t)sizeof(buf) ?
-                                 CANFD_MAX_DLEN : CAN_MAX_DLEN);
-          vhost_can_rxhdr(priv->rxvb[0].buf, frame->can_id, dlen);
-          used = VIRTIO_CAN_RX_SIZE(dlen);
+          dlen    = MIN(frame->len,
+                        (frame->flags & CANFD_FDF) ? CANFD_MAX_DLEN :
+                                                     CAN_MAX_DLEN);
+          vhost_can_rxhdr(priv->rxvb[0].buf, frame->can_id, dlen,
+                          frame->flags);
+          used    = VIRTIO_CAN_RX_SIZE(dlen);
         }
       else
         {
@@ -796,7 +803,7 @@ static void vhost_can_rxready(FAR struct vhost_can_priv_s *priv)
  * Name: vhost_can_poll_cb
  ****************************************************************************/
 
-static void vhost_can_poll_cb(FAR struct pollfd *pfds)
+static void vhost_can_poll_cb(FAR struct pollfd_s *pfds)
 {
   vhost_can_rxready(pfds->arg);
 }
@@ -816,6 +823,47 @@ static void vhost_can_rxkick(FAR struct virtqueue *vq)
 }
 
 /****************************************************************************
+ * Name: vhost_can_setfilter
+ *
+ * Description:
+ *   Apply the RX filters of the device config to the bridge socket.  A list
+ *   that cannot be applied is logged and every frame is received.
+ *
+ ****************************************************************************/
+
+static void vhost_can_setfilter(FAR struct vhost_can_priv_s *priv)
+{
+  struct can_filter filters[CONFIG_NET_CAN_RAW_FILTER_MAX];
+  uint16_t num = 0;
+  int ret;
+
+  vhost_read_config_member(priv->hdev, struct vhost_can_config_s,
+                           filter_num, &num);
+  if (num == 0)
+    {
+      return;
+    }
+
+  if (num > nitems(filters))
+    {
+      vhosterr("%s: %u RX filters exceed %d, receiving all\n",
+               priv->dev->d_ifname, num, CONFIG_NET_CAN_RAW_FILTER_MAX);
+      return;
+    }
+
+  memset(filters, 0, sizeof(filters));
+  vhost_read_config(priv->hdev, offsetof(struct vhost_can_config_s, filters),
+                    filters, num * sizeof(filters[0]));
+  ret = psock_setsockopt(&priv->sock, SOL_CAN_RAW, CAN_RAW_FILTER,
+                         filters, num * sizeof(filters[0]));
+  if (ret < 0)
+    {
+      vhosterr("%s: set RX filters failed %d, receiving all\n",
+               priv->dev->d_ifname, ret);
+    }
+}
+
+/****************************************************************************
  * Name: vhost_can_probe
  ****************************************************************************/
 
@@ -827,6 +875,7 @@ static int vhost_can_probe(FAR struct vhost_device *hdev)
   char ifname[VIRTIO_CAN_IFNAME_SIZE];
   FAR struct net_driver_s *dev;
   struct sockaddr_can addr;
+  uint64_t features;
   int on = 1;
   int ret;
   int i;
@@ -876,6 +925,12 @@ static int vhost_can_probe(FAR struct vhost_device *hdev)
   psock_setsockopt(&priv->sock, SOL_CAN_RAW, CAN_RAW_FD_FRAMES,
                    &on, sizeof(on));
 
+  vhost_get_features(hdev, &features);
+  if (vhost_has_feature(hdev, VIRTIO_CAN_F_RX_FILTER))
+    {
+      vhost_can_setfilter(priv);
+    }
+
   memset(&addr, 0, sizeof(addr));
   addr.can_family  = AF_CAN;
   addr.can_ifindex = dev->d_ifindex;
@@ -892,8 +947,8 @@ static int vhost_can_probe(FAR struct vhost_device *hdev)
   callback[VHOST_CAN_RXQ]  = vhost_can_rxkick;
   callback[VHOST_CAN_CTLQ] = vhost_can_ctlkick;
 
-  /* The socket poll callback registered on controller start drives RX;
-   * there is no RX thread.
+  /* The socket poll callback registered at probe drives RX; there is no
+   * RX thread.
    */
 
   priv->pfd.events = POLLIN;
@@ -905,6 +960,17 @@ static int vhost_can_probe(FAR struct vhost_device *hdev)
   if (ret < 0)
     {
       goto err_close;
+    }
+
+  /* Registered once, independent of the bridged interface state; a frame
+   * already queued fires the callback, so the RX queue must exist.
+   */
+
+  ret = psock_poll(&priv->sock, &priv->pfd, true);
+  if (ret < 0)
+    {
+      vhost_can_remove(hdev);
+      return ret;
     }
 
   /* The drain arms the queue callbacks and answers requests the guest
@@ -933,7 +999,7 @@ static void vhost_can_remove(FAR struct vhost_device *hdev)
   virtqueue_disable_cb(hdev->vrings_info[VHOST_CAN_TXQ].vq);
   virtqueue_disable_cb(hdev->vrings_info[VHOST_CAN_RXQ].vq);
   virtqueue_disable_cb(hdev->vrings_info[VHOST_CAN_CTLQ].vq);
-  vhost_can_stop(priv);
+  psock_poll(&priv->sock, &priv->pfd, false);
   work_cancel_sync(HPWORK, &priv->txwork);
   work_cancel_sync(HPWORK, &priv->ctlwork);
   work_cancel_sync(HPWORK, &priv->rxwork);

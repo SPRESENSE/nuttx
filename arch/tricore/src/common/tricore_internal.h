@@ -149,14 +149,11 @@ typedef void (*up_vector_t)(void);
  */
 
 extern uintptr_t        __ustack[];
-#define g_idle_topstack __ustack
 
 /* Address of the saved user stack pointer */
 
 #if CONFIG_ARCH_INTERRUPTSTACK > 3
 extern uintptr_t        __istack[];
-#define g_intstackalloc ((uintptr_t)__istack - CONFIG_ARCH_INTERRUPTSTACK)
-#define g_intstacktop   __istack
 #endif
 
 /* These symbols are setup by the linker script. */
@@ -272,6 +269,14 @@ tricore_systimer_initialize(uintptr_t tbase, uintptr_t fr_tbase,
 #ifdef CONFIG_STACK_COLORATION
 size_t tricore_stack_check(uintptr_t alloc, size_t size);
 void tricore_stack_color(void *stackbase, size_t nbytes);
+#endif
+
+/* Memory management ********************************************************/
+
+#if CONFIG_MM_REGIONS > 1
+void tricore_addregion(void);
+#else
+#  define tricore_addregion()
 #endif
 
 #endif /* __ARCH_TRICORE_SRC_COMMON_TRICORE_INTERNAL_H */

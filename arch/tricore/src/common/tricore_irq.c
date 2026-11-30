@@ -53,7 +53,7 @@
 #if defined(CONFIG_STACK_COLORATION) && CONFIG_ARCH_INTERRUPTSTACK > 15
 static inline void tricore_color_intstack(void)
 {
-  uint32_t *ptr = (uint32_t *)g_intstackalloc;
+  uint32_t *ptr = (uint32_t *)up_get_intstackbase(up_cpu_index());
   ssize_t size;
 
   for (size = (CONFIG_ARCH_INTERRUPTSTACK & ~15);
@@ -71,7 +71,7 @@ static inline void tricore_color_intstack(void)
  * Private Data
  ****************************************************************************/
 
-static int g_srpn_to_irq[TRICORE_IRQ_MAX_PRIORITY + 1];
+static irq_t g_srpn_to_irq[TRICORE_IRQ_MAX_PRIORITY + 1];
 static spinlock_t g_irqlock = SP_UNLOCKED;
 
 /****************************************************************************
