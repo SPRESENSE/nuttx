@@ -1,5 +1,5 @@
 /****************************************************************************
- * arch/arm/src/armv8-m/arm_secure_irq.c
+ * arch/risc-v/src/spacemit-k1x-rcpu/spacemit_k1x_rcpu_serial.c
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -27,96 +27,47 @@
 #include <nuttx/config.h>
 
 #include <stdint.h>
-#include <assert.h>
 
-#include <nuttx/arch.h>
-#include <arch/irq.h>
+#include <nuttx/serial/uart_16550.h>
 
-#include "arm_internal.h"
-#include "nvic.h"
-
-#if defined(CONFIG_ARCH_TRUSTZONE_SECURE)
+#include "riscv_internal.h"
+#include "chip.h"
 
 /****************************************************************************
  * Public Functions
  ****************************************************************************/
 
 /****************************************************************************
- * Name: up_set_secure_irq
+ * Name: riscv_earlyserialinit
  *
  * Description:
- *   Secure an IRQ
+ *   Register the console UART early enough for it to be the console.
+ *
+ *   The console on this part is a 16550 compatible block in the PXA/XScale
+ *   variant, so the generic driver is used with the variant quirks enabled
+ *   in Kconfig rather than a private driver.  See drivers/serial/
+ *   Kconfig-16550 for the register width and MCR.OUT2.
  *
  ****************************************************************************/
 
-void up_secure_irq(int irq, bool secure)
+void riscv_earlyserialinit(void)
 {
-  uint32_t keymask = 0;
-  uint32_t keyval = 0;
-  uint32_t regaddr;
-  uint32_t regval;
-  uint32_t regbit;
-
-  switch (irq)
-    {
-      case NVIC_IRQ_NMI:
-      case NVIC_IRQ_HARDFAULT:
-      case NVIC_IRQ_BUSFAULT:
-        regaddr = NVIC_AIRCR;
-        regbit  = NVIC_AIRCR_BFHFNMINS;
-        keymask = NVIC_AIRCR_VECTKEY_MASK;
-        keyval  = NVIC_AIRCR_VECTKEY;
-        break;
-
-      case NVIC_IRQ_DBGMONITOR:
-        regaddr = NVIC_DAUTHCTRL;
-        regbit  = NVIC_DAUTHCTRL_SPIDENSEL;
-        break;
-
-      default:
-        DEBUGASSERT(irq >= NVIC_IRQ_FIRST && irq < NR_IRQS);
-        irq    -= NVIC_IRQ_FIRST;
-        regaddr = NVIC_IRQ_TARGET(irq);
-        regbit  = 1 << (irq & 0x1f);
-        break;
-    }
-
-  regval = getreg32(regaddr);
-  if (secure)
-    {
-      regval &= ~regbit;
-    }
-  else
-    {
-      regval |= regbit;
-    }
-
-  regval = (regval & ~keymask) | keyval;
-  putreg32(regval, regaddr);
+#ifdef CONFIG_16550_UART
+  u16550_earlyserialinit();
+#endif
 }
 
 /****************************************************************************
- * Name: up_secure_irq_all
+ * Name: riscv_serialinit
  *
  * Description:
- *   Secure all IRQ
+ *   Register the remaining serial ports once the OS is up.
  *
  ****************************************************************************/
 
-void up_secure_irq_all(bool secure)
+void riscv_serialinit(void)
 {
-  int i;
-
-  modreg32((secure ? 0 : NVIC_AIRCR_BFHFNMINS) | NVIC_AIRCR_VECTKEY,
-           (NVIC_AIRCR_VECTKEY_MASK | NVIC_AIRCR_BFHFNMINS), NVIC_AIRCR);
-
-  modreg32(secure ? NVIC_DEMCR_SDME : 0,
-           NVIC_DEMCR_SDME, NVIC_DEMCR);
-
-  for (i = 0; i <= NR_IRQS - NVIC_IRQ_FIRST; i += 32)
-    {
-      putreg32(secure ? 0x0 : 0xffffffff, NVIC_IRQ_TARGET(i));
-    }
+#ifdef CONFIG_16550_UART
+  u16550_serialinit();
+#endif
 }
-
-#endif /* CONFIG_ARCH_HAVE_TRUSTZONE */

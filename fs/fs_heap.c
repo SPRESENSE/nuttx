@@ -55,7 +55,12 @@ void fs_heap_initialize(void)
   config.name  = "heapfs";
   config.start = buf;
   config.size  = CONFIG_FS_HEAPSIZE;
+#if CONFIG_FS_HEAP_MEMPOOL_INIT_CHUNK_SIZE > 0
+  g_fs_heap = mm_initialize_pool_initial(&config, NULL,
+                         CONFIG_FS_HEAP_MEMPOOL_INIT_CHUNK_SIZE);
+#else
   g_fs_heap = mm_initialize_pool(&config, NULL);
+#endif
 }
 
 FAR void *fs_heap_zalloc(size_t size)
@@ -108,13 +113,13 @@ FAR char *fs_heap_strdup(FAR const char *s)
 
 FAR char *fs_heap_strndup(FAR const char *s, size_t size)
 {
-  size_t len = strnlen(s, size) + 1;
-  FAR char *copy = fs_heap_malloc(len);
+  size_t allocsize = strnlen(s, size);
+  FAR char *copy = fs_heap_malloc(allocsize + 1);
 
   if (copy != NULL)
     {
-      memcpy(copy, s, len);
-      copy[len - 1] = '\0';
+      memcpy(copy, s, allocsize);
+      copy[allocsize] = '\0';
     }
 
   return copy;

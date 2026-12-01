@@ -64,8 +64,8 @@ ifeq ($(CONFIG_MM_KASAN_INSTRUMENT_ALL),y)
     KASAN_PARAM += asan-instrument-writes=0
   endif
 
-  ifeq ($(CONFIG_ARM_TOOLCHAIN_CLANG),y)
-    ARCHOPTIMIZATION += $(addprefix -mllvm ,$(KASAN_PARAM))
+  ifeq ($(CONFIG_ARCH_TOOLCHAIN_CLANG),y)
+    ARCHOPTIMIZATION += $(addprefix -mllvm ,$(addprefix -,$(KASAN_PARAM)))
   else
     ARCHOPTIMIZATION += $(addprefix --param ,$(KASAN_PARAM))
   endif
@@ -144,6 +144,10 @@ ifneq ($(CONFIG_CXX_RTTI),y)
   ARCHCXXFLAGS += -fno-rtti
 endif
 
+ifneq ($(filter y,$(CONFIG_XTENSA_TOOLCHAIN_XCC)$(CONFIG_XTENSA_TOOLCHAIN_XCLANG)),)
+  ARCHCXXFLAGS += -femulated-tls
+endif
+
 LDFLAGS += -nostdlib
 
 SHMODULEFLAGS = -Bsymbolic -G -Bdynamic --entry=__start
@@ -179,6 +183,8 @@ ifeq ($(CONFIG_XTENSA_TOOLCHAIN_XCC),y)
   CXX = $(CROSSDEV)xc++
   CPP = $(CROSSDEV)xcc -E -P -x c
 else ifeq ($(CONFIG_XTENSA_TOOLCHAIN_XCLANG),y)
+  ARCHCFLAGS += -Wno-atomic-alignment
+  ARCHCXXFLAGS += -Wno-atomic-alignment
   CC = $(CROSSDEV)clang
   CXX = $(CROSSDEV)clang++
   CPP = $(CROSSDEV)clang -E -P -x c

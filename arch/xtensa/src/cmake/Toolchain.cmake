@@ -109,9 +109,9 @@ if(CONFIG_MM_KASAN_INSTRUMENT_ALL)
     list(APPEND KASAN_PARAM "asan-instrument-writes=0")
   endif()
 
-  if(CONFIG_ARM_TOOLCHAIN_CLANG)
+  if(CONFIG_ARCH_TOOLCHAIN_CLANG)
     foreach(param IN LISTS KASAN_PARAM)
-      add_compile_options("-mllvm=${param}")
+      add_compile_options("-mllvm=-${param}")
     endforeach()
   else()
     foreach(param IN LISTS KASAN_PARAM)
@@ -119,6 +119,9 @@ if(CONFIG_MM_KASAN_INSTRUMENT_ALL)
     endforeach()
   endif()
 
+  if(CONFIG_ARCH_TOOLCHAIN_CLANG)
+    add_link_options(-Wno-unused-command-line-argument)
+  endif()
 endif()
 
 if(CONFIG_MM_UBSAN_ALL)
@@ -174,6 +177,7 @@ add_compile_options(
   -Wundef
   -Wno-attributes
   -Wno-unknown-pragmas
+  -Wno-atomic-alignment
   $<$<COMPILE_LANGUAGE:C>:-Wstrict-prototypes>
   $<$<COMPILE_LANGUAGE:CXX>:-nostdinc++>)
 
@@ -213,4 +217,8 @@ endif()
 
 if(CONFIG_DEBUG_SYMBOLS)
   add_compile_options(${CONFIG_DEBUG_SYMBOLS_LEVEL})
+endif()
+
+if(CONFIG_XTENSA_TOOLCHAIN_XCC OR CONFIG_XTENSA_TOOLCHAIN_XCLANG)
+  add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-femulated-tls>)
 endif()

@@ -262,7 +262,7 @@ static int sim_audio_open(struct sim_audio_s *priv)
 
   if (priv->pcm)
     {
-      return -ENXIO;
+      return 0;
     }
 
   direction = priv->playback ? SND_PCM_STREAM_PLAYBACK
@@ -275,12 +275,6 @@ static int sim_audio_open(struct sim_audio_s *priv)
     }
 
   ret = sim_audio_config_format(priv, pcm);
-  if (ret < 0)
-    {
-      goto fail;
-    }
-
-  ret = host_uninterruptible(snd_pcm_start, pcm);
   if (ret < 0)
     {
       goto fail;
@@ -538,12 +532,13 @@ static int sim_audio_start(struct audio_lowerhalf_s *dev)
 {
   struct sim_audio_s *priv = (struct sim_audio_s *)dev;
   struct audio_buf_desc_s buf_desc;
+  struct ap_buffer_s *aux;
   int ret;
 
   /* reserved aux buffer. */
 
   buf_desc.numbytes  = priv->buffer_size * 2;
-  buf_desc.u.pbuffer = &priv->aux;
+  buf_desc.u.pbuffer = &aux;
 
   ret = apb_alloc(&buf_desc);
   if (ret != sizeof(buf_desc))
@@ -551,7 +546,28 @@ static int sim_audio_start(struct audio_lowerhalf_s *dev)
       return -ENOMEM;
     }
 
-  return sim_audio_open(priv);
+  /* Publish the buffer only after apb_alloc() has initialized it */
+
+  priv->aux = aux;
+
+  /* The device is normally opened by AUDIOIOC_GETBUFFERINFO already */
+
+  ret = sim_audio_open(priv);
+  if (ret < 0)
+    {
+      return ret;
+    }
+
+  if (!priv->playback)
+    {
+      ret = host_uninterruptible(snd_pcm_start, priv->pcm);
+      if (ret < 0)
+        {
+          return ret;
+        }
+    }
+
+  return 0;
 }
 
 #ifndef CONFIG_AUDIO_EXCLUDE_STOP
@@ -562,6 +578,7 @@ static int sim_audio_stop(struct audio_lowerhalf_s *dev)
 #endif
 {
   struct sim_audio_s *priv = (struct sim_audio_s *)dev;
+  struct ap_buffer_s *aux = priv->aux;
   int ret;
 
   sim_audio_close(priv);
@@ -592,10 +609,12 @@ static int sim_audio_stop(struct audio_lowerhalf_s *dev)
   priv->dev.upper(priv->dev.priv, AUDIO_CALLBACK_COMPLETE, NULL, OK);
 #endif
 
-  if (priv->aux)
+  if (aux)
     {
-      apb_free(priv->aux);
+      /* Hide the buffer from sim_audio_process() before freeing it */
+
       priv->aux = NULL;
+      apb_free(aux);
     }
 
   if (priv->ops)
@@ -776,6 +795,16 @@ static int sim_audio_ioctl(struct audio_lowerhalf_s *dev, int cmd,
                                       priv->frame_size);
             }
 
+          /* Open the host device first: configuring it may round the
+           * period size and count to what the device supports.
+           */
+
+          ret = sim_audio_open(priv);
+          if (ret < 0)
+            {
+              return ret;
+            }
+
           info->nbuffers    = priv->nbuffers;
           info->buffer_size = priv->buffer_size;
         }
@@ -886,7 +915,10 @@ static int sim_audio_process_playback(struct sim_audio_s *priv,
 
       ret  = host_uninterruptible(snd_pcm_writei, priv->pcm, out,
                                   outsize / priv->frame_size);
-      ret *= priv->frame_size;
+      if (ret > 0)
+        {
+          ret *= priv->frame_size;
+        }
     }
 
   /* 6, whether send DEQUEUE msg to apps. */
@@ -967,7 +999,7 @@ static void sim_audio_process(struct sim_audio_s *priv)
   bool dequeue = false;
   int ret = 0;
 
-  if (!priv->pcm || priv->paused)
+  if (!priv->pcm || !priv->aux || priv->paused)
     {
       return;
     }
@@ -1045,6 +1077,17 @@ static void sim_audio_process(struct sim_audio_s *priv)
 #else
       priv->dev.upper(priv->dev.priv, AUDIO_CALLBACK_DEQUEUE, apb, OK);
 #endif
+
+      if (dq_empty(&priv->pendq))
+        {
+          /* If no more buffers, send underrun message to upper layer */
+#ifdef CONFIG_AUDIO_MULTI_SESSION
+          priv->dev.upper(priv->dev.priv, AUDIO_CALLBACK_UNDERRUN,
+                          NULL, OK, NULL);
+#else
+          priv->dev.upper(priv->dev.priv, AUDIO_CALLBACK_UNDERRUN, NULL, OK);
+#endif
+        }
 
       if (final)
         {

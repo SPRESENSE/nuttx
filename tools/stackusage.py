@@ -27,7 +27,10 @@ Reports worst-case total stack depth through the call chain, flagging
 uncertain cases such as recursion and indirect calls (function pointers).
 
 Works with both GNU and LLVM toolchains (readelf/objdump/addr2line).
-No Python package dependencies required.
+No required Python dependencies.  The optional 'capstone' package
+enables a faster disassembly engine (--engine=capstone) for large
+ELFs where objdump -d is impractically slow; falls back to objdump
+if capstone is unavailable.
 """
 
 import argparse
@@ -311,14 +314,17 @@ def _is_dynamic_sp_sub(mnemonic, operand_str, sp_re):
 def parse_call_graph(prefix, elf, machine):
     """Build call graph by parsing ``objdump -d`` output.
 
-    Returns (graph, dynamic_funcs) where:
+    Returns (graph, dynamic_funcs, svlcx_funcs) where:
       graph: dict mapping caller -> set of (callee_name_or_None, is_indirect).
       dynamic_funcs: set of function names with dynamic stack (alloca/VLA).
+      svlcx_funcs: set of functions emitting 'svlcx' (TriCore lower-context
+        save); populated for TriCore, empty for other architectures.
     """
 
     sp_re = _sp_pattern(machine)
     graph = {}
     dynamic_funcs = set()
+    svlcx_funcs = set()
     current_func = None
 
     proc = subprocess.Popen(
@@ -329,8 +335,13 @@ def parse_call_graph(prefix, elf, machine):
     )
 
     for line in proc.stdout:
-        # Function boundary: "0000abcd <func_name>:"
-        m = re.match(r"^[0-9a-f]+ <(.+)>:\s*$", line)
+        # Function boundary: "0000abcd <func_name>:".  The (?!\.)
+        # lookahead rejects local labels (".L1729", ".LBB0_1") that some
+        # toolchains (TASKING) emit before nearly every basic block; they
+        # are not function boundaries and would hijack current_func,
+        # breaking the call graph.  Real function symbols never start
+        # with ".".
+        m = re.match(r"^[0-9a-f]+ <(?!\.)(.+)>:\s*$", line)
         if m:
             current_func = m.group(1)
             graph.setdefault(current_func, set())
@@ -369,8 +380,212 @@ def parse_call_graph(prefix, elf, machine):
         if _is_dynamic_sp_sub(mnemonic, operand_str, sp_re):
             dynamic_funcs.add(current_func)
 
+        # TriCore SVLCX: save lower context (A2-A7, D0-D7, 64B).  Only
+        # functions that emit SVLCX pay this cost; objdump decodes the
+        # mnemonic directly so no opcode-byte match is needed.
+        if mnemonic == "svlcx":
+            svlcx_funcs.add(current_func)
+
     proc.wait()
-    return graph, dynamic_funcs
+    return graph, dynamic_funcs, svlcx_funcs
+
+
+def _elf_class_endian(elf):
+    """Return (is_64bit, is_big_endian) from the ELF identification."""
+    with open(elf, "rb") as f:
+        f.seek(4)
+        ei_class, ei_data = f.read(2)
+    return ei_class == 2, ei_data == 2
+
+
+def _capstone_mode(machine, is_thumb, elf):
+    """Map a readelf Machine string to a Capstone (arch, mode) pair.
+
+    Returns None when the architecture is unsupported by Capstone (e.g.
+    Xtensa), needs a CPU model the ELF header does not carry (e.g. SH,
+    M68K), or only partial support exists (e.g. SPARC 32-bit; Capstone
+    only implements V9), so the caller can fall back to objdump.
+    """
+    import capstone
+
+    m = machine.upper()
+    is64, is_be = _elf_class_endian(elf)
+    be = capstone.CS_MODE_BIG_ENDIAN if is_be else 0
+
+    if "TRICORE" in m:
+        # CS_MODE_TRICORE_162 is a superset of older revisions.
+        return capstone.CS_ARCH_TRICORE, capstone.CS_MODE_TRICORE_162
+    if "AARCH64" in m or "ARM64" in m:
+        return capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM
+    if "ARM" in m:
+        mode = capstone.CS_MODE_THUMB if is_thumb else capstone.CS_MODE_ARM
+        return capstone.CS_ARCH_ARM, mode | be
+    if "RISCV" in m or "RISC-V" in m or "RISC_V" in m:
+        mode = capstone.CS_MODE_RISCV64 if is64 else capstone.CS_MODE_RISCV32
+        return capstone.CS_ARCH_RISCV, mode | be
+    if "80386" in m or "X86" in m or "AMD" in m:
+        mode = capstone.CS_MODE_64 if is64 else capstone.CS_MODE_32
+        return capstone.CS_ARCH_X86, mode
+    if "MIPS" in m:
+        mode = capstone.CS_MODE_MIPS64 if is64 else capstone.CS_MODE_MIPS32
+        return capstone.CS_ARCH_MIPS, mode | be
+    if "POWER" in m or "PPC" in m:
+        mode = capstone.CS_MODE_64 if is64 else capstone.CS_MODE_32
+        return capstone.CS_ARCH_PPC, mode | be
+    if "SPARC" in m and is64:
+        return capstone.CS_ARCH_SPARC, capstone.CS_MODE_V9 | be
+    return None
+
+
+def _build_section_map(prefix, elf):
+    """Return a sorted list of (vma, file_offset, size, name) for PROGBITS
+    sections, used to map a function VMA to its byte offset in the file.
+    """
+    out = subprocess.run(
+        [prefix + "readelf", "-SW", elf],
+        capture_output=True,
+        text=True,
+    )
+    if out.returncode != 0:
+        raise ValueError(
+            "readelf -SW failed (rc=%d): %s" % (out.returncode, out.stderr.strip())
+        )
+    secs = []
+    for line in out.stdout.splitlines():
+        m = re.match(
+            r"\[\s*\d+\]\s+(\S+)\s+PROGBITS\s+([0-9a-f]+)\s+([0-9a-f]+)"
+            r"\s+([0-9a-f]+)",
+            line.strip(),
+        )
+        if m:
+            name, vma, off, size = m.groups()
+            isize = int(size, 16)
+            if isize > 0:
+                secs.append((int(vma, 16), int(off, 16), isize, name))
+    secs.sort()
+    return secs
+
+
+def parse_call_graph_capstone(elf, addr_to_name, func_sizes, machine, is_thumb, prefix):
+    """Build a call graph by disassembling each function with Capstone.
+
+    This bypasses ``objdump -d``, whose per-instruction symbol annotation
+    makes it impractically slow on ELFs with very large symbol tables.
+    Function code bytes are read directly via the section VMA-to-offset
+    map, and call targets are resolved through the symbol table already
+    built in phase 1.  Returns (graph, dynamic_funcs, svlcx_funcs) with
+    the same shape as parse_call_graph().
+    """
+    import bisect
+
+    import capstone
+
+    try:
+        cs_mode = _capstone_mode(machine, is_thumb, elf)
+    except AttributeError as exc:
+        raise ValueError("capstone mode unavailable: %s" % exc)
+    if cs_mode is None:
+        raise ValueError("capstone engine does not support architecture: %s" % machine)
+
+    arch, mode = cs_mode
+    secs = _build_section_map(prefix, elf)
+    sec_vmas = [s[0] for s in secs]
+
+    def section_offset(addr):
+        i = bisect.bisect_right(sec_vmas, addr) - 1
+        # Several sections can share a VMA (e.g. .init/.fini/.text all at
+        # the text base); bisect lands on the last by sort order, which
+        # may be an empty sibling rather than the code section.  Walk back
+        # over same-VMA sections until one covers the address.
+        while i >= 0:
+            vma, off, size, _ = secs[i]
+            if vma <= addr < vma + size:
+                return off + (addr - vma), size - (addr - vma)
+            if i == 0 or secs[i - 1][0] != vma:
+                break
+            i -= 1
+        return None, 0
+
+    sp_re = _sp_pattern(machine)
+    md = capstone.Cs(arch, mode)
+    md.detail = False
+    # Skip undecodable bytes (e.g. TriCore context-save instructions
+    # Capstone does not model) instead of aborting the whole function,
+    # which would lose every subsequent call edge.
+    md.skipdata = True
+
+    sorted_addrs = sorted(addr_to_name)
+    # High bytes present in the symbol table; used to restore absolute
+    # targets that Capstone truncates to 24 bits (e.g. TriCore 'calla').
+    addr_high_bytes = sorted(set(a >> 24 for a in sorted_addrs))
+
+    def resolve_callee(addr):
+        i = bisect.bisect_right(sorted_addrs, addr) - 1
+        if i >= 0:
+            return addr_to_name[sorted_addrs[i]]
+        # Capstone truncates some absolute call targets (e.g. TriCore
+        # 'calla') to 24 bits; restore each known high byte in turn.
+        if addr < 0x1000000:
+            for hb in addr_high_bytes:
+                full = (hb << 24) | addr
+                j = bisect.bisect_right(sorted_addrs, full) - 1
+                if j >= 0 and sorted_addrs[j] == full:
+                    return addr_to_name[full]
+        return None
+
+    graph = {}
+    dynamic_funcs = set()
+    svlcx_funcs = set()
+    call_re = re.compile(r"0x([0-9a-f]+)")
+
+    with open(elf, "rb") as f:
+        for addr, size in func_sizes.items():
+            name = addr_to_name.get(addr)
+            if name is None or size <= 0:
+                continue
+            edges = graph.setdefault(name, set())
+            file_off, avail = section_offset(addr)
+            if file_off is None:
+                continue
+            f.seek(file_off)
+            code = f.read(min(size, avail))
+            for insn in md.disasm(code, addr):
+                mn = insn.mnemonic.lower()
+                ops = insn.op_str
+                if mn in CALL_MNEMONICS:
+                    tm = call_re.search(ops)
+                    if tm:
+                        callee = resolve_callee(int(tm.group(1), 16))
+                        if callee and callee in ALLOCA_NAMES:
+                            dynamic_funcs.add(name)
+                        elif callee:
+                            edges.add((callee, False))
+                        else:
+                            edges.add((None, True))
+                    else:
+                        edges.add((None, True))
+                    continue
+                # Capstone does not decode TriCore 'calli' (indirect call
+                # through a register); 0xdc is its 16-bit opcode and shows
+                # up as a skipdata byte run.  Treat it as an indirect call.
+                if (
+                    mn == ".byte"
+                    and "TRICORE" in machine.upper()
+                    and insn.size >= 1
+                    and insn.bytes[0] == 0xDC
+                ):
+                    edges.add((None, True))
+                    continue
+                if _is_dynamic_sp_sub(mn, ops, sp_re):
+                    dynamic_funcs.add(name)
+
+                # TriCore SVLCX: save lower context (A2-A7, D0-D7, 64B).
+                # Capstone decodes the mnemonic directly across all
+                # TRICORE modes; no opcode-byte match needed.
+                if mn == "svlcx":
+                    svlcx_funcs.add(name)
+
+    return graph, dynamic_funcs, svlcx_funcs
 
 
 def compute_worst_stack(funcs, graph, recursion_depth):
@@ -394,6 +609,7 @@ def compute_worst_stack(funcs, graph, recursion_depth):
 
         info = funcs.get(func)
         self_size = info["self"] if info else 0
+        csa_size = info["csa"] if info else 0
         self_reasons = set(info["reasons"]) if info else {"no DWARF data"}
         reasons = set(self_reasons)
         uncertain = bool(reasons)
@@ -421,7 +637,8 @@ def compute_worst_stack(funcs, graph, recursion_depth):
                 if recursion_depth > 0:
                     cycle_nodes = cycle[:-1]
                     cycle_cost = sum(
-                        funcs[c]["self"] if c in funcs else 0 for c in cycle_nodes
+                        (funcs[c]["self"] + funcs[c]["csa"]) if c in funcs else 0
+                        for c in cycle_nodes
                     )
                     cycle_total = cycle_cost * recursion_depth
                     if cycle_total > worst_callee:
@@ -443,7 +660,7 @@ def compute_worst_stack(funcs, graph, recursion_depth):
                 worst_callee = callee_total
                 best_substack = callee_stack
 
-        total = self_size + worst_callee
+        total = self_size + csa_size + worst_callee
         result = (
             total,
             uncertain,
@@ -463,6 +680,7 @@ def compute_worst_stack(funcs, graph, recursion_depth):
             continue
         results[func] = {
             "self": funcs[func]["self"] if func in funcs else 0,
+            "csa": funcs[func]["csa"] if func in funcs else 0,
             "total": total,
             "uncertain": uncertain,
             "reasons": list(reasons),
@@ -498,12 +716,13 @@ def reason_marker(reasons):
     return ""
 
 
-def frame_info(funcs, results, frame):
-    """Return (size_str, func_name, file:line) for one stack frame.
+def frame_info(funcs, results, frame, csa_enabled):
+    """Return (size_str, csa_str, func_name, file:line) for one frame.
 
     size_str is prefixed with a marker indicating the function's own
-    uncertainty type (see reason_marker).  func_name includes the code
-    size in parentheses when available, e.g. ``main(128)``.
+    uncertainty type (see reason_marker).  csa_str is the per-frame CSA
+    context-save cost ("-" when zero or disabled).  func_name includes
+    the code size in parentheses when available, e.g. ``main(128)``.
     """
 
     func, _note = frame
@@ -514,16 +733,24 @@ def frame_info(funcs, results, frame):
         prefix = reason_marker(self_reasons)
         code_size = info.get("code_size", 0)
         name = "%s(%d)" % (func, code_size) if code_size else func
+        csa = info.get("csa", 0)
+        csa_str = "%d" % csa if (csa_enabled and csa) else "-"
         return (
             "%s%d" % (prefix, info["self"]),
+            csa_str,
             name,
             "%s:%s" % (info["file"], info["line"]),
         )
-    return ("?", func, "?:?")
+    csa_str = "-" if csa_enabled else ""
+    return ("?", csa_str, func, "?:?")
 
 
-def format_text(results, funcs, rank):
-    """Format results as aligned table with deepest call stack frames."""
+def format_text(results, funcs, rank, csa_enabled=False):
+    """Format results as aligned table with deepest call stack frames.
+
+    When csa_enabled is True (TriCore), insert a CSA column between Self
+    and Backtrace showing the per-frame CSA context-save cost.
+    """
 
     # Compute common path prefix to shorten File:Line column
     paths = [
@@ -543,22 +770,26 @@ def format_text(results, funcs, rank):
     if rank > 0:
         items = items[:rank]
 
-    hdr = ("Total", "Self", "Backtrace", "File:Line")
+    if csa_enabled:
+        hdr = ("Total", "Self", "CSA", "Backtrace", "File:Line")
+    else:
+        hdr = ("Total", "Self", "Backtrace", "File:Line")
     w = list(map(len, hdr))
 
     rows = []
     for func, info in items:
-        frames = [frame_info(funcs, results, f) for f in info["stack"]]
+        frames = [frame_info(funcs, results, f, csa_enabled) for f in info["stack"]]
         # Strip common prefix from file paths
         if prefix:
             plen = len(prefix)
             frames = [
                 (
                     sz,
+                    csa,
                     fn,
                     loc[plen:] if loc.startswith(prefix) else loc,
                 )
-                for sz, fn, loc in frames
+                for sz, csa, fn, loc in frames
             ]
         # Derive Total marker from the displayed stack frames' own reasons,
         # not from all propagated reasons across every branch.
@@ -572,27 +803,43 @@ def format_text(results, funcs, rank):
         marker = reason_marker(stack_reasons) if info["uncertain"] else ""
         total_str = "%s%d" % (marker, info["total"])
         w[0] = max(w[0], len(total_str))
-        for sz, fn, loc in frames:
+        for sz, csa, fn, loc in frames:
             w[1] = max(w[1], len(sz))
-            w[2] = max(w[2], min(len(fn), maxname))
-            w[3] = max(w[3], len(loc))
+            if csa_enabled:
+                w[2] = max(w[2], len(csa))
+                w[3] = max(w[3], min(len(fn), maxname))
+                w[4] = max(w[4], len(loc))
+            else:
+                w[2] = max(w[2], min(len(fn), maxname))
+                w[3] = max(w[3], len(loc))
         rows.append((total_str, frames))
 
     def trunc(s):
         return s[: maxname - 3] + "..." if len(s) > maxname else s
 
-    fmt = "%%%ds  %%%ds  %%-%ds  %%s" % (w[0], w[1], w[2])
+    if csa_enabled:
+        fmt = "%%%ds  %%%ds  %%%ds  %%-%ds  %%s" % (w[0], w[1], w[2], w[3])
+    else:
+        fmt = "%%%ds  %%%ds  %%-%ds  %%s" % (w[0], w[1], w[2])
     lines = [fmt % hdr]
-    lines.append(fmt % ("-" * w[0], "-" * w[1], "-" * w[2], "-" * w[3]))
+    if csa_enabled:
+        lines.append(fmt % ("-" * w[0], "-" * w[1], "-" * w[2], "-" * w[3], "-" * w[4]))
+    else:
+        lines.append(fmt % ("-" * w[0], "-" * w[1], "-" * w[2], "-" * w[3]))
 
     for total_str, frames in rows:
-        for i, (sz, fn, loc) in enumerate(frames):
-            if i == 0:
-                lines.append(fmt % (total_str, sz, trunc(fn + "~"), loc))
+        for i, (sz, csa, fn, loc) in enumerate(frames):
+            fn_disp = trunc(fn + "~") if i == 0 else trunc(fn)
+            tot = total_str if i == 0 else ""
+            if csa_enabled:
+                lines.append(fmt % (tot, sz, csa, fn_disp, loc))
             else:
-                lines.append(fmt % ("", sz, trunc(fn), loc))
+                lines.append(fmt % (tot, sz, fn_disp, loc))
         if not frames:
-            lines.append(fmt % (total_str, "", "", ""))
+            if csa_enabled:
+                lines.append(fmt % (total_str, "", "", "", ""))
+            else:
+                lines.append(fmt % (total_str, "", "", ""))
 
     return "\n".join(lines)
 
@@ -628,6 +875,28 @@ def main():
         help="assumed recursion depth for stack estimation (default: 0). "
         "When > 0, recursive cycle cost is multiplied by this value.",
     )
+    parser.add_argument(
+        "--engine",
+        choices=["objdump", "capstone"],
+        default="objdump",
+        help="disassembly engine for the call-graph phase: 'objdump' "
+        "(default, no extra deps) or 'capstone' (much faster on large "
+        "ELFs; needs 'pip install capstone').  Falls back to objdump "
+        "if capstone is unavailable or the architecture is unsupported.",
+    )
+    parser.add_argument(
+        "--no-csa",
+        action="store_false",
+        dest="csa",
+        default=True,
+        help="disable TriCore CSA (Context Save Area) accounting. By "
+        "default each call frame adds 64B of upper-context CSA for "
+        "TriCore ELF (CALL auto-saves the upper context, 16 words = "
+        "64B); other architectures are unaffected. Total includes CSA "
+        "when enabled. Per-function lower context (SVLCX, +64B) is "
+        "detected from disassembly; trap/IRQ 128B and task-initial "
+        "128B are async/task-level and not statically modelable.",
+    )
     args = parser.parse_args()
 
     if not os.path.isfile(args.elf):
@@ -661,17 +930,64 @@ def main():
     # Phase 3: Source locations via addr2line
     resolve_sources(args.prefix, args.elf, funcs, name_to_addr)
 
-    # Phase 4: Call graph via objdump
-    graph, dynamic_funcs = parse_call_graph(args.prefix, args.elf, machine)
+    # Phase 3b: TriCore CSA context-save accounting.  Each CALL saves the
+    # upper context (16 words = 64B) into the CSA pool, which on NuttX
+    # TriCore shares memory with the task/IRQ stack, so SP-only totals
+    # undercount the real depth by depth*64B on deep chains.
+    csa_enabled = args.csa and "TRICORE" in machine.upper()
+    csa_per_frame = 64 if csa_enabled else 0
+    for name in funcs:
+        funcs[name]["csa"] = csa_per_frame
+
+    # Phase 4: Call graph
+    use_capstone = args.engine == "capstone"
+    if use_capstone:
+        try:
+            graph, dynamic_funcs, svlcx_funcs = parse_call_graph_capstone(
+                args.elf,
+                addr_to_name,
+                func_sizes,
+                machine,
+                is_thumb,
+                args.prefix,
+            )
+        except ImportError:
+            print(
+                "[stackusage] capstone not installed; falling back to "
+                "objdump.  Install with: pip install capstone",
+                file=sys.stderr,
+            )
+            use_capstone = False
+        except ValueError as exc:
+            print(
+                "[stackusage] %s; falling back to objdump" % exc,
+                file=sys.stderr,
+            )
+            use_capstone = False
+
+    if not use_capstone:
+        graph, dynamic_funcs, svlcx_funcs = parse_call_graph(
+            args.prefix, args.elf, machine
+        )
 
     # Mark functions with dynamic stack allocation (alloca/VLA)
     for name in dynamic_funcs:
         if name in funcs:
             funcs[name]["reasons"].append("dynamic stack (alloca/VLA)")
 
+    # Add lower-context CSA (64B) for TriCore functions emitting SVLCX.
+    # Phase 3b set the base 64B upper context per frame; SVLCX saves the
+    # lower context (A2-A7, D0-D7) on top of that, so those frames cost
+    # 128B total.  trap/IRQ 128B and the task-initial 128B remain
+    # unmodelled (async/task-level, not per-function).
+    if csa_enabled:
+        for name in svlcx_funcs:
+            if name in funcs:
+                funcs[name]["csa"] += 64
+
     results = compute_worst_stack(funcs, graph, args.recursion_depth)
 
-    print(format_text(results, funcs, args.rank))
+    print(format_text(results, funcs, args.rank, csa_enabled))
 
 
 if __name__ == "__main__":

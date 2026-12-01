@@ -78,6 +78,12 @@
       (nport) = HTONS(hport); \
     } while (0)
 
+/* True if the connection with list id a entered its connection list after
+ * the one with list id b (the ids wrap).
+ */
+
+#define NET_LISTID_AFTER(a, b) ((int32_t)((uint32_t)(a) - (uint32_t)(b)) > 0)
+
 /****************************************************************************
  * Public Types
  ****************************************************************************/
@@ -154,16 +160,23 @@ static inline_function void conn_uninit(FAR struct socket_conn_s *sconn)
 }
 
 /****************************************************************************
- * Name: conn_lock, conn_unlock, conn_dev_lock, conn_dev_unlock
+ * Name: conn_lock, conn_trylock, conn_unlock, conn_dev_lock,
+ *       conn_dev_unlock
  *
  * Description:
- *   Lock and unlock the connection and device.
+ *   Lock and unlock the connection and device.  conn_trylock() returns OK
+ *   or a negated errno value if another thread holds the lock.
  *
  ****************************************************************************/
 
 static inline_function void conn_lock(FAR struct socket_conn_s *sconn)
 {
   nxrmutex_lock(&sconn->s_lock);
+}
+
+static inline_function int conn_trylock(FAR struct socket_conn_s *sconn)
+{
+  return nxrmutex_trylock(&sconn->s_lock);
 }
 
 static inline_function void conn_unlock(FAR struct socket_conn_s *sconn)

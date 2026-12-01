@@ -43,6 +43,7 @@
 #include <nuttx/mutex.h>
 #include <nuttx/mtd/mtd.h>
 #include <nuttx/signal.h>
+#include <nuttx/wqueue.h>
 
 #include "sched/sched.h"
 
@@ -358,9 +359,9 @@ static mutex_t g_work_lock = NXMUTEX_INITIALIZER;
 
 static volatile bool g_flash_op_can_start = false;
 static volatile bool g_flash_op_complete = false;
-static volatile bool g_sched_suspended[CONFIG_SMP_NCPUS];
+static DEFINE_PER_CPU_BSS_SMP(volatile bool, g_sched_suspended);
 #ifdef CONFIG_SMP
-static sem_t g_disable_non_iram_isr_on_core[CONFIG_SMP_NCPUS];
+static DEFINE_PER_CPU_BSS_SMP(sem_t, g_disable_non_iram_isr_on_core);
 #endif
 
 /****************************************************************************
@@ -492,7 +493,8 @@ void esp32_spiflash_opstart(void)
     {
       g_flash_op_can_start = false;
 
-      nxsem_post(&g_disable_non_iram_isr_on_core[other_cpu]);
+      nxsem_post(
+        &per_cpu_var_smp(g_disable_non_iram_isr_on_core, other_cpu));
 
       while (!g_flash_op_can_start)
         {
@@ -503,7 +505,7 @@ void esp32_spiflash_opstart(void)
     }
 #endif
 
-  g_sched_suspended[cpu] = true;
+  per_cpu_var_smp(g_sched_suspended, cpu) = true;
 
   sched_lock();
 
@@ -552,10 +554,10 @@ void esp32_spiflash_opdone(void)
 
   sched_unlock();
 
-  g_sched_suspended[cpu] = false;
+  per_cpu_var_smp(g_sched_suspended, cpu) = false;
 
 #ifdef CONFIG_SMP
-  while (g_sched_suspended[other_cpu])
+  while (per_cpu_var_smp(g_sched_suspended, other_cpu))
     {
       /* Busy loop and wait for spi_flash_op_block_task to properly finish
        * and resume scheduler
@@ -683,6 +685,7 @@ static inline void IRAM_ATTR esp32_spiflash_oposyield(void)
   /* Delay 1 tick */
 
   useconds_t us = TICK2USEC(1);
+
   nxsched_usleep(us);
 }
 
@@ -2344,6 +2347,7 @@ static int esp32_ioctl(struct mtd_dev_s *dev, int cmd,
       case MTDIOC_GEOMETRY:
         {
           struct mtd_geometry_s *geo = (struct mtd_geometry_s *)arg;
+
           if (geo)
             {
               memset(geo, 0, sizeof(*geo));
@@ -2364,6 +2368,7 @@ static int esp32_ioctl(struct mtd_dev_s *dev, int cmd,
         {
           struct partition_info_s *info =
             (struct partition_info_s *)arg;
+
           if (info != NULL)
             {
               info->numsectors  = MTD_SIZE(priv) / MTD_BLKSIZE(priv);
@@ -2378,6 +2383,7 @@ static int esp32_ioctl(struct mtd_dev_s *dev, int cmd,
       case MTDIOC_ERASESTATE:
         {
           uint8_t *result = (uint8_t *)arg;
+
           *result = SPI_FLASH_ERASED_STATE;
 
           ret = OK;
@@ -2423,6 +2429,7 @@ static int esp32_ioctl_encrypt(struct mtd_dev_s *dev, int cmd,
       case MTDIOC_GEOMETRY:
         {
           struct mtd_geometry_s *geo = (struct mtd_geometry_s *)arg;
+
           if (geo)
             {
               memset(geo, 0, sizeof(*geo));
@@ -2443,6 +2450,7 @@ static int esp32_ioctl_encrypt(struct mtd_dev_s *dev, int cmd,
         {
           struct partition_info_s *info =
             (struct partition_info_s *)arg;
+
           if (info != NULL)
             {
               info->sectorsize  = SPI_FLASH_ENCRYPT_MIN_SIZE;
@@ -2457,6 +2465,7 @@ static int esp32_ioctl_encrypt(struct mtd_dev_s *dev, int cmd,
       case MTDIOC_ERASESTATE:
         {
           uint8_t *result = (uint8_t *)arg;
+
           *result = SPI_FLASH_ERASED_STATE;
 
           ret = OK;
@@ -2505,7 +2514,7 @@ static int spi_flash_op_block_task(int argc, char *argv[])
        * core) being asked to disable its non-IRAM interrupts.
        */
 
-      nxsem_wait(&g_disable_non_iram_isr_on_core[cpu]);
+      nxsem_wait(&per_cpu_var_smp(g_disable_non_iram_isr_on_core, cpu));
 
       sched_lock();
 
@@ -2630,6 +2639,7 @@ int spiflash_init_spi_flash_op_block_task(int cpu)
 static int esp32_set_mmu_map(int vaddr, int paddr, int num)
 {
   int ret;
+
   ret = cache_sram_mmu_set(0, 0, vaddr, paddr, 32, num);
   DEBUGASSERT(ret == 0);
   ret = cache_sram_mmu_set(1, 0, vaddr, paddr, 32, num);
@@ -2702,7 +2712,8 @@ int esp32_spiflash_init(void)
 
   for (cpu = 0; cpu < CONFIG_SMP_NCPUS; cpu++)
     {
-      nxsem_init(&g_disable_non_iram_isr_on_core[cpu], 0, 0);
+      nxsem_init(
+        &per_cpu_var_smp(g_disable_non_iram_isr_on_core, cpu), 0, 0);
 
       ret = spiflash_init_spi_flash_op_block_task(cpu);
       if (ret != OK)
@@ -2892,6 +2903,7 @@ uint32_t esp32_get_flash_address_mapped_as_text(void)
 {
   uint32_t i = MMU_ADDR2PAGE((uint32_t)&_stext - SOC_IROM_MASK_LOW)
                + IROM0_PAGES_START;
+
   return (PRO_MMU_TABLE[i] & DPORT_MMU_ADDRESS_MASK)
          * SPI_FLASH_MMU_PAGE_SIZE;
 }

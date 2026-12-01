@@ -1,6 +1,8 @@
 # ##############################################################################
 # arch/arm/src/arm_m/CMakeLists.txt
 #
+# SPDX-License-Identifier: Apache-2.0
+#
 # Licensed to the Apache Software Foundation (ASF) under one or more contributor
 # license agreements.  See the NOTICE file distributed with this work for
 # additional information regarding copyright ownership.  The ASF licenses this
@@ -29,6 +31,8 @@ list(
   arm_systemreset.c
   arm_svcall.c
   arm_initialstate.c
+  arm_doirq.c
+  arm_cpuinfo.c
   arm_trigger_irq.c)
 
 if(NOT CONFIG_ARCH_ARMV6M)
@@ -36,7 +40,7 @@ if(NOT CONFIG_ARCH_ARMV6M)
 endif()
 
 if(CONFIG_ARCH_ARMV8M)
-  list(APPEND SRCS arm_securefault.c)
+  list(APPEND SRCS arm_securefault.c arm_sau.c arm_secure_irq.c)
 endif()
 
 if(CONFIG_ARM_STACKCHECK)
