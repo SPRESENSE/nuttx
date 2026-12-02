@@ -50,8 +50,15 @@ config PM_NDOMAINS
 config PM_PROCFS
 	bool "PM proc fs support"
 	depends on FS_PROCFS_REGISTER
+	select PM_STAT
 	---help---
 		Enable procfs for pm.
+
+config PM_STAT
+	bool "PM statistic support"
+	default n
+	---help---
+		Enable PM statistic that can get PM_STAT
 
 config PM_RUNTIME
 	bool "PM runtime support"
@@ -62,6 +69,17 @@ config PM_RUNTIME
 		PM runtime interface to suspend the device. When the device is
 		needed again, the driver can call the framework to wake up
 		the device.
+
+config PM_SMP_LAST_CPU_INDEX
+	int "Last low power cpu index"
+	depends on SMP
+	range -1 SMP_NCPUS
+	default -1
+	---help---
+		Enable the last core for SMP, if >= 0, the specified core will
+		be the last core to sleep when all cores are going to sleep.
+		This is to allow the last core to handle global critical tasks,
+		such as power-off.
 
 config PM_GOVERNOR_GREEDY
 	bool "Greedy governor"

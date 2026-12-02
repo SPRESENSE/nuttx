@@ -45,7 +45,7 @@
 # endif
 #endif
 
-#ifdef CONFIG_ARMV7A_HAVE_GICv2
+#ifdef CONFIG_ARM_HAVE_GICv2
 
 /****************************************************************************
  * Private Data
@@ -209,8 +209,8 @@ void arm_gic0_initialize(void)
       putreg32(0x01010101, GIC_ICDIPTR(irq));  /* SPI on CPU0 */
     }
 
-#ifdef CONFIG_ARMV7A_GICv2M
-  gic_v2m_initialize();
+#ifdef CONFIG_ARM_GICv2M
+  arm_gic_v2m_initialize();
 #endif
 
 #ifdef CONFIG_SMP
@@ -774,4 +774,4 @@ int up_get_legacy_irq(uint32_t devfn, uint8_t line, uint8_t pin)
 #endif
 }
 
-#endif /* CONFIG_ARMV7A_HAVE_GICv2 */
+#endif /* CONFIG_ARM_HAVE_GICv2 */

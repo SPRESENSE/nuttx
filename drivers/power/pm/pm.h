@@ -35,8 +35,6 @@
 #include <nuttx/power/pm.h>
 #include <nuttx/wqueue.h>
 
-#ifdef CONFIG_PM
-
 /****************************************************************************
  * Pre-processor Definitions
  ****************************************************************************/
@@ -65,7 +63,7 @@ struct pm_domain_s
 
   struct dq_queue_s wakelock[PM_COUNT];
 
-#ifdef CONFIG_PM_PROCFS
+#ifdef CONFIG_PM_STAT
   struct dq_queue_s wakelockall;
   struct timespec start;
   struct timespec wake[PM_COUNT];
@@ -164,5 +162,4 @@ void pm_wakelock_global_init(void);
 }
 #endif
 
-#endif /* CONFIG_PM */
 #endif /* #define __DRIVERS_POWER_PM_PM_H */

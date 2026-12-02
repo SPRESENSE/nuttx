@@ -42,7 +42,7 @@
 #include <libusb-1.0/libusb.h>
 
 #include "sim_internal.h"
-#include "sim_usbhost.h"
+#include "sim_hostusbhost.h"
 
 /****************************************************************************
  * Pre-processor Definitions
@@ -63,6 +63,8 @@
 
 #define HOST_LIBUSB_CTRL_TIMEOUT_MS  5000
 #define HOST_LIBUSB_NINTERFACES(c) ((c)->bNumInterfaces)
+#define HOST_LIBUSB_IFCLASS(i)     ((i)->bInterfaceClass)
+#define HOST_LIBUSB_IFSUBCLASS(i)  ((i)->bInterfaceSubClass)
 
 #ifdef CONFIG_SIM_USB_VID
 #  define USB_VID               CONFIG_SIM_USB_VID
@@ -655,6 +657,52 @@ static void *host_libusb_event_handle(void *arg)
   return NULL;
 }
 
+#ifdef CONFIG_SIM_USB_MATCHBYCLASS
+/* Match the device class first, then the interface classes: a composite
+ * device (class 0xef with IAD, a UVC camera for instance) only carries the
+ * class of its functions in the interface descriptors.
+ */
+
+static bool host_libusb_matchclass(libusb_device *dev,
+                                   struct libusb_device_descriptor *desc)
+{
+  struct libusb_config_descriptor *config = NULL;
+  const struct libusb_interface_descriptor *ifdesc;
+  bool match = false;
+  int i;
+
+  if (desc->bDeviceClass == CONFIG_SIM_USB_CLASS &&
+      desc->bDeviceSubClass == CONFIG_SIM_USB_SUBCLASS)
+    {
+      return true;
+    }
+
+  if (host_uninterruptible(libusb_get_active_config_descriptor,
+                           dev, &config) != LIBUSB_SUCCESS ||
+      config == NULL)
+    {
+      return false;
+    }
+
+  for (i = 0; i < HOST_LIBUSB_NINTERFACES(config); i++)
+    {
+      if (config->interface[i].num_altsetting > 0)
+        {
+          ifdesc = &config->interface[i].altsetting[0];
+          if (HOST_LIBUSB_IFCLASS(ifdesc) == CONFIG_SIM_USB_CLASS &&
+              HOST_LIBUSB_IFSUBCLASS(ifdesc) == CONFIG_SIM_USB_SUBCLASS)
+            {
+              match = true;
+              break;
+            }
+        }
+    }
+
+  host_uninterruptible_no_return(libusb_free_config_descriptor, config);
+  return match;
+}
+#endif
+
 static bool host_libusb_connectdevice(void)
 {
   int dev_cnt;
@@ -689,8 +737,12 @@ static bool host_libusb_connectdevice(void)
           continue;
         }
 
+#ifdef CONFIG_SIM_USB_MATCHBYCLASS
+      if (host_libusb_matchclass(dev, &dev_desc))
+#else
       if (dev_desc.idVendor == USB_VID ||
           dev_desc.idProduct == USB_PID)
+#endif
         {
           g_libusb_dev.priv = dev;
           memcpy(&g_libusb_dev.dev_desc, &dev_desc,
@@ -794,12 +846,6 @@ int host_usbhost_eptrans(struct host_usb_datareq_s *datareq)
         break;
     }
 
-  if (ret != LIBUSB_SUCCESS)
-    {
-      datareq->success = false;
-      host_libusb_fifopush(&dev->completed, datareq);
-    }
-
   return ret;
 }
 
@@ -836,8 +882,8 @@ int host_usbhost_open(void)
     }
 
   dev->config_desc = (struct libusb_config_descriptor **)
-                      malloc(dev->dev_desc.bNumConfigurations
-                      *(sizeof(struct libusb_config_descriptor *)));
+                      calloc(dev->dev_desc.bNumConfigurations,
+                             sizeof(struct libusb_config_descriptor *));
   if (!dev->config_desc)
     {
       ERROR("host_libusb_devinit() malloc failed: %s\n",
@@ -876,6 +922,17 @@ void host_usbhost_close(void)
 
   if (dev->config_desc)
     {
+      int i;
+
+      for (i = 0; i < dev->dev_desc.bNumConfigurations; i++)
+        {
+          if (dev->config_desc[i])
+            {
+              host_uninterruptible_no_return(libusb_free_config_descriptor,
+                                             dev->config_desc[i]);
+            }
+        }
+
       free(dev->config_desc);
       dev->config_desc = NULL;
     }
@@ -918,6 +975,20 @@ int host_usbhost_init(void)
       return ret;
     }
 
+  /* The hotplug filter only sees the device descriptor, so with class
+   * matching every device is reported and host_libusb_connectdevice()
+   * picks the one that matches.
+   */
+
+#ifdef CONFIG_SIM_USB_MATCHBYCLASS
+  ret = host_uninterruptible(libusb_hotplug_register_callback,
+          g_libusb_context,
+          (libusb_hotplug_event) (LIBUSB_HOTPLUG_EVENT_DEVICE_LEFT |
+          LIBUSB_HOTPLUG_EVENT_DEVICE_ARRIVED),
+          (libusb_hotplug_flag) 0, LIBUSB_HOTPLUG_MATCH_ANY,
+          LIBUSB_HOTPLUG_MATCH_ANY, LIBUSB_HOTPLUG_MATCH_ANY,
+          host_libusb_hotplug_callback, NULL, NULL);
+#else
   ret = host_uninterruptible(libusb_hotplug_register_callback,
           g_libusb_context,
           (libusb_hotplug_event) (LIBUSB_HOTPLUG_EVENT_DEVICE_LEFT |
@@ -925,6 +996,7 @@ int host_usbhost_init(void)
           (libusb_hotplug_flag) 0, USB_VID, USB_PID,
           LIBUSB_HOTPLUG_MATCH_ANY, host_libusb_hotplug_callback,
           NULL, NULL);
+#endif
   if (ret != LIBUSB_SUCCESS)
     {
       ERROR("libusb_hotplug_register_callback() failed: %s\n",

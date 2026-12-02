@@ -37,17 +37,11 @@ list(
   arm_cache.c
   arm_cpuinfo.c
   arm_gicv2.c
-  arm_gicv2_dump.c
   arm_mmu.c
-  arm_perf.c
   cp15_cacheops.c)
 
-if(CONFIG_ARMV7A_GICv2M)
+if(CONFIG_ARM_GICv2M)
   list(APPEND SRCS arm_gicv2m.c)
-endif()
-
-if(CONFIG_ARMV7A_HAVE_PTM)
-  list(APPEND SRCS arm_timer.c)
 endif()
 
 if(CONFIG_ARMV7A_L2CC_PL310)

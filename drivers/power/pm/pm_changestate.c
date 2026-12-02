@@ -36,8 +36,6 @@
 
 #include "pm.h"
 
-#ifdef CONFIG_PM
-
 /****************************************************************************
  * Private Functions
  ****************************************************************************/
@@ -57,7 +55,7 @@
  *   None.
  *
  ****************************************************************************/
-#ifdef CONFIG_PM_PROCFS
+#ifdef CONFIG_PM_STAT
 static void pm_stats(FAR struct pm_domain_s *dom, int curstate, int newstate)
 {
   struct timespec now;
@@ -492,5 +490,3 @@ enum pm_state_e pm_querystate(int domain)
   DEBUGASSERT(domain >= 0 && domain < CONFIG_PM_NDOMAINS);
   return g_pmdomains[domain].state;
 }
-
-#endif /* CONFIG_PM */

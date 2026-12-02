@@ -45,7 +45,7 @@
 #include <nuttx/usb/usbdev_trace.h>
 
 #include "sim_internal.h"
-#include "sim_usbdev.h"
+#include "sim_hostusbdev.h"
 
 /****************************************************************************
  * Pre-processor Definitions
@@ -100,7 +100,7 @@
 #else
 #  define SIM_USB_SPEED                   USB_SPEED_FULL
 #endif
-#define SIM_USB_PERIOD                    MSEC2TICK(CONFIG_SIM_LOOP_INTERVAL)
+#define SIM_USB_PERIOD                    MSEC2TICK(CONFIG_SIM_USBDEV_LOOP_INTERVAL)
 
 /****************************************************************************
  * Private Types

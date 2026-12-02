@@ -27,6 +27,7 @@
  * Included Files
  ****************************************************************************/
 
+#include <nuttx/lib/lib.h>
 #include <nuttx/lib/math32.h>
 #include <nuttx/nuttx.h>
 #include <nuttx/queue.h>
@@ -38,7 +39,7 @@
 /* Hash function related definitions. */
 
 #define GOLDEN_RATIO_32 0x61C88647 /* Negative golden ratio, used by Linux. */
-#define HASH(val, bits) ((uint32_t)((val) * GOLDEN_RATIO_32) >> (32 - (bits)))
+#define HASH(val, bits) (((uint32_t)(val) * GOLDEN_RATIO_32) >> (32 - (bits)))
 
 /* Hashtable related definitions. */
 
@@ -50,7 +51,7 @@
 #define hashtable_init(table) \
   do \
     { \
-      int i; \
+      size_t i; \
       for (i = 0; i < hashtable_size(table); i++) \
         { \
           dq_init(&table[i]); \
@@ -58,29 +59,101 @@
     } \
   while(0)
 
+#define hashtable_init_n(table, size) \
+  do \
+    { \
+      size_t i; \
+      for (i = 0; i < (size); i++) \
+        { \
+          dq_init(&table[i]); \
+        } \
+    } \
+  while(0)
+
+/* Dynamic hashtable allocation and deallocation. */
+
+#define hashtable_alloc_n(size) \
+  ((FAR hash_head_t *)lib_zalloc(sizeof(hash_head_t) * (size)))
+
+#define hashtable_free(table) lib_free(table)
+
 #define hashtable_add(table, item, key) \
   dq_addfirst(item, &table[HASH(key, hashtable_bits(table))])
 
+#define hashtable_add_n(table, item, key, size) \
+  dq_addfirst(item, &table[HASH(key, LOG2_FLOOR(size))])
+
 #define hashtable_delete(table, item, key) \
   dq_rem(item, &table[HASH(key, hashtable_bits(table))])
+
+#define hashtable_delete_n(table, item, key, size) \
+  dq_rem(item, &table[HASH(key, LOG2_FLOOR(size))])
 
 /* Iterate over whole hashtable. */
 
 #define hashtable_for_every(table, item, i)         \
   for ((i) = 0; (i) < hashtable_size(table); (i)++) \
-    sq_for_every(&table[i], item)
+    dq_for_every(&table[i], item)
 
 #define hashtable_for_every_safe(table, item, temp, i) \
   for ((i) = 0; (i) < hashtable_size(table); (i)++)    \
-    sq_for_every_safe(&table[i], item, temp)
+    dq_for_every_safe(&table[i], item, temp)
+
+#define hashtable_for_every_n(table, item, i, size)  \
+  for ((i) = 0; (i) < (size); (i)++)                 \
+    dq_for_every(&table[i], item)
+
+#define hashtable_for_every_safe_n(table, item, temp, i, size) \
+  for ((i) = 0; (i) < (size); (i)++)                           \
+    dq_for_every_safe(&table[i], item, temp)
+
+/* Iterate over whole hashtable, returning container structure entries. */
+
+#define hashtable_for_every_entry(table, entry, i, type, member) \
+  for ((i) = 0; (i) < hashtable_size(table); (i)++)              \
+    dq_for_every_entry(&table[i], entry, type, member)
+
+#define hashtable_for_every_entry_safe(table, entry, temp, i, type, member) \
+  for ((i) = 0; (i) < hashtable_size(table); (i)++)                         \
+    dq_for_every_entry_safe(&table[i], entry, temp, type, member)
+
+#define hashtable_for_every_entry_n(table, entry, i, size, type, member) \
+  for ((i) = 0; (i) < (size); (i)++)                                     \
+    dq_for_every_entry(&table[i], entry, type, member)
+
+#define hashtable_for_every_entry_safe_n(table, entry, temp, i, size, type, member) \
+  for ((i) = 0; (i) < (size); (i)++)                                                \
+    dq_for_every_entry_safe(&table[i], entry, temp, type, member)
 
 /* Iterate over all possible objects hashing to the same bucket. */
 
 #define hashtable_for_every_possible(table, item, key) \
-  sq_for_every(&table[HASH(key, hashtable_bits(table))], item)
+  dq_for_every(&table[HASH(key, hashtable_bits(table))], item)
 
 #define hashtable_for_every_possible_safe(table, item, temp, key) \
-  sq_for_every_safe(&table[HASH(key, hashtable_bits(table))], item, temp)
+  dq_for_every_safe(&table[HASH(key, hashtable_bits(table))], item, temp)
+
+#define hashtable_for_every_possible_n(table, item, key, size) \
+  dq_for_every(&table[HASH(key, LOG2_FLOOR(size))], item)
+
+#define hashtable_for_every_possible_safe_n(table, item, temp, key, size) \
+  dq_for_every_safe(&table[HASH(key, LOG2_FLOOR(size))], item, temp)
+
+/* Iterate over all possible entries hashing to the same bucket.
+ * entry should be the container structure type.
+ */
+
+#define hashtable_for_every_entry_possible(table, entry, key, type, member) \
+  dq_for_every_entry(&table[HASH(key, hashtable_bits(table))], entry, type, member)
+
+#define hashtable_for_every_entry_possible_safe(table, entry, temp, key, type, member) \
+  dq_for_every_entry_safe(&table[HASH(key, hashtable_bits(table))], entry, temp, type, member)
+
+#define hashtable_for_every_entry_possible_n(table, entry, key, size, type, member) \
+  dq_for_every_entry(&table[HASH(key, LOG2_FLOOR(size))], entry, type, member)
+
+#define hashtable_for_every_entry_possible_safe_n(table, entry, temp, key, size, type, member) \
+  dq_for_every_entry_safe(&table[HASH(key, LOG2_FLOOR(size))], entry, temp, type, member)
 
 /****************************************************************************
  * Public Types

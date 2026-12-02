@@ -30,6 +30,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 #include <fcntl.h>
 #include <nuttx/fs/fs.h>
@@ -244,6 +245,7 @@ size_t __llvm_profile_dump(FAR struct lib_outstream_s *stream)
     __llvm_profile_get_num_padding_bytes(names_size);
 
   __llvm_profile_header hdr;
+
   hdr.magic = __llvm_profile_get_magic();
   hdr.version = __llvm_profile_get_version();
   hdr.binary_ids_size = __llvm_write_binary_ids();

@@ -26,21 +26,7 @@
 
 comment "ARMv7-A Configuration Options"
 
-config ARMV7A_HAVE_GICv2
-	bool
-	select ARCH_HAVE_IRQTRIGGER
-	select ARCH_HAVE_IRQPRIO
-	select ARCH_HAVE_HIPRI_INTERRUPT
-	default n
-	---help---
-		Selected by the configuration tool if the architecture supports the
-		Generic Interrupt Controller (GIC)
-
-if ARMV7A_HAVE_GICv2
-
-config ARMV7A_GICv2_DUMP
-	bool "Dump the gic register"
-	default DEBUG_IRQ_INFO
+if ARM_HAVE_GICv2
 
 config ARMV7A_GIC_EOIMODE
 	bool "Enable GIC EOImode"
@@ -55,12 +41,7 @@ config ARMV7A_GICV2_LEGACY_IRQ0
 	---help---
 		The qemu pci legacy irq0 default is 35. -1 means disable
 
-config ARMV7A_GICv2M
-	bool "gic support msi irq"
-	depends on PCI_MSIX
-	default n
-
-endif # ARMV7A_HAVE_GICv2
+endif # ARM_HAVE_GICv2
 
 config ARMV7A_HAVE_GTM
 	bool
@@ -68,16 +49,6 @@ config ARMV7A_HAVE_GTM
 	---help---
 		Selected by the configuration tool if the architecture supports the
 		Global Timer (GTM)
-
-config ARMV7A_HAVE_PTM
-	bool
-	default n
-	select ONESHOT
-	select ONESHOT_COUNT
-	select ONESHOT_FAST_DIVISION
-	---help---
-		Selected by the configuration tool if the architecture supports the
-		per-processor Private Timers (PTMs)
 
 config ARMV7A_HAVE_L2CC
 	bool

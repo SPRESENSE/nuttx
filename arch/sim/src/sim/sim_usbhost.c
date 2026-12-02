@@ -38,6 +38,7 @@
 #include <nuttx/debug.h>
 
 #include <nuttx/arch.h>
+#include <nuttx/spinlock.h>
 #include <nuttx/kmalloc.h>
 #include <nuttx/kthread.h>
 #include <nuttx/usb/usb.h>
@@ -45,7 +46,7 @@
 #include <nuttx/usb/usbhost_trace.h>
 #include <nuttx/wqueue.h>
 
-#include "sim_usbhost.h"
+#include "sim_hostusbhost.h"
 #include "sim_internal.h"
 
 /****************************************************************************
@@ -58,7 +59,7 @@
  */
 
 #define SIM_USBHOST_BUFSIZE     4096
-#define SIM_USBHOST_PERIOD      MSEC2TICK(CONFIG_SIM_LOOP_INTERVAL)
+#define SIM_USBHOST_PERIOD      MSEC2TICK(CONFIG_SIM_USBHOST_LOOP_INTERVAL)
 
 #define RHPNDX(rh)              ((rh)->hport.hport.port)
 #define RHPORT(rh)              (RHPNDX(rh)+1)
@@ -118,6 +119,8 @@ struct sim_usbhost_s
 
   struct usbhost_devaddr_s      devgen;              /* Address generation data */
   struct work_s                 work;
+
+  spinlock_t                    slock;
 };
 
 /****************************************************************************
@@ -174,6 +177,7 @@ static struct sim_usbhost_s g_sim_usbhost =
   .lock = NXMUTEX_INITIALIZER,
   .pscsem = SEM_INITIALIZER(0),
   .ep0.iocsem = SEM_INITIALIZER(1),
+  .slock = SP_UNLOCKED,
 };
 
 static struct usbhost_connection_s g_sim_usbconn =
@@ -266,13 +270,12 @@ static int sim_usbhost_wait(struct usbhost_connection_s *conn,
 {
   struct sim_usbhost_s *priv = &g_sim_usbhost;
   irqstate_t flags;
-  int ret;
+  int ret = OK;
 
   /* Loop until the connection state changes on one of the root hub ports or
    * until an error occurs.
    */
 
-  flags = enter_critical_section();
   for (; ; )
     {
       /* Check for a change in the connection state on any root hub port */
@@ -281,6 +284,7 @@ static int sim_usbhost_wait(struct usbhost_connection_s *conn,
 
       /* Has the connection state changed on the RH port? */
 
+      flags = spin_lock_irqsave(&priv->slock);
       connport = &priv->hport.hport;
       if (priv->connected != connport->connected)
         {
@@ -290,8 +294,8 @@ static int sim_usbhost_wait(struct usbhost_connection_s *conn,
 
           connport->connected = priv->connected;
           *hport = connport;
-          leave_critical_section(flags);
-          return OK;
+          spin_unlock_irqrestore(&priv->slock, flags);
+          break;
         }
 
       /* No changes on any port. Wait for a connection/disconnection event
@@ -299,12 +303,16 @@ static int sim_usbhost_wait(struct usbhost_connection_s *conn,
        */
 
       priv->pscwait = true;
+      spin_unlock_irqrestore(&priv->slock, flags);
+
       ret = nxsem_wait_uninterruptible(&priv->pscsem);
       if (ret < 0)
         {
-          return ret;
+          break;
         }
     }
+
+  return ret;
 }
 
 /****************************************************************************
@@ -652,7 +660,7 @@ static int sim_usbhost_asynch(struct usbhost_driver_s *drvr,
 #ifndef CONFIG_USBHOST_ISOC_DISABLE
 static int sim_usbhost_isocasynch(struct usbhost_driver_s *drvr,
                                   usbhost_ep_t ep,
-                                  FAR struct usbhost_isoc_s *isoc,
+                                  struct usbhost_isoc_s *isoc,
                                   usbhost_asynch_t callback, void *arg)
 {
   struct sim_usbhost_s *priv = (struct sim_usbhost_s *)drvr;
@@ -875,6 +883,24 @@ int sim_usbhost_initialize(void)
 
 #ifdef CONFIG_USBHOST_CDCACM
   ret = usbhost_cdcacm_initialize();
+#endif
+
+#ifdef CONFIG_USBHOST_BTHCI
+  ret = usbhost_bthci_initialize();
+  if (ret != OK)
+    {
+      uerr("ERROR: Failed to register the bt controller: %d\n", ret);
+    }
+#endif
+
+#ifdef CONFIG_USBHOST_HIDKBD
+  /* Initialize the HID keyboard class */
+
+  ret = usbhost_kbdinit();
+  if (ret != OK)
+    {
+      uerr("ERROR: Failed to register the HID keyboard class\n");
+    }
 #endif
 
 #ifdef CONFIG_USBHOST_UVC

@@ -42,7 +42,7 @@
  * Pre-processor Definitions
  ****************************************************************************/
 
-#define SIM_AUDIO_PERIOD  MSEC2TICK(CONFIG_SIM_LOOP_INTERVAL)
+#define SIM_AUDIO_PERIOD  MSEC2TICK(CONFIG_SIM_AUDIO_LOOP_INTERVAL)
 
 /****************************************************************************
  * Private Types
@@ -1208,7 +1208,7 @@ fail:
   return ret;
 }
 
-static void sim_audio_work(FAR void *arg)
+static void sim_audio_work(void *arg)
 {
   struct sim_audio_s *priv = (struct sim_audio_s *)arg;
 

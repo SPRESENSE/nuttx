@@ -36,6 +36,10 @@ if(CONFIG_PAGING)
   list(APPEND CSRCS arm_checkmapping.c)
 endif()
 
+if(CONFIG_ARM_HAVE_PTM)
+  list(APPEND CSRCS arm_timer.c)
+endif()
+
 list(
   APPEND
   CSRCS
@@ -48,6 +52,13 @@ list(
   arm_initialstate.c
   arm_undefinedinsn.c
   arm_allocpage.c
-  arm_prefetchabort.c)
+  arm_prefetchabort.c
+  arm_gicv2_dump.c
+  arm_perf.c)
 
 target_sources(arch PRIVATE ${CSRCS})
+
+if(NOT CONFIG_BUILD_FLAT AND CONFIG_ARCH_PERF_EVENTS_USER_ACCESS)
+  target_sources(arch_interface PRIVATE arm_perf.c)
+  target_include_directories(arch_interface PRIVATE ${NUTTX_CHIP_ABS_DIR})
+endif()

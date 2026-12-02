@@ -149,6 +149,7 @@ static int devfreq_start_governor(FAR struct devfreq_s *devfreq)
   if (devfreq->governor->start)
     {
       int ret = devfreq->governor->start(devfreq);
+
       if (ret < 0)
         {
           return ret;
@@ -210,6 +211,7 @@ static void devfreq_limit_governor(FAR struct devfreq_s *devfreq)
   if (devfreq->governor->limit)
     {
       uint32_t freq = devfreq->governor->limit(devfreq);
+
       devfreq_driver_target(devfreq, freq, DEVFREQ_RELATION_L);
     }
 }
@@ -420,15 +422,11 @@ static int devfreq_driver_target(FAR struct devfreq_s *devfreq,
 
   target_freq = devfreq->freq_table[idx];
 
-  /* Get current hardware frequency to check if transition is needed,
-   * and to record the old frequency for notifier chain.
+  /* Get current hardware frequency to record the old frequency
+   * for notifier chain.
    */
 
   cur_freq = devfreq_get_frequency(devfreq);
-  if (target_freq == cur_freq)
-    {
-      return 0;
-    }
 
   freq.old = cur_freq;
   freq.new = target_freq;

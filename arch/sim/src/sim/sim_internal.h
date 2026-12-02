@@ -473,7 +473,7 @@ int sim_i2cbus_uninitialize(struct i2c_master_s *dev);
 
 #ifdef CONFIG_SIM_SPI
 struct spi_dev_s *sim_spi_initialize(const char *filename);
-int sim_spi_uninitialize(struct spi_dev_s *dev);
+void sim_spi_uninitialize(struct spi_dev_s *dev);
 #endif
 
 /* up_video.c ***************************************************************/
@@ -526,8 +526,7 @@ void sim_stack_color(void *stackbase, size_t nbytes);
 #endif
 
 #ifdef CONFIG_SIM_GPIOCHIP
-int sim_gpiochip_initialize(const char *filename);
-struct ioexpander_dev_s *sim_gpiochip_get_ioe(void);
+struct ioexpander_dev_s *sim_gpiochip_initialize(const char *path);
 #endif
 
 #endif /* __ASSEMBLY__ */

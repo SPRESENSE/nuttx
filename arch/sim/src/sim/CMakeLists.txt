@@ -165,7 +165,7 @@ if(CONFIG_HOST_MACOS AND CONFIG_HAVE_CXXINITIALIZE)
 endif()
 
 if(CONFIG_SIM_CAMERA_V4L2)
-  list(APPEND HOSTSRCS sim_host_v4l2.c)
+  list(APPEND HOSTSRCS sim_hostv4l2.c)
   list(APPEND SRCS sim_camera.c)
   list(APPEND STDLIBS v4l2)
 endif()
@@ -234,7 +234,7 @@ if(CONFIG_SIM_X11FB)
   endif()
 endif()
 
-if(NOT ${CONFIG_SIM_WIFIDEV_NUMBER} EQUAL 0)
+if(CONFIG_SIM_WIFIDEV_HOST)
   add_compile_options(-DTOPDIR=$(TOPDIR))
   list(APPEND SRCS sim_wifihost.c)
 endif()
@@ -269,10 +269,12 @@ endif()
 
 if(CONFIG_SIM_I2CBUS_LINUX)
   list(APPEND HOSTSRCS sim_linuxi2c.c)
+  list(APPEND SRCS sim_i2c.c)
 endif()
 
 if(CONFIG_SIM_SPI_LINUX)
   list(APPEND HOSTSRCS sim_linuxspi.c)
+  list(APPEND SRCS sim_spi.c)
 endif()
 
 if(CONFIG_SIM_GPIOCHIP_LINUX)
@@ -314,6 +316,8 @@ list(APPEND HOSTSRCS sim_errno.c)
 
 configure_file(${NUTTX_DIR}/include/nuttx/fs/hostfs.h
                ${CMAKE_CURRENT_BINARY_DIR}/hostfs.h COPYONLY)
+configure_file(${NUTTX_DIR}/include/nuttx/errno_lookup.h
+               ${CMAKE_CURRENT_BINARY_DIR}/errno_lookup.h COPYONLY)
 configure_file(${NUTTX_BINARY_DIR}/include/nuttx/config.h
                ${CMAKE_CURRENT_BINARY_DIR}/config.h COPYONLY)
 target_include_directories(nuttx PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
@@ -326,6 +330,13 @@ target_sources(sim_head PUBLIC sim_head.c sim_doirq.c)
 target_include_directories(arch PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_sources(arch PRIVATE ${SRCS})
 target_compile_options(arch PRIVATE -fvisibility=default)
+
+nuttx_add_aux_library(STARTUP_OBJS crt0.c)
+
+target_compile_options(
+  STARTUP_OBJS
+  PRIVATE
+    $<GENEX_EVAL:$<TARGET_PROPERTY:nuttx_global,NUTTX_ELF_APP_COMPILE_OPTIONS>>)
 
 if(WIN32)
   set(HOSTDIR win)

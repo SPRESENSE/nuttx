@@ -40,7 +40,7 @@
  * Pre-processor Definitions
  ****************************************************************************/
 
-#define SIM_FOC_PERIOD    MSEC2TICK(CONFIG_SIM_LOOP_INTERVAL)
+#define SIM_FOC_PERIOD    MSEC2TICK(CONFIG_SIM_FOC_LOOP_INTERVAL)
 
 /****************************************************************************
  * Private Data
@@ -56,7 +56,7 @@ static void sim_foc_interrupt(wdparm_t arg)
 {
   foc_dummy_update();
 
-  wd_start_next((FAR struct wdog_s *)arg, SIM_FOC_PERIOD,
+  wd_start_next((struct wdog_s *)arg, SIM_FOC_PERIOD,
                 sim_foc_interrupt, arg);
 }
 
