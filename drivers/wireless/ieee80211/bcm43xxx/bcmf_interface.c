@@ -27,6 +27,7 @@
 #include <nuttx/config.h>
 
 #include <nuttx/signal.h>
+#include <nuttx/semaphore.h>
 
 #include "bcmf_interface.h"
 #include <nuttx/debug.h>
@@ -82,6 +83,22 @@ void bcmf_interface_free_frame(FAR struct bcmf_dev_s  *priv,
       ibus->tx_queue_count--;
     }
 
+  /* The bus thread left a frame in the chip for want of a buffer: wake
+   * it to read the frame now.
+   */
+
+  if (ibus->rx_waiting)
+    {
+      int semcount;
+
+      ibus->rx_waiting = false;
+      nxsem_get_value(&ibus->thread_signal, &semcount);
+      if (semcount < 1)
+        {
+          nxsem_post(&ibus->thread_signal);
+        }
+    }
+
   nxmutex_unlock(&ibus->queue_lock);
 }
 
@@ -121,22 +138,33 @@ bcmf_interface_frame_t
             }
         }
 
-      nxmutex_unlock(&ibus->queue_lock);
-
-      nxsched_usleep(10 * 1000);
-
       if (!block)
         {
+          /* Return at once.  The callers that do not block are the bus
+           * thread and the network's work queue (with the network
+           * locked): a sleep here held up both.  A receiver is woken by
+           * the next bcmf_interface_free_frame().
+           */
+
+          if (!tx)
+            {
+              ibus->rx_waiting = true;
+            }
+
+          nxmutex_unlock(&ibus->queue_lock);
           wlinfo("No avail buffer\n");
           return NULL;
         }
+
+      nxmutex_unlock(&ibus->queue_lock);
+
+      nxsched_usleep(10 * 1000);
     }
 
 #if defined(CONFIG_IEEE80211_BROADCOM_FULLMAC_GSPI)
   iframe->header.len  = CONFIG_IEEE80211_BROADCOM_FULLMAC_GSPI_MAX_FRAME;
 #else
-  iframe->header.len  = HEADER_SIZE + MAX_NETDEV_PKTSIZE +
-                        CONFIG_NET_GUARDSIZE;
+  iframe->header.len  = BCMF_FRAME_MAXLEN;
 #endif
   iframe->header.base = iframe->data;
   iframe->header.data = iframe->data;

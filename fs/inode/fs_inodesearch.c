@@ -55,7 +55,9 @@ static int _inode_canonicalize(FAR char *path, FAR char *dst_min);
  * Public Data
  ****************************************************************************/
 
-FAR struct inode *g_root_inode = NULL;
+#undef g_root_inode
+DEFINE_PER_CPU_BSS_BMP(FAR struct inode *, g_root_inode);
+#define g_root_inode this_cpu_var_bmp(g_root_inode)
 
 /****************************************************************************
  * Private Functions
@@ -435,7 +437,8 @@ static FAR const char *_inode_root_path(void)
  * Name: _inode_getcwd
  *
  * Description:
- *   Return the current working directory
+ *   Return the current working directory, or NULL if the lock of the
+ *   environment failed (ECANCELED, see getenv()).
  *
  ****************************************************************************/
 
@@ -447,6 +450,15 @@ static FAR const char *_inode_getcwd(void)
   pwd = getenv("PWD");
   if (pwd == NULL)
     {
+      /* Not set: the home directory.  But if the lock of the environment
+       * failed (ECANCELED, see getenv()), the directory is not known.
+       */
+
+      if (get_errno() == ECANCELED)
+        {
+          return NULL;
+        }
+
       pwd = CONFIG_LIBC_HOMEDIR;
     }
 #endif
@@ -551,6 +563,11 @@ int inode_search_setup(FAR struct inode_search_s *desc,
   if (*path != '/')
     {
       cwd = _inode_getcwd();
+      if (cwd == NULL)
+        {
+          return -ECANCELED;
+        }
+
       buflen = strlen(cwd) + 1 + strlen(path) + 1;
     }
   else

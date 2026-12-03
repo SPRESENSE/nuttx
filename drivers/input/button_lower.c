@@ -33,7 +33,6 @@
 
 #include <nuttx/board.h>
 #include <nuttx/input/buttons.h>
-
 #include <nuttx/irq.h>
 
 #if CONFIG_INPUT_BUTTONS_LOWER
@@ -119,12 +118,10 @@ static void btn_enable(FAR const struct btn_lowerhalf_s *lower,
 {
   btn_buttonset_t mask;
   btn_buttonset_t either = press | release;
-  irqstate_t flags;
   uint32_t id;
 
   /* Start with all interrupts disabled */
 
-  flags = enter_critical_section();
   btn_disable();
 
   iinfo("press: %02" PRIx32 " release: %02" PRIx32 " handler: %p arg: %p\n",
@@ -152,8 +149,6 @@ static void btn_enable(FAR const struct btn_lowerhalf_s *lower,
             }
         }
     }
-
-  leave_critical_section(flags);
 }
 
 /****************************************************************************
@@ -166,12 +161,10 @@ static void btn_enable(FAR const struct btn_lowerhalf_s *lower,
 
 static void btn_disable(void)
 {
-  irqstate_t flags;
   uint32_t id;
 
   /* Disable each button interrupt */
 
-  flags = enter_critical_section();
   for (id = 0; id < g_btnnum; id++)
     {
       board_button_irq(id, NULL, NULL);
@@ -181,7 +174,6 @@ static void btn_disable(void)
 
   g_btnhandler = NULL;
   g_btnarg     = NULL;
-  leave_critical_section(flags);
 }
 
 /****************************************************************************

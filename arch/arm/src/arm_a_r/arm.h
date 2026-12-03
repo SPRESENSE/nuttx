@@ -42,15 +42,6 @@
  * Pre-processor Definitions
  ****************************************************************************/
 
-#define BIT(n)          ((1UL) << (n))
-#define BIT64(n)        ((1ULL) << (n))
-
-/* Bit mask with bits 0 through n-1 (inclusive) set,
- * or 0 if n is 0.
- */
-#define BIT_MASK(n)     (BIT(n) - 1)
-#define BIT64_MASK(n)   (BIT64(n) - 1ULL)
-
 /* ARMv8-R ******************************************************************/
 
 /* PSR bits */
@@ -87,6 +78,8 @@
 #define PSR_C_BIT         (1 << 29) /* Bit 29: Carry condition flag */
 #define PSR_Z_BIT         (1 << 30) /* Bit 30: Zero condition flag */
 #define PSR_N_BIT         (1 << 31) /* Bit 31: Negative condition flag */
+
+#define arm_finish_busy_wait()    /* To unify chip boot flow */
 
 /****************************************************************************
  * Inline Functions

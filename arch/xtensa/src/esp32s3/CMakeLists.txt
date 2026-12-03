@@ -2,6 +2,22 @@
 # arch/xtensa/src/esp32s3/CMakeLists.txt
 #
 # SPDX-License-Identifier: Apache-2.0
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more contributor
+# license agreements.  See the NOTICE file distributed with this work for
+# additional information regarding copyright ownership.  The ASF licenses this
+# file to you under the Apache License, Version 2.0 (the "License"); you may not
+# use this file except in compliance with the License.  You may obtain a copy of
+# the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+# WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  See the
+# License for the specific language governing permissions and limitations under
+# the License.
+#
 # ##############################################################################
 
 set(SRCS
@@ -191,6 +207,14 @@ target_compile_options(
   PRIVATE -Wno-undef -Wno-unused-variable -fno-jump-tables
           -fno-tree-switch-conversion -Wno-deprecated-declarations
           -fstrict-volatile-bitfields)
+
+# Temporary: the pinned esp-hal-3rdparty still names CONFIG_SMP_NCPUS, which
+# NuttX no longer defines.  Map it to CPU_SETSIZE, the count it stood for.
+# Remove this once ESP_HAL_3RDPARTY_VERSION includes
+# https://github.com/espressif/esp-hal-3rdparty/pull/22.
+
+target_compile_definitions(arch PRIVATE CONFIG_SMP_NCPUS=CPU_SETSIZE)
+
 target_compile_definitions(arch PRIVATE _RETARGETABLE_LOCKING)
 
 target_sources(arch PRIVATE ${SRCS})

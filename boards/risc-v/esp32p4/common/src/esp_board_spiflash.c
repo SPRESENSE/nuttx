@@ -322,6 +322,7 @@ static int init_storage_partition(void)
 #elif defined (CONFIG_ESPRESSIF_SPIFLASH_LITTLEFS)
 
   const char *path = "/dev/espflash";
+
   ret = setup_littlefs(path, mtd, CONFIG_ESPRESSIF_SPIFLASH_FS_MOUNT_PT,
                        0755);
   if (ret < 0)
@@ -333,6 +334,7 @@ static int init_storage_partition(void)
 #elif defined (CONFIG_ESPRESSIF_SPIFLASH_SPIFFS)
 
   const char *path = "/dev/espflash";
+
   ret = setup_spiffs(path, mtd, CONFIG_ESPRESSIF_SPIFLASH_FS_MOUNT_PT, 0755);
   if (ret < 0)
     {
@@ -342,7 +344,7 @@ static int init_storage_partition(void)
 
 #elif defined (CONFIG_ESPRESSIF_SPIFLASH_MTD_CONFIG)
 
-#  if defined (CONFIG_TESTING_MTD_CONFIG_FAIL_SAFE)
+#  if defined (CONFIG_TESTING_MTD_CONFIG_NVS)
 
   /* To test power-loss resilient kv system,
    * we write possible power-loss flash layout into flash
@@ -351,7 +353,8 @@ static int init_storage_partition(void)
    * write into flash.
    */
 
-  const char *path = CONFIG_TESTING_MTD_CONFIG_FAIL_SAFE_MOUNTPT_NAME;
+  const char *path = CONFIG_TESTING_MTD_CONFIG_MOUNTPT_NAME;
+
   ret = register_mtddriver(path, mtd, 0777, NULL);
   if (ret < 0)
     {

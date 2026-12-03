@@ -48,9 +48,15 @@
 #include <nuttx/drivers/drivers.h>
 #include <nuttx/init.h>
 #include <nuttx/lib/math32.h>
+#include <sys/boardctl.h>
+
+#ifdef CONFIG_PERF_EVENTS
+#  include <nuttx/perf.h>
+#endif
 
 #include "task/task.h"
 #include "sched/sched.h"
+#include "perf/perf.h"
 #include "wqueue/wqueue.h"
 #include "signal/signal.h"
 #include "semaphore/semaphore.h"
@@ -73,7 +79,7 @@
 
 /* This set of all CPUs */
 
-#define SCHED_ALL_CPUS           ((1 << CONFIG_SMP_NCPUS) - 1)
+#define SCHED_ALL_CPUS           ((1 << CPU_SETSIZE) - 1)
 
 /****************************************************************************
  * Public Data
@@ -177,7 +183,7 @@ DEFINE_PER_CPU_BSS_BMP(dq_queue_t, g_inactivetasks);
 /* This is the value of the last process ID assigned to a task */
 
 #undef g_lastpid
-DEFINE_PER_CPU_BMP(volatile pid_t, g_lastpid) = CONFIG_SMP_NCPUS - 1;
+DEFINE_PER_CPU_BMP(volatile pid_t, g_lastpid) = CPU_SETSIZE - 1;
 #define g_lastpid this_cpu_var_bmp(g_lastpid)
 
 /* The following hash table is used for two things:
@@ -362,7 +368,7 @@ static void idle_task_initialize(void)
   int i;
 
   memset(&g_idletcb, 0, sizeof(g_idletcb));
-  for (i = 0; i < CONFIG_SMP_NCPUS; i++)
+  for (i = 0; i < CPU_SETSIZE; i++)
     {
       tcb = &per_cpu_var_smp(g_idletcb, i);
 
@@ -469,7 +475,7 @@ static void idle_group_initialize(void)
 
   /* Assign the process ID(s) of ZERO to the idle task(s) */
 
-  for (i = 0; i < CONFIG_SMP_NCPUS; i++)
+  for (i = 0; i < CPU_SETSIZE; i++)
     {
       tcb = &per_cpu_var_smp(g_idletcb, i);
 
@@ -632,6 +638,10 @@ void nx_start(void)
   up_extraheaps_init();
 #endif
 
+#ifdef CONFIG_PERF_EVENTS
+  perf_event_init();
+#endif
+
 #ifdef CONFIG_MM_IOB
   /* Initialize IO buffering */
 
@@ -641,8 +651,8 @@ void nx_start(void)
   /* Initialize the logic that determine unique process IDs. */
 
   i = 1 << LOG2_CEIL(CONFIG_PID_INITIAL_COUNT);
-#if CONFIG_SMP_NCPUS >= CONFIG_PID_INITIAL_COUNT
-  while (i <= CONFIG_SMP_NCPUS)
+#if CPU_SETSIZE >= CONFIG_PID_INITIAL_COUNT
+  while (i <= CPU_SETSIZE)
     {
       i <<= 1;
     }
@@ -657,7 +667,7 @@ void nx_start(void)
 
   idle_group_initialize();
 
-  g_lastpid = CONFIG_SMP_NCPUS - 1;
+  g_lastpid = CPU_SETSIZE - 1;
 
   /* The memory manager is available */
 
@@ -750,7 +760,7 @@ void nx_start(void)
 
   /* Initialize stdio for the IDLE task of each CPU */
 
-  for (i = 0; i < CONFIG_SMP_NCPUS; i++)
+  for (i = 0; i < CPU_SETSIZE; i++)
     {
       if (i > 0)
         {

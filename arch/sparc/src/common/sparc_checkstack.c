@@ -63,7 +63,7 @@ void sparc_color_intstack(void)
 {
   int cpu;
 
-  for (cpu = 0; cpu < CONFIG_SMP_NCPUS; cpu++)
+  for (cpu = 0; cpu < CPU_SETSIZE; cpu++)
     {
       sparc_stack_color((void *)up_get_intstackbase(cpu), INTSTACK_SIZE);
     }
@@ -140,6 +140,7 @@ size_t sparc_stack_check(void *stackbase, size_t nbytes)
           for (j = 0; j < 64; j++)
             {
               int ch;
+
               if (*ptr++ == STACK_COLOR)
                 {
                   ch = '.';

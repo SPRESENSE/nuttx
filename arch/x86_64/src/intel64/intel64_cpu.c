@@ -45,7 +45,7 @@
  * Pre-processor Definitions
  ****************************************************************************/
 
-#define IRQ_STACK_ALLOC (IRQ_STACK_SIZE * CONFIG_SMP_NCPUS)
+#define IRQ_STACK_ALLOC (IRQ_STACK_SIZE * CPU_SETSIZE)
 
 /****************************************************************************
  * Public Data
@@ -56,7 +56,7 @@ static spinlock_t        g_ap_boot;
 
 /* CPU private data */
 
-struct intel64_cpu_s g_cpu_priv[CONFIG_SMP_NCPUS];
+struct intel64_cpu_s g_cpu_priv[CPU_SETSIZE];
 
 /* Allocate stack for interrupts and isr */
 
@@ -236,7 +236,7 @@ void x86_64_cpu_init(void)
 
   /* Map logical CPU to Local APIC IDs */
 
-  for (i = 0; i < CONFIG_SMP_NCPUS; i++)
+  for (i = 0; i < CPU_SETSIZE; i++)
     {
       ret = acpi_lapic_get(i, &lapic);
       if (ret == OK)
@@ -286,7 +286,7 @@ uint8_t x86_64_loapic_to_cpu(uint8_t loapic)
 {
   int i;
 
-  for (i = 0; i < CONFIG_SMP_NCPUS; i++)
+  for (i = 0; i < CPU_SETSIZE; i++)
     {
       if (g_cpu_priv[i].loapic_id == loapic)
         {
@@ -364,6 +364,7 @@ bool x86_64_cpu_ready_get(uint8_t cpu)
  *
  ****************************************************************************/
 
+noinstrument_function
 uint8_t x86_64_cpu_count_get(void)
 {
   return g_cpu_count;
@@ -377,6 +378,7 @@ uint8_t x86_64_cpu_count_get(void)
  *
  ****************************************************************************/
 
+noinstrument_function
 void x86_64_cpu_priv_set(uint8_t cpu)
 {
   /* Store private data pointer to GSBASE */

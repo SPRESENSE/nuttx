@@ -88,7 +88,17 @@ if(CONFIG_ARCH_INSTRUMENT_ALL)
 endif()
 
 if(CONFIG_COVERAGE_ALL)
-  add_compile_options(-fprofile-arcs -ftest-coverage -fno-inline)
+  if(CONFIG_COVERAGE_SOURCE)
+    add_compile_options(-fprofile-arcs -ftest-coverage -fno-inline)
+  elseif(CONFIG_COVERAGE_PGO)
+    if(CONFIG_ARCH_TOOLCHAIN_CLANG)
+      if(EXISTS "${CMAKE_BINARY_DIR}/default.profdata")
+        add_compile_options(-fprofile-use)
+      else()
+        add_compile_options(-fprofile-generate)
+      endif()
+    endif()
+  endif()
 endif()
 
 if(CONFIG_DEBUG_SYMBOLS)
@@ -133,9 +143,9 @@ add_compile_options(
   $<$<COMPILE_LANGUAGE:C>:-Wstrict-prototypes>)
 
 # LLVM target definitions
-set(LLVM_ARCH "x86_64")
-set(LLVM_CPU "x86-64")
-set(LLVM_ABI "sysv")
+set(LLVM_ARCHTYPE "x86_64")
+set(LLVM_CPUTYPE "x86-64")
+set(LLVM_ABITYPE "sysv")
 
 if(CONFIG_CXX_STANDARD)
   add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-std=${CONFIG_CXX_STANDARD}>)
@@ -233,6 +243,39 @@ endif()
 
 if(CONFIG_ARCH_X86_64_AVX512VBMI)
   add_compile_options(-mavx512vbmi)
+endif()
+
+if(CONFIG_MM_UBSAN_ALL)
+  add_compile_options(${CONFIG_MM_UBSAN_OPTION})
+endif()
+
+if(CONFIG_MM_UBSAN_TRAP_ON_ERROR)
+  add_compile_options(-fsanitize-undefined-trap-on-error)
+endif()
+
+if(CONFIG_MM_KASAN_INSTRUMENT_ALL)
+  add_compile_options(-fsanitize=kernel-address)
+  set(KASAN_PARAM "")
+  list(APPEND KASAN_PARAM "asan-stack=0")
+  list(APPEND KASAN_PARAM "asan-instrumentation-with-call-threshold=0")
+
+  if(CONFIG_MM_KASAN_GLOBAL)
+    list(APPEND KASAN_PARAM "asan-globals=1")
+  else()
+    list(APPEND KASAN_PARAM "asan-globals=0")
+  endif()
+
+  if(CONFIG_MM_KASAN_DISABLE_READS_CHECK)
+    list(APPEND KASAN_PARAM "asan-instrument-reads=0")
+  endif()
+
+  if(CONFIG_MM_KASAN_DISABLE_WRITES_CHECK)
+    list(APPEND KASAN_PARAM "asan-instrument-writes=0")
+  endif()
+
+  foreach(param IN LISTS KASAN_PARAM)
+    add_compile_options("--param=${param}")
+  endforeach()
 endif()
 
 if(CONFIG_ARCH_TOOLCHAIN_GNU AND NOT CONFIG_ARCH_TOOLCHAIN_CLANG)

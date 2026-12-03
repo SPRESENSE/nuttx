@@ -26,31 +26,6 @@
 
 comment "ARMv8-M Configuration Options"
 
-config ARMV8M_HAVE_ICACHE
-	bool
-	default n
-
-config ARMV8M_HAVE_DCACHE
-	bool
-	default n
-
-config ARMV8M_ICACHE
-	bool "Use I-Cache"
-	default n
-	depends on ARMV8M_HAVE_ICACHE
-	select ARCH_ICACHE
-
-config ARMV8M_DCACHE
-	bool "Use D-Cache"
-	default n
-	depends on ARMV8M_HAVE_DCACHE
-	select ARCH_DCACHE
-
-config ARMV8M_DCACHE_WRITETHROUGH
-	bool "D-Cache Write-Through"
-	default n
-	depends on ARMV8M_DCACHE
-
 config ARMV8M_HAVE_ITCM
 	bool
 	default n
@@ -128,29 +103,6 @@ config ARMV8M_STACKCHECK_BREAKPOINT
 		overflow trap. This is useful to stop the execution of the program
 		and diagnose the issue before the hardfault handler is called (and
 		context information is lost).
-
-config ARMV8M_ITMSYSLOG
-	bool "ITM SYSLOG support"
-	default n
-	select SYSLOG_REGISTER
-	---help---
-		Enable hooks to support ITM syslog output.  This requires additional
-		MCU support in order to be used.  See arch/arm/src/armv8-m/itm_syslog.h
-		for additional initialization information.
-
-if ARMV8M_ITMSYSLOG
-
-config ARMV8M_ITMSYSLOG_PORT
-	int "ITM SYSLOG Port"
-	default 0
-	range 0 31
-
-config ARMV8M_ITMSYSLOG_SWODIV
-	int "ITM SYSLOG SWO divider"
-	default 15
-	range 1 8192
-
-endif # ARMV8M_ITMSYSLOG
 
 config ARMV8M_SYSTICK
 	bool "SysTick timer driver"

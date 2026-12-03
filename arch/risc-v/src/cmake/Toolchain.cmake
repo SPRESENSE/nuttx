@@ -172,7 +172,17 @@ if(${CONFIG_STACK_USAGE_WARNING})
 endif()
 
 if(CONFIG_COVERAGE_ALL)
-  add_compile_options(-fprofile-arcs -ftest-coverage -fno-inline)
+  if(CONFIG_COVERAGE_SOURCE)
+    add_compile_options(-fprofile-arcs -ftest-coverage -fno-inline)
+  elseif(CONFIG_COVERAGE_PGO)
+    if(CONFIG_ARCH_TOOLCHAIN_CLANG)
+      if(EXISTS "${CMAKE_BINARY_DIR}/default.profdata")
+        add_compile_options(-fprofile-use)
+      else()
+        add_compile_options(-fprofile-generate)
+      endif()
+    endif()
+  endif()
 endif()
 
 add_compile_options(
@@ -289,6 +299,22 @@ if(CONFIG_RISCV_TOOLCHAIN STREQUAL GNU_RVG)
     if(GCCVER GREATER_EQUAL 12 OR CONFIG_ARCH_TOOLCHAIN_CLANG)
       set(ARCHCPUEXTFLAGS ${ARCHCPUEXTFLAGS}_zicsr_zifencei)
     endif()
+  endif()
+
+  if(CONFIG_ARCH_RV_ISA_ZBA)
+    set(ARCHCPUEXTFLAGS ${ARCHCPUEXTFLAGS}_zba)
+  endif()
+
+  if(CONFIG_ARCH_RV_ISA_ZBB)
+    set(ARCHCPUEXTFLAGS ${ARCHCPUEXTFLAGS}_zbb)
+  endif()
+
+  if(CONFIG_ARCH_RV_ISA_ZBS)
+    set(ARCHCPUEXTFLAGS ${ARCHCPUEXTFLAGS}_zbs)
+  endif()
+
+  if(CONFIG_ARCH_RV_ISA_ZBC)
+    set(ARCHCPUEXTFLAGS ${ARCHCPUEXTFLAGS}_zbc)
   endif()
 
   if(CONFIG_ARCH_RV_EXPERIMENTAL_EXTENSIONS)

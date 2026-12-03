@@ -62,7 +62,6 @@
 #define BCMF_CLOCK_SETUP_DELAY_MS  500
 
 #define BCMF_THREAD_NAME       "bcmf"
-#define BCMF_THREAD_STACK_SIZE 2048
 
 #define BCMF_LOWPOWER_TIMEOUT_TICK SEC2TICK(2)
 
@@ -547,6 +546,13 @@ int bcmf_hwinitialize(FAR struct bcmf_sdio_dev_s *sbus)
 
   nxsched_usleep(BCMF_DEVICE_START_DELAY_MS * 1000);
 
+  /* The reset sets the chip's backplane window back to its default: the
+   * window cached by bcmf_core_set_backplane_window() is no longer the
+   * chip's.  Forget it, so that the first access sets the whole window.
+   */
+
+  sbus->backplane_current_addr = UINT32_MAX;
+
   return OK;
 }
 
@@ -702,7 +708,8 @@ static int bcmf_bus_sdio_initialize(FAR struct bcmf_dev_s *priv,
   argv[1] = NULL;
   ret = kthread_create(BCMF_THREAD_NAME,
                        CONFIG_IEEE80211_BROADCOM_SCHED_PRIORITY,
-                       BCMF_THREAD_STACK_SIZE, bcmf_sdio_thread,
+                       CONFIG_IEEE80211_BROADCOM_SCHED_STACKSIZE,
+                       bcmf_sdio_thread,
                        argv);
   if (ret <= 0)
     {
@@ -800,12 +807,12 @@ int bcmf_transfer_bytes(FAR struct bcmf_sdio_dev_s *sbus, bool write,
 
   /* Find best block settings for transfer */
 
-  if (len >= 64)
+  if (len >= BCMF_SDIO_BLOCK_SIZE)
     {
       /* Use block mode */
 
-      blocklen = 64;
-      nblocks = (len + 63) / 64;
+      blocklen = BCMF_SDIO_BLOCK_SIZE;
+      nblocks = (len + BCMF_SDIO_BLOCK_SIZE - 1) / BCMF_SDIO_BLOCK_SIZE;
     }
   else
     {
@@ -896,8 +903,23 @@ int bcmf_bus_sdio_active(FAR struct bcmf_dev_s *priv, bool active)
 
 exit_uninit_hw:
   sbus->ready = false;
+  bcmf_board_setup_oob_irq(sbus->minor, NULL, NULL);
   bcmf_hwuninitialize(sbus);
-  sbus->tx_seq = 0;
+
+  /* The next bring-up resets the chip and starts its firmware again:
+   * forget what this bring-up knew of the chip.
+   */
+
+  sbus->sleeping    = true;
+  sbus->kso_enable  = false;
+  sbus->support_sr  = false;
+  sbus->irq_pending = false;
+  sbus->intstatus   = 0;
+  sbus->max_seq     = 0;
+  sbus->tx_seq      = 0;
+  sbus->rx_seq      = 0;
+  sbus->flow_ctrl   = false;
+  sbus->rx_waiting  = false;
 
   return ret;
 }
@@ -972,9 +994,12 @@ int bcmf_sdio_thread(int argc, char **argv)
 
   while (true)
     {
-      /* Check if RX/TX frames are available */
+      /* Check if RX/TX frames are available.  A frame that waits in the
+       * chip for a free buffer is read when a buffer is freed, which
+       * posts thread_signal.
+       */
 
-      if ((sbus->intstatus & I_HMB_FRAME_IND) == 0 &&
+      if (((sbus->intstatus & I_HMB_FRAME_IND) == 0 || sbus->rx_waiting) &&
           list_is_empty(&sbus->tx_queue) &&
           !sbus->irq_pending)
         {
@@ -1030,6 +1055,33 @@ int bcmf_sdio_thread(int argc, char **argv)
             sbus,
             CORE_BUS_REG(sbus->chip->core_base[SDIOD_CORE_ID], intstatus),
             sbus->intstatus);
+
+          /* A mailbox message from the firmware: read it and acknowledge
+           * it.  What it says needs no action here: the frames are looked
+           * for below on every interrupt.
+           */
+
+          if (sbus->intstatus & I_HMB_HOST_INT)
+            {
+              uint32_t hmbdata = 0;
+
+              bcmf_read_sbregw(
+                sbus,
+                CORE_BUS_REG(sbus->chip->core_base[SDIOD_CORE_ID],
+                             tohostmailboxdata),
+                &hmbdata);
+              bcmf_write_sbregw(
+                sbus,
+                CORE_BUS_REG(sbus->chip->core_base[SDIOD_CORE_ID],
+                             tosbmailbox),
+                SMB_INT_ACK);
+            }
+
+          /* Look for frames on every interrupt: a frame can be waiting
+           * without a frame indication of its own.
+           */
+
+          sbus->intstatus |= I_HMB_FRAME_IND;
         }
 
       /* On frame indication, read available frames */
@@ -1039,6 +1091,15 @@ int bcmf_sdio_thread(int argc, char **argv)
           do
             {
               ret = bcmf_sdpcm_readframe(priv);
+
+              /* Send what is queued before the next read: the network
+               * answers each frame (a TCP acknowledgement), and the
+               * sender waits for these answers.  Sent only after a
+               * burst of reads, they left 8 ms after their frame on
+               * average.
+               */
+
+              while (bcmf_sdpcm_sendframe(priv) == OK);
             }
           while (ret == OK);
 

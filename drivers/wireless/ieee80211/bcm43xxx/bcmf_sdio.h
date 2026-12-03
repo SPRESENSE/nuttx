@@ -49,6 +49,10 @@
 #define FIRST_WORD_SIZE      4
 #define FC_UPDATE_PKT_LENGTH 12
 
+/* A transfer of 64 bytes or more moves whole blocks of this size */
+
+#define BCMF_SDIO_BLOCK_SIZE 64
+
 #define BCMF_UPLOAD_TRANSFER_SIZE (64 * 256)
 
 /****************************************************************************
@@ -111,6 +115,8 @@ struct bcmf_sdio_dev_s
   struct list_node tx_queue;       /* Queue of frames to transmit */
   struct list_node rx_queue;       /* Queue of frames used to receive */
   volatile int tx_queue_count;     /* Count of items in TX queue */
+  bool rx_waiting;                 /* A frame waits in the chip for a
+                                    * free buffer (under queue_lock) */
 };
 
 /****************************************************************************

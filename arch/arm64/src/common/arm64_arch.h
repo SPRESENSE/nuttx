@@ -47,14 +47,6 @@
  * Pre-processor Definitions
  ****************************************************************************/
 
-#define BIT64(n)        ((1ULL) << (n))
-
-/* Bit mask with bits 0 through n-1 (inclusive) set,
- * or 0 if n is 0.
- */
-#define BIT_MASK(n)     (BIT(n) - 1)
-#define BIT64_MASK(n)   (BIT64(n) - 1ULL)
-
 #define DAIFSET_FIQ_BIT     BIT(0)
 #define DAIFSET_IRQ_BIT     BIT(1)
 #define DAIFSET_ABT_BIT     BIT(2)
@@ -421,9 +413,9 @@ static inline void arch_nop(void)
 
 /* Atomic modification of registers */
 
-void modifyreg8(unsigned int addr, uint8_t clearbits, uint8_t setbits);
-void modifyreg16(unsigned int addr, uint16_t clearbits, uint16_t setbits);
-void modifyreg32(unsigned int addr, uint32_t clearbits, uint32_t setbits);
+void modifyreg8(uintptr_t addr, uint8_t clearbits, uint8_t setbits);
+void modifyreg16(uintptr_t addr, uint16_t clearbits, uint16_t setbits);
+void modifyreg32(uintptr_t addr, uint32_t clearbits, uint32_t setbits);
 
 void arch_cpu_idle(void);
 

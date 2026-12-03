@@ -529,6 +529,8 @@ struct xcptcontext
   uint64_t saved_rip;
   uint64_t saved_rflags;
   uint64_t saved_rsp;
+  uint64_t saved_cs;
+  uint64_t saved_ss;
 #endif /* CONFIG_ENABLE_ALL_SIGNALS */
 
 #ifdef CONFIG_ARCH_KERNEL_STACK
@@ -655,7 +657,8 @@ static inline_function unsigned long read_msr(unsigned int msr)
   return low | ((unsigned long)high << 32);
 }
 
-static inline_function void write_msr(unsigned int msr, unsigned long val)
+static inline_function noinstrument_function
+void write_msr(unsigned int msr, unsigned long val)
 {
   __asm__ volatile("wrmsr"
                    : /* no output */
@@ -694,7 +697,8 @@ static inline_function uint64_t read_gsbase(void)
   return val;
 }
 
-static inline_function void write_gsbase(unsigned long val)
+static inline_function noinstrument_function
+void write_gsbase(unsigned long val)
 {
   __asm__ volatile("wrgsbase %0"
                    : /* no output */

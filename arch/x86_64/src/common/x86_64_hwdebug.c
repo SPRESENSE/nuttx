@@ -136,7 +136,7 @@ struct x86_64_debug_ctx_s
 
 /* Save the trigger address info */
 
-static struct x86_64_debug_ctx_s g_dbg_ctx[CONFIG_SMP_NCPUS];
+static struct x86_64_debug_ctx_s g_dbg_ctx[CPU_SETSIZE];
 
 /****************************************************************************
  * Private Functions
@@ -413,8 +413,12 @@ int up_debugpoint_add(int type, void *addr, size_t size,
 
       default:
         {
+          /* DR7 has no read-only breakpoint condition; let the caller
+           * fall back instead of taking the whole system down.
+           */
+
           _err("unsupported debugpoint type %d\n", type);
-          PANIC();
+          return -ENOSYS;
         }
     }
 

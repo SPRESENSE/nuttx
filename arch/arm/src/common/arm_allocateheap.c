@@ -167,6 +167,7 @@ void weak_function up_allocate_kheap(void **heap_start, size_t *heap_size)
 #elif defined(CONFIG_BUILD_PROTECTED)
   uintptr_t base = (uintptr_t)USERSPACE->us_bssend;
   uintptr_t size = CONFIG_MM_KERNEL_HEAPSIZE;
+
   DEBUGASSERT(base < (uintptr_t)CONFIG_RAM_END);
 
 #elif defined(CONFIG_ARCH_PGPOOL_PBASE)
@@ -177,7 +178,7 @@ void weak_function up_allocate_kheap(void **heap_start, size_t *heap_size)
 
   /* Reserved space for mmu kernel table */
 
-  size -= PGTABLE_SIZE * CONFIG_SMP_NCPUS;
+  size -= PGTABLE_SIZE * CPU_SETSIZE;
 # else
   /* CONFIG_BUILD_KERNEL && !CONFIG_ARCH_PGPOOL_PBASE */
 

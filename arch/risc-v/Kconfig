@@ -417,6 +417,7 @@ config ARCH_CHIP_QEMU_RV
 	select ARCH_HAVE_DPFPU
 	select ARCH_HAVE_MULTICPU
 	select ARCH_HAVE_MPU
+	select ARCH_HAVE_RESET
 	select ARCH_MMU_TYPE_SV39 if ARCH_CHIP_QEMU_RV64
 	select ARCH_MMU_TYPE_SV32 if ARCH_CHIP_QEMU_RV32
 	select NUTTSBI_LATE_INIT if NUTTSBI
@@ -639,6 +640,34 @@ config ARCH_RV_ISA_C
 	bool
 	default n
 
+config ARCH_RV_ISA_ZBA
+	bool "Zba address generation extension"
+	default n
+	---help---
+		Enable RISC-V Zba extension. Provides sh1add, sh2add, sh3add
+		instructions for address computation acceleration.
+
+config ARCH_RV_ISA_ZBB
+	bool "Zbb basic bit-manipulation extension"
+	default n
+	---help---
+		Enable RISC-V Zbb extension. Provides clz, ctz, cpop, rev8,
+		orc.b, min, max and other bit-manipulation instructions.
+
+config ARCH_RV_ISA_ZBS
+	bool "Zbs single-bit operation extension"
+	default n
+	---help---
+		Enable RISC-V Zbs extension. Provides bset, bclr, binv, bext
+		instructions for single-bit operations.
+
+config ARCH_RV_ISA_ZBC
+	bool "Zbc carry-less multiplication extension"
+	default n
+	---help---
+		Enable RISC-V Zbc extension. Provides clmul, clmulh, clmulr
+		instructions for CRC and cryptographic acceleration.
+
 config ARCH_RV_ISA_V
 	bool
 	default n
@@ -760,7 +789,7 @@ config ARCH_RV_HARTID_BASE
 		- Global hart 203 -> Local hart 3
 
 		Key Points:
-		1. SMP_NCPUS defines the number of harts in this cluster
+		1. NCPUS defines the number of harts in this cluster
 		2. Global hart IDs within a cluster must be consecutive
 		3. Some chips like K230 don't use global mhartid numbering
 		4. The base value should match the starting mhartid of this cluster

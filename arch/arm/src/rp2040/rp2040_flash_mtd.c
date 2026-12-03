@@ -131,7 +131,7 @@ struct smp_isolation_s
   /* The id of the single CPU which is exempted from pausing. */
 
   int isolated_cpuid;
-  struct smp_isolation_data_s cpu_data[CONFIG_SMP_NCPUS];
+  struct smp_isolation_data_s cpu_data[CPU_SETSIZE];
 };
 #endif
 
@@ -266,7 +266,7 @@ static void init_smp_isolation(struct smp_isolation_s *const data)
 {
   struct smp_isolation_data_s *cpu_data;
 
-  for (int cpuid = 0; cpuid < CONFIG_SMP_NCPUS; cpuid++)
+  for (int cpuid = 0; cpuid < CPU_SETSIZE; cpuid++)
     {
       cpu_data = &data->cpu_data[cpuid];
       spin_lock_init(&cpu_data->cpu_wait);
@@ -307,7 +307,7 @@ static void enter_smp_isolation(struct smp_isolation_s *const data)
 
   /* Pause all other CPUs. */
 
-  for (int other_cpuid = 0; other_cpuid < CONFIG_SMP_NCPUS; other_cpuid++)
+  for (int other_cpuid = 0; other_cpuid < CPU_SETSIZE; other_cpuid++)
     {
       cpu_data = &data->cpu_data[other_cpuid];
 
@@ -325,7 +325,7 @@ static void enter_smp_isolation(struct smp_isolation_s *const data)
 
   /* Wait until all other CPUs are paused. */
 
-  for (int other_cpuid = 0; other_cpuid < CONFIG_SMP_NCPUS; other_cpuid++)
+  for (int other_cpuid = 0; other_cpuid < CPU_SETSIZE; other_cpuid++)
     {
       cpu_data = &data->cpu_data[other_cpuid];
 
@@ -358,7 +358,7 @@ static void leave_smp_isolation(struct smp_isolation_s *const data)
 
   /* Tell all other CPUs to resume. */
 
-  for (int other_cpuid = 0; other_cpuid < CONFIG_SMP_NCPUS; other_cpuid++)
+  for (int other_cpuid = 0; other_cpuid < CPU_SETSIZE; other_cpuid++)
     {
       cpu_data = &data->cpu_data[other_cpuid];
 
@@ -370,7 +370,7 @@ static void leave_smp_isolation(struct smp_isolation_s *const data)
 
   /* Wait until all other CPUs have resumed. */
 
-  for (int other_cpuid = 0; other_cpuid < CONFIG_SMP_NCPUS; other_cpuid++)
+  for (int other_cpuid = 0; other_cpuid < CPU_SETSIZE; other_cpuid++)
     {
       cpu_data = &data->cpu_data[other_cpuid];
 
@@ -457,6 +457,7 @@ static int     rp2040_flash_erase(struct mtd_dev_s *dev,
 
 #ifdef CONFIG_SMP
   struct smp_isolation_s smp_isolation;
+
   init_smp_isolation(&smp_isolation);
 #endif
 
@@ -545,6 +546,7 @@ static ssize_t rp2040_flash_block_write(struct mtd_dev_s *dev,
 
 #ifdef CONFIG_SMP
   struct smp_isolation_s smp_isolation;
+
   init_smp_isolation(&smp_isolation);
 #endif
 
@@ -583,7 +585,7 @@ static ssize_t rp2040_flash_block_write(struct mtd_dev_s *dev,
           printf("%02x, ", buffer[i + j]);
         }
 
-        printf("\n");
+      printf("\n");
     }
 #endif
 
@@ -634,7 +636,7 @@ static ssize_t rp2040_flash_byte_read(struct mtd_dev_s *dev,
       printf("%02x, ", buffer[j]);
     }
 
-    printf("\n");
+  printf("\n");
 #endif
 
   /* Update the file position */

@@ -153,11 +153,11 @@ static void appdsp_boot(void)
  *   initialized.
  *
  *   The OS initialization logic calls this function repeatedly until each
- *   CPU has been started, 1 through (CONFIG_SMP_NCPUS-1).
+ *   CPU has been started, 1 through (CPU_SETSIZE-1).
  *
  * Input Parameters:
  *   cpu - The index of the CPU being started.  This will be a numeric
- *         value in the range of one to (CONFIG_SMP_NCPUS-1).
+ *         value in the range of one to (CPU_SETSIZE-1).
  *         (CPU 0 is already active)
  *
  * Returned Value:
@@ -207,6 +207,7 @@ int up_cpu_start(int cpu)
   for (i = 0; i < 12; i++)
     {
       uint32_t val = getreg32(CXD56_ACNV_P0_DST0 + (4 * i));
+
       putreg32(val, CXD56_ACNV_P0_DST0 + (4 * i) + (cpu * 0x20));
     }
 

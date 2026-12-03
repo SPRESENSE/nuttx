@@ -63,7 +63,7 @@ void up_irqinitialize(void)
 
   /* Disable all global interrupts */
 
-  for (hart = 0; hart < CONFIG_SMP_NCPUS; hart++)
+  for (hart = 0; hart < CPU_SETSIZE; hart++)
     {
       addr = EIC7700X_PLIC_ENABLE0 + (hart * EIC7700X_PLIC_ENABLE_HART);
       for (offset = 0; offset < (EIC7700X_PLIC_IRQS) >> 3; offset += 4)
@@ -74,7 +74,7 @@ void up_irqinitialize(void)
 
   /* Clear pendings in PLIC */
 
-  for (hart = 0; hart < CONFIG_SMP_NCPUS; hart++)
+  for (hart = 0; hart < CPU_SETSIZE; hart++)
     {
       addr = EIC7700X_PLIC_CLAIM0 + (hart * EIC7700X_PLIC_CLAIM_HART);
       claim = getreg32(addr);
@@ -85,6 +85,7 @@ void up_irqinitialize(void)
 
 #if defined(CONFIG_STACK_COLORATION) && CONFIG_ARCH_INTERRUPTSTACK > 15
   size_t intstack_size = (CONFIG_ARCH_INTERRUPTSTACK & ~15);
+
   riscv_stack_color(g_intstackalloc, intstack_size);
 #endif
 
@@ -99,7 +100,7 @@ void up_irqinitialize(void)
 
   /* Set irq threshold to 0 (permits all global interrupts) */
 
-  for (hart = 0; hart < CONFIG_SMP_NCPUS; hart++)
+  for (hart = 0; hart < CPU_SETSIZE; hart++)
     {
       addr = EIC7700X_PLIC_THRESHOLD0 +
              (hart * EIC7700X_PLIC_THRESHOLD_HART);

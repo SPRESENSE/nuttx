@@ -20,15 +20,7 @@
 #
 # ##############################################################################
 
-set(SRCS arm_dbgmonitor.c arm_cache.c arm_itm.c arm_perf.c)
-
-if(CONFIG_ARMV8M_ITMSYSLOG)
-  list(APPEND SRCS arm_itm_syslog.c)
-endif()
-
-if(CONFIG_ARCH_FPU)
-  list(APPEND SRCS arm_fpuconfig.c arm_fpucmp.c)
-endif()
+set(SRCS)
 
 if(CONFIG_ARM_PACBTI)
   list(APPEND SRCS arm_pacbticonfig.c)

@@ -49,7 +49,7 @@ static inline uint32_t xtensa_getconfig0(void)
 {
   uint32_t reg;
 
-    __asm__ __volatile__
+  __asm__ __volatile__
   (
     "rsr %0, CONFIGID0"  : "=r"(reg)
   );
@@ -69,7 +69,7 @@ static inline uint32_t xtensa_getconfig1(void)
 {
   uint32_t reg;
 
-    __asm__ __volatile__
+  __asm__ __volatile__
   (
     "rsr %0, CONFIGID1"  : "=r"(reg)
   );
@@ -91,7 +91,7 @@ ssize_t up_show_cpuinfo(char *buf, size_t buf_size, off_t file_off)
                  "CPU count\t: %u\n"
                  "vendor_id\t: Tensilica\n"
                  "model\t\t: Xtensa " XCHAL_HW_VERSION_NAME "\n",
-                 CONFIG_SMP_NCPUS);
+                 CPU_SETSIZE);
 
   procfs_sprintf(buf, buf_size, &file_off,
                  "core ID\t\t: " XCHAL_CORE_ID "\n"

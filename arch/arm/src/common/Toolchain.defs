@@ -79,10 +79,20 @@ ifneq ($(CONFIG_STACK_USAGE_WARNING),0)
 endif
 
 ifeq ($(CONFIG_COVERAGE_ALL),y)
-  ifeq ($(CONFIG_ARCH_TOOLCHAIN_GCC),y)
-    ARCHOPTIMIZATION += -fprofile-arcs -ftest-coverage -fno-inline
-  else ifeq ($(CONFIG_ARCH_TOOLCHAIN_CLANG),y)
-    ARCHOPTIMIZATION += -fprofile-instr-generate -fcoverage-mapping
+  ifeq ($(CONFIG_COVERAGE_SOURCE),y)
+    ifeq ($(CONFIG_ARCH_TOOLCHAIN_GCC),y)
+      ARCHOPTIMIZATION += -fprofile-arcs -ftest-coverage -fno-inline
+    else ifeq ($(CONFIG_ARCH_TOOLCHAIN_CLANG),y)
+      ARCHOPTIMIZATION += -fprofile-instr-generate -fcoverage-mapping
+    endif
+  else ifeq ($(CONFIG_COVERAGE_PGO),y)
+    ifeq ($(CONFIG_ARCH_TOOLCHAIN_CLANG),y)
+      ifneq ($(wildcard $(TOPDIR)/default.profdata),)
+        ARCHOPTIMIZATION += -fprofile-use
+      else
+        ARCHOPTIMIZATION += -fprofile-generate
+      endif
+    endif
   endif
 endif
 
@@ -334,6 +344,13 @@ else
 
       LDELFEXEFLAGS = $(CELFFLAGS) -nostdlib
       LDXLINKER = -Xlinker
+
+      # A position independent program (CONFIG_PIC) is linked to an
+      # executable too.  gcc then gives lto1 -flinker-output=exec, and lto1
+      # turns -fpic off and warns that -mpic-register= is useless without
+      # -fpic.  The program is position independent, so say so.
+
+      LDELFPICFLAGS = -flinker-output=pie
 
       # The export gives the group options to the program link of a kernel build
 
@@ -737,12 +754,12 @@ ifeq ($(CONFIG_FDPIC),y)
   LDMODULEFLAGS = -m armelf_linux_fdpiceabi -shared -z now \
                   -T $(call CONVERT_PATH,$(TOPDIR)/libs/libc/elf/gnu-elf.ld)
 else
-  CELFFLAGS += $(PICFLAGS) -mpic-register=r9
-  CXXELFFLAGS += $(PICFLAGS) -mpic-register=r9
+  CELFFLAGS += $(PICFLAGS)
+  CXXELFFLAGS += $(PICFLAGS)
 
   # Generate an executable elf, need to ignore undefined symbols
   LDELFFLAGS += $(LDXLINKER) --unresolved-symbols=ignore-in-object-files
-  LDELFFLAGS += $(LDXLINKER) --emit-relocs $(LDELFEXEFLAGS)
+  LDELFFLAGS += $(LDXLINKER) --emit-relocs $(LDELFEXEFLAGS) $(LDELFPICFLAGS)
 endif
 
 else

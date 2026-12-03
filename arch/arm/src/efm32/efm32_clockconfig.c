@@ -153,7 +153,7 @@ static void efm32_enable_hfxo(void)
   efm32_statuswait(CMU_STATUS_HFXORDY);
 }
 
-#ifdef CONFIG_ARMV7M_ITMSYSLOG
+#ifdef CONFIG_ARM_ITMSYSLOG
 static inline void efm32_enable_auxhfrco(void)
 {
   /* Enable the HFXO */
@@ -343,31 +343,24 @@ static inline uint32_t efm32_hfclk_config(uint32_t hfclksel,
    * clock.
    */
 
-    switch (hfclksel)
+  switch (hfclksel)
     {
-    case _CMU_CMD_HFCLKSEL_LFRCO:
-      {
+      case _CMU_CMD_HFCLKSEL_LFRCO:
         frequency = BOARD_LFRCO_FREQUENCY;
         efm32_enable_lfrco();
-      }
-      break;
+        break;
 
-    case _CMU_CMD_HFCLKSEL_LFXO:
-      {
+      case _CMU_CMD_HFCLKSEL_LFXO:
         frequency = BOARD_LFXO_FREQUENCY;
         efm32_enable_lfxo();
-      }
-      break;
+        break;
 
-    case _CMU_CMD_HFCLKSEL_HFRCO:
-      {
+      case _CMU_CMD_HFCLKSEL_HFRCO:
         frequency = BOARD_HFRCO_FREQUENCY;
         efm32_enable_hfrco();
-      }
-      break;
+        break;
 
-    case _CMU_CMD_HFCLKSEL_HFXO:
-      {
+      case _CMU_CMD_HFCLKSEL_HFXO:
         frequency = BOARD_HFXO_FREQUENCY;
 
 #ifdef CMU_CTRL_HFLE
@@ -406,8 +399,7 @@ static inline uint32_t efm32_hfclk_config(uint32_t hfclksel,
         /* Enable the HFXO */
 
         efm32_enable_hfxo();
-      }
-      break;
+        break;
 
 #ifdef CONFIG_DEBUG_FEATURES
       default:
@@ -415,9 +407,9 @@ static inline uint32_t efm32_hfclk_config(uint32_t hfclksel,
 #endif
     }
 
-   /* Set the maximum  number of FLASH wait states before selecting the new
-    * HFCLK source.
-    */
+  /* Set the maximum number of FLASH wait states before selecting the new
+   * HFCLK source.
+   */
 
   efm32_maxwaitstates();
 
@@ -845,7 +837,7 @@ static inline void efm32_gpioclock(void)
  *
  ****************************************************************************/
 
-#ifdef CONFIG_ARMV7M_ITMSYSLOG
+#ifdef CONFIG_ARM_ITMSYSLOG
 static inline void efm32_itm_syslog(void)
 {
   int regval;

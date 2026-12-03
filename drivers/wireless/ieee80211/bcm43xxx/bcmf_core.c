@@ -155,6 +155,7 @@ int bcmf_upload_binary(FAR bcmf_interface_dev_t *ibus, uint32_t address,
       /* Set the backplane window to include the start address */
 
       int ret = bcmf_core_set_backplane_window(ibus, address);
+
       if (ret != OK)
         {
           wlerr("Backplane setting failed at %08" PRIx32 "\n", address);
@@ -167,7 +168,7 @@ int bcmf_upload_binary(FAR bcmf_interface_dev_t *ibus, uint32_t address,
         }
       else
         {
-           size = len;
+          size = len;
         }
 
       /* Transfer firmware data */
@@ -193,6 +194,7 @@ int bcmf_upload_binary(FAR bcmf_interface_dev_t *ibus, uint32_t address,
       /* Set the backplane window to include the start address */
 
       int ret = bcmf_core_set_backplane_window(ibus, validate_address);
+
       if (ret != OK)
         {
           wlerr("Backplane setting failed at %08x\n", validate_address);
@@ -344,13 +346,14 @@ int bcmf_upload_nvram(FAR bcmf_interface_dev_t *ibus)
 
   if (strlen(nvfile) <= 0)
     {
-      goto out;
+      goto upload;
     }
 
   ret = file_open(&finfo, nvfile, O_RDONLY | O_CLOEXEC);
   if (ret < 0)
     {
-      goto out;
+      wlwarn("WARNING: NVRAM file %s not opened: %d\n", nvfile, ret);
+      goto upload;
     }
 
   ret = file_fstat(&finfo, &stat);
@@ -408,6 +411,8 @@ int bcmf_upload_nvram(FAR bcmf_interface_dev_t *ibus)
 
 out:
   file_close(&finfo);
+
+upload:
 #endif
 
   /* Round up the size of the image */
@@ -459,6 +464,7 @@ int bcmf_read_sbreg(FAR bcmf_interface_dev_t *ibus, uint32_t address,
                     FAR uint8_t *reg, unsigned int len)
 {
   int ret = bcmf_core_set_backplane_window(ibus, address);
+
   if (ret != OK)
     {
       return ret;
@@ -484,6 +490,7 @@ int bcmf_write_sbreg(FAR bcmf_interface_dev_t *ibus, uint32_t address,
                      FAR uint8_t *reg, unsigned int len)
 {
   int ret = bcmf_core_set_backplane_window(ibus, address);
+
   if (ret != OK)
     {
       return ret;
@@ -511,6 +518,9 @@ int bcmf_core_upload_firmware(FAR bcmf_interface_dev_t *ibus)
 #if defined(CONFIG_IEEE80211_BROADCOM_BCM43455)
   uint32_t base;
   uint32_t value;
+#  ifdef CONFIG_IEEE80211_BROADCOM_FWFILES
+  uint8_t vector[4];
+#  endif
 #endif
 
   wlinfo("upload firmware\n");
@@ -643,10 +653,22 @@ int bcmf_core_upload_firmware(FAR bcmf_interface_dev_t *ibus)
 
         /* Write reset vector to address 0 */
 
+#  ifdef CONFIG_IEEE80211_BROADCOM_FWFILES
+        /* It is the first word of the firmware, which the upload put at
+         * the start of the RAM.
+         */
+
+        ret = bcmf_read_sbreg(ibus, ibus->chip->ram_base, vector, 4);
+        if (ret == OK)
+          {
+            ret = bcmf_upload_binary(ibus, 0, vector, 4);
+          }
+#  else
         ret = bcmf_upload_binary(ibus,
                                  0,
                                  ibus->chip->firmware_image,
                                  4);
+#  endif
         if (ret < 0)
           {
             return ret;

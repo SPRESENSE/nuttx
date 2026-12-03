@@ -691,6 +691,17 @@ config STM32_HAVE_QSPI
 config STM32_HAVE_XSPI
 	bool
 
+config STM32_HAVE_XSPI1
+	bool
+
+config STM32_HAVE_XSPI2
+	bool
+
+config STM32_HAVE_IP_XSPI_V1
+	bool
+	---help---
+		XSPI controller with the XSPIM I/O manager (STM32H7RS, STM32N6).
+
 # SBS capabilities
 
 config STM32_HAVE_SBS
@@ -757,7 +768,7 @@ config STM32_HAVE_IP_RTCC_M33M55_V1
 
 config STM32_HAVE_RTC_SUBSECONDS
 	bool
-	select ARCH_HAVE_RTC_SUBSECONDS
+	select ARCH_HAVE_RTC_SUBSECONDS if !RTC_EXTERNAL
 
 # SAI capabilities
 

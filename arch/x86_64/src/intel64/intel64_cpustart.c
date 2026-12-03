@@ -121,10 +121,22 @@ static int x86_64_ap_startup(int cpu)
  *
  ****************************************************************************/
 
+noinstrument_function
 void x86_64_ap_boot(void)
 {
   struct tcb_s *tcb;
   uint8_t cpu = 0;
+
+  /* Get CPU ID */
+
+  cpu = x86_64_cpu_count_get();
+
+  /* Store CPU private data before anything else: up_cpu_index() reads it,
+   * and every C function may reach it through syslog or an instrumentation
+   * hook.
+   */
+
+  x86_64_cpu_priv_set(cpu);
 
   /* Do some checking on CPU compatibilities at the top of this function */
 
@@ -133,14 +145,6 @@ void x86_64_ap_boot(void)
   /* Reload the GDTR with mapped high memory address */
 
   setgdt((void *)g_gdt64, (uintptr_t)(&g_gdt64_low_end - &g_gdt64_low) - 1);
-
-  /* Get CPU ID */
-
-  cpu = x86_64_cpu_count_get();
-
-  /* Store CPU private data */
-
-  x86_64_cpu_priv_set(cpu);
 
   tcb = current_task(cpu);
   UNUSED(tcb);
@@ -183,7 +187,7 @@ void x86_64_ap_boot(void)
 
   /* Revoke the lower memory if all CPUs are up */
 
-  if (x86_64_cpu_count_get() >= CONFIG_SMP_NCPUS)
+  if (x86_64_cpu_count_get() >= CPU_SETSIZE)
     {
       __revoke_low_memory();
     }
@@ -214,11 +218,11 @@ void x86_64_ap_boot(void)
  *   initialized.
  *
  *   The OS initialization logic calls this function repeatedly until each
- *   CPU has been started, 1 through (CONFIG_SMP_NCPUS-1).
+ *   CPU has been started, 1 through (CPU_SETSIZE-1).
  *
  * Input Parameters:
  *   cpu - The index of the CPU being started.  This will be a numeric
- *         value in the range of one to (CONFIG_SMP_NCPUS-1).
+ *         value in the range of one to (CPU_SETSIZE-1).
  *         (CPU 0 is already active)
  *
  * Returned Value:

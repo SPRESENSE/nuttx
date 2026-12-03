@@ -1009,7 +1009,7 @@ static void stm32_stdclockconfig(void)
 }
 #endif
 
-#ifdef CONFIG_ARMV7M_ITMSYSLOG
+#ifdef CONFIG_ARM_ITMSYSLOG
 static inline void rcc_itm_syslog(void)
 {
   /* Enable SWO output */
@@ -1050,6 +1050,7 @@ static inline void rcc_enableperipherals(void)
 void stm32_rcc_dsisrcphy(void)
 {
   uint32_t regval;
+
   regval  = getreg32(STM32_RCC_DCKCFGR2);
   regval &= ~(RCC_DCKCFGR2_DSISEL_MASK);
 
@@ -1068,6 +1069,7 @@ void stm32_rcc_dsisrcphy(void)
 void stm32_rcc_dsisrcpllr(void)
 {
   uint32_t regval;
+
   regval  = getreg32(STM32_RCC_DCKCFGR2);
   regval &= ~RCC_DCKCFGR2_DSISEL_MASK;
 

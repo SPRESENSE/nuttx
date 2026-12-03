@@ -221,12 +221,13 @@ struct mm_heap_config_s
   bool            allocheap;
 };
 
-struct mempool_init_s
+struct mm_pool_config_s
 {
   FAR const size_t *poolsize;
   size_t            npools;
   size_t            threshold;
   size_t            chunksize;
+  size_t            init_chunksize;
   size_t            expandsize;
   size_t            dict_expendsize;
 };
@@ -307,17 +308,10 @@ mm_initialize(FAR const char *name, FAR void *heapstart, size_t heapsize)
 #ifdef CONFIG_MM_HEAP_MEMPOOL
 FAR struct mm_heap_s *
 mm_initialize_pool(FAR const struct mm_heap_config_s *config,
-                   FAR const struct mempool_init_s *init);
-
-FAR struct mm_heap_s *
-mm_initialize_pool_initial(FAR const struct mm_heap_config_s *config,
-                           FAR const struct mempool_init_s *init,
-                           size_t initialsize);
+                   FAR const struct mm_pool_config_s *poolconfig);
 
 #else
-#  define mm_initialize_pool(config, init) mm_initialize_heap(config)
-#  define mm_initialize_pool_initial(config, init, initialsize) \
-     mm_initialize_heap(config)
+#  define mm_initialize_pool(config, poolconfig) mm_initialize_heap(config)
 #endif
 
 void mm_addregion(FAR struct mm_heap_s *heap, FAR void *heapstart,
@@ -463,6 +457,12 @@ bool kmm_heapmember(FAR void *mem);
 /* Functions contained in mm_brkaddr.c **************************************/
 
 FAR void *mm_brkaddr(FAR struct mm_heap_s *heap, int region);
+
+/* Functions contained in mm_sbrk.c *****************************************/
+
+#ifdef CONFIG_BUILD_KERNEL
+int mm_sbrk(FAR struct mm_heap_s *heap, intptr_t incr, FAR void **mem);
+#endif
 
 /* Functions contained in umm_brkaddr.c *************************************/
 

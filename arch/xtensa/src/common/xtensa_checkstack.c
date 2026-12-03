@@ -62,7 +62,7 @@ void xtensa_color_intstack(void)
 {
   int cpu;
 
-  for (cpu = 0; cpu < CONFIG_SMP_NCPUS; cpu++)
+  for (cpu = 0; cpu < CPU_SETSIZE; cpu++)
     {
       xtensa_stack_color((void *)up_get_intstackbase(cpu), INTSTACK_SIZE);
     }
@@ -141,6 +141,7 @@ size_t xtensa_stack_check(uintptr_t alloc, size_t size)
           for (j = 0; j < 64; j++)
             {
               int ch;
+
               if (*ptr++ == STACK_COLOR)
                 {
                   ch = '.';
