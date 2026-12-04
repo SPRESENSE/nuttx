@@ -72,6 +72,12 @@ if(CONFIG_BATTERY_CHARGER)
     list(APPEND SRCS axp202.c)
   endif()
 
+  # Add the PF1550 I2C-based PMIC battery charger driver
+
+  if(CONFIG_PF1550)
+    list(APPEND SRCS pf1550.c)
+  endif()
+
   # Add the AXP2101 I2C-based PMIC battery charger driver
 
   if(CONFIG_AXP2101)
@@ -90,6 +96,12 @@ if(CONFIG_BATTERY_GAUGE)
 
   if(CONFIG_I2C_MAX1704X)
     list(APPEND SRCS max1704x.c)
+  endif()
+
+  # Add the MAX1726x I2C-based battery gauge driver
+
+  if(CONFIG_MAX1726X)
+    list(APPEND SRCS max1726x.c)
   endif()
 
   # Add the bq27426 I2C-based battery gauge driver

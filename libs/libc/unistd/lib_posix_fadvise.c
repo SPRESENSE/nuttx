@@ -1,5 +1,5 @@
 /****************************************************************************
- * sched/wdog/wd_gettime.c
+ * libs/libc/unistd/lib_posix_fadvise.c
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -26,52 +26,66 @@
 
 #include <nuttx/config.h>
 
-#include <nuttx/wdog.h>
-#include <nuttx/irq.h>
+#include <sys/stat.h>
 
-#include "wdog/wdog.h"
+#include <errno.h>
+#include <fcntl.h>
 
 /****************************************************************************
  * Public Functions
  ****************************************************************************/
 
 /****************************************************************************
- * Name: wd_gettime
+ * Name: posix_fadvise
  *
  * Description:
- *   This function returns the time remaining before the specified watchdog
- *   timer expires.
+ *   Advise the system about the expected access pattern for file data
+ *   starting at 'offset' for 'len' bytes (or to end of file if 'len' is 0).
+ *   NuttX has no page-cache prefetch/reclaim policy to tune, so valid
+ *   advice is accepted as a no-op after validating the file descriptor and
+ *   arguments.
  *
  * Input Parameters:
- *   wdog - watchdog ID
+ *   fd     - Open file descriptor.
+ *   offset - Starting byte offset in the file.
+ *   len    - Length of the region in bytes (0 means to end of file).
+ *   advice - One of POSIX_FADV_NORMAL, POSIX_FADV_RANDOM,
+ *            POSIX_FADV_SEQUENTIAL, POSIX_FADV_WILLNEED,
+ *            POSIX_FADV_DONTNEED, or POSIX_FADV_NOREUSE.
  *
  * Returned Value:
- *   The time in system ticks remaining until the watchdog time expires.
- *   Zero means either that wdog is not valid or that the wdog has already
- *   expired.
+ *   0 on success, or a positive error number (EBADF, ESPIPE, EINVAL) on
+ *   failure without modifying errno.
  *
  ****************************************************************************/
 
-clock_t wd_gettime(FAR struct wdog_s *wdog)
+int posix_fadvise(int fd, off_t offset, off_t len, int advice)
 {
-  irqstate_t flags;
-  clock_t    expired;
-  bool       is_active;
-  clock_t    delay = 0;
+  struct stat st;
+  int saved_errno;
+  int ret;
 
-  if (wdog != NULL && WDOG_ISACTIVE(wdog))
+  saved_errno = get_errno();
+  ret = fstat(fd, &st);
+  if (ret < 0)
     {
-      flags     = enter_critical_section();
-      is_active = WDOG_ISACTIVE(wdog);
-      expired   = wdog->expired;
-      leave_critical_section(flags);
-
-      if (is_active)
-        {
-          delay = expired - clock_systime_ticks();
-          delay = delay >= 0 ? delay : 0;
-        }
+      ret = get_errno();
+      set_errno(saved_errno);
+      return ret;
     }
 
-  return delay;
+  set_errno(saved_errno);
+
+  if (S_ISFIFO(st.st_mode))
+    {
+      return ESPIPE;
+    }
+
+  if (offset < 0 || len < 0 ||
+      advice < POSIX_FADV_NORMAL || advice > POSIX_FADV_NOREUSE)
+    {
+      return EINVAL;
+    }
+
+  return 0;
 }

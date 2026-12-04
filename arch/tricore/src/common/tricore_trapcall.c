@@ -61,7 +61,8 @@ static DEFINE_PER_CPU_BMP(struct tricore_trap_s, g_trapinfo);
 
 /* Bus trap hook for safety test modules (e.g., BusMonTst). */
 
-static tricore_bustrap_hook_t g_bustrap_hook;
+static DEFINE_PER_CPU_BMP(tricore_bustrap_hook_t, g_bustrap_hook);
+#define g_bustrap_hook this_cpu_var_bmp(g_bustrap_hook)
 
 /* Trap reason description tables. */
 
@@ -153,8 +154,11 @@ static const char *const *const g_trapclass_reasons[] =
  * Public Data
  ****************************************************************************/
 
-uintptr_t *g_fcu_csa_base;
-size_t g_fcu_csa_num;
+DEFINE_PER_CPU_BSS(uintptr_t *, g_fcu_csa_base);
+#define g_fcu_csa_base this_cpu_var(g_fcu_csa_base)
+
+DEFINE_PER_CPU_BSS(size_t, g_fcu_csa_num);
+#define g_fcu_csa_num this_cpu_var(g_fcu_csa_num)
 
 /****************************************************************************
  * Private Functions
@@ -305,7 +309,7 @@ void tricore_trapcall(void *taddr, uint32_t tid, uint32_t tclass)
     {
       /* Update the current task's regs */
 
-      g_running_tasks[this_cpu()]->xcp.regs = regs;
+      g_running_task->xcp.regs = regs;
     }
 
   /* Save trap info for coredump */
@@ -337,7 +341,7 @@ void tricore_trapcall(void *taddr, uint32_t tid, uint32_t tclass)
        * and will be marked as NULL to avoid misusage.
        */
 
-      g_running_tasks[this_cpu()]->xcp.regs = NULL;
+      g_running_task->xcp.regs = NULL;
     }
 
   tricore_jump_backto_link();

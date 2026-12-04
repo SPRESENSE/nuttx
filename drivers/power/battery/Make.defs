@@ -68,6 +68,12 @@ ifeq ($(CONFIG_I2C_AXP202),y)
 CSRCS += axp202.c
 endif
 
+# Add the PF1550 I2C-based PMIC battery charger driver
+
+ifeq ($(CONFIG_PF1550),y)
+CSRCS += pf1550.c
+endif
+
 # Add the AXP2101 I2C-based PMIC battery charger driver
 
 ifeq ($(CONFIG_AXP2101),y)
@@ -86,6 +92,12 @@ CSRCS += battery_gauge.c
 
 ifeq ($(CONFIG_I2C_MAX1704X),y)
 CSRCS += max1704x.c
+endif
+
+# Add the MAX1726x I2C-based battery gauge driver
+
+ifeq ($(CONFIG_MAX1726X),y)
+CSRCS += max1726x.c
 endif
 
 # Add the bq27426 I2C-based battery gauge driver

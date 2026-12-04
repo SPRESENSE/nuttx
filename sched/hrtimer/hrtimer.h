@@ -39,8 +39,6 @@
 
 #include "sched/sched.h"
 
-#ifdef CONFIG_HRTIMER
-
 /****************************************************************************
  * Pre-processor Definitions
  ****************************************************************************/
@@ -90,32 +88,46 @@ RB_HEAD(hrtimer_tree_s, hrtimer_s);
 
 /* Seqcount protecting access to the hrtimer queue and timer state */
 
-extern seqcount_t g_hrtimer_lock;
+#ifdef CONFIG_SMP
+DECLARE_PER_CPU_BMP(seqcount_t, g_hrtimer_lock);
+#define g_hrtimer_lock this_cpu_var_bmp(g_hrtimer_lock)
+#endif
 
 /* The time of the last hrtimer_process() run, used as the reference
  * point for hrtimer_last_expired().
  */
 
-extern uint64_t g_hrtimer_last_expired;
+DECLARE_PER_CPU_BMP(uint64_t, g_hrtimer_last_expired);
+#define g_hrtimer_last_expired this_cpu_var_bmp(g_hrtimer_last_expired)
 
-#ifdef CONFIG_HRTIMER_TREE
-/* Red-Black tree containing all active high-resolution timers */
+/* Queue holding all active high-resolution timers sorted by
+ * absolute expiration time.
+ */
 
-extern struct hrtimer_tree_s g_hrtimer_tree;
-extern FAR struct hrtimer_s *g_hrtimer_head;
-#else
-/* List containing all active high-resolution timers */
+DECLARE_PER_CPU_BMP(struct hrtimer_queue_s, g_hrtimer_queue);
+#define g_hrtimer_queue this_cpu_var_bmp(g_hrtimer_queue)
 
-extern struct list_node g_hrtimer_list;
-#endif
-
-#ifdef CONFIG_SMP
 /* Array of pointers to currently running high-resolution timers
  * for each CPU in SMP configurations. Index corresponds to CPU ID.
  */
 
-extern uintptr_t g_hrtimer_running[CPU_SETSIZE];
+#ifdef CONFIG_SMP
+DECLARE_PER_CPU_SMP(uintptr_t, g_hrtimer_running);
+#  define hrtimer_running_slot(cpu) per_cpu_var_smp(g_hrtimer_running, cpu)
+#else
+DECLARE_PER_CPU_BMP(uintptr_t, g_hrtimer_running);
+#  define hrtimer_running_slot(cpu) this_cpu_var_bmp(g_hrtimer_running)
 #endif
+
+/****************************************************************************
+ * Public Function Prototypes
+ ****************************************************************************/
+
+void hrtimer_queue_initialize(FAR struct hrtimer_queue_s *queue);
+bool hrtimer_queue_insert(FAR struct hrtimer_queue_s *queue,
+                          FAR hrtimer_t *hrtimer);
+bool hrtimer_queue_remove(FAR struct hrtimer_queue_s *queue,
+                          FAR hrtimer_t *hrtimer);
 
 /****************************************************************************
  * Inline Functions
@@ -172,27 +184,6 @@ void hrtimer_unlock(irqstate_t flags)
 }
 
 /****************************************************************************
- * Name: hrtimer_get_first
- *
- * Description:
- *   Return the earliest expiring pending timer.
- *
- * Returned Value:
- *   Pointer to the earliest timer, or NULL if none are pending.
- *
- ****************************************************************************/
-
-static inline_function FAR hrtimer_t *hrtimer_get_first(void)
-{
-#ifdef CONFIG_HRTIMER_TREE
-  return g_hrtimer_head;
-#else
-  return predict_false(list_is_empty(&g_hrtimer_list)) ?
-         NULL : list_first_entry(&g_hrtimer_list, FAR hrtimer_t, node);
-#endif
-}
-
-/****************************************************************************
  * Name: hrtimer_last_expired
  *
  * Description:
@@ -212,6 +203,25 @@ static inline_function uint64_t hrtimer_last_expired(void)
 }
 
 /****************************************************************************
+ * Name: hrtimer_initialize
+ *
+ * Description:
+ *   Called from nx_start() to initialize the per-CPU hrtimer data.
+ *
+ * Input Parameters:
+ *   None.
+ *
+ * Returned Value:
+ *   None.
+ *
+ ****************************************************************************/
+
+static inline_function void hrtimer_initialize(void)
+{
+  hrtimer_queue_initialize(&g_hrtimer_queue);
+}
+
+/****************************************************************************
  * Name: hrtimer_next_expired
  *
  * Description:
@@ -225,9 +235,20 @@ static inline_function uint64_t hrtimer_last_expired(void)
  *
  ****************************************************************************/
 
+static inline_function
+FAR hrtimer_t *hrtimer_queue_first(FAR struct hrtimer_queue_s *queue)
+{
+#ifdef CONFIG_HRTIMER_TREE
+  return queue->head;
+#else
+  return predict_false(list_is_empty(&queue->list)) ?
+         NULL : list_first_entry(&queue->list, FAR hrtimer_t, node);
+#endif
+}
+
 static inline_function uint64_t hrtimer_next_expired(void)
 {
-  FAR hrtimer_t *first = hrtimer_get_first();
+  FAR hrtimer_t *first = hrtimer_queue_first(&g_hrtimer_queue);
 
   return predict_true(first != NULL) ? first->expired :
          hrtimer_last_expired() + INT64_MAX;
@@ -365,24 +386,6 @@ RB_PROTOTYPE(hrtimer_tree_s, hrtimer_s, node, hrtimer_compare);
  *
  ****************************************************************************/
 
-static inline_function void hrtimer_remove(FAR hrtimer_t *hrtimer)
-{
-#ifdef CONFIG_HRTIMER_TREE
-  if (g_hrtimer_head == hrtimer)
-    {
-      g_hrtimer_head = RB_NEXT(hrtimer_tree_s, &g_hrtimer_tree, hrtimer);
-    }
-
-  RB_REMOVE(hrtimer_tree_s, &g_hrtimer_tree, hrtimer);
-#else
-  list_delete_fast(&hrtimer->node);
-#endif
-
-  /* Explicitly mark the timer as dequeued. */
-
-  hrtimer->func = NULL;
-}
-
 /****************************************************************************
  * Name: hrtimer_insert
  *
@@ -394,34 +397,6 @@ static inline_function void hrtimer_remove(FAR hrtimer_t *hrtimer)
  *   The caller must ensure that the timer is in the queue.
  *
  ****************************************************************************/
-
-static inline_function void hrtimer_insert(FAR hrtimer_t *hrtimer)
-{
-#ifdef CONFIG_HRTIMER_TREE
-  RB_INSERT(hrtimer_tree_s, &g_hrtimer_tree, hrtimer);
-
-  if (predict_false(g_hrtimer_head == NULL) ||
-      HRTIMER_TIME_BEFORE(hrtimer->expired, g_hrtimer_head->expired))
-    {
-      g_hrtimer_head = hrtimer;
-    }
-#else
-  FAR hrtimer_t *curr;
-  uint64_t expired = hrtimer->expired;
-
-  list_for_every_entry(&g_hrtimer_list, curr, hrtimer_t, node)
-    {
-      /* Until curr->expired has not timed out relative to expired */
-
-      if (!clock_compare(curr->expired, expired))
-        {
-          break;
-        }
-    }
-
-  list_add_before(&curr->node, &hrtimer->node);
-#endif
-}
 
 /****************************************************************************
  * Name: hrtimer_read_64/32
@@ -506,12 +481,8 @@ DEFINE_HRTIMER_READ(32, uint32_t)
  *
  ****************************************************************************/
 
-#ifdef CONFIG_SMP
-#  define hrtimer_mark_running(timer, cpu) \
-  (g_hrtimer_running[cpu] = (uintptr_t)(timer))
-#else
-#  define hrtimer_mark_running(timer, cpu) UNUSED(cpu)
-#endif
+#define hrtimer_mark_running(timer, cpu) \
+  (hrtimer_running_slot(cpu) = (uintptr_t)(timer))
 
 /****************************************************************************
  * Name: hrtimer_unmark_running
@@ -557,12 +528,44 @@ void hrtimer_unmark_running(int cpu)
 
 #ifdef CONFIG_SMP
 #  define hrtimer_is_running(timer, cpu) \
-  (hrtimer_read_ptr(&g_hrtimer_running[cpu]) == (uintptr_t)(timer))
+  (hrtimer_read_ptr(&hrtimer_running_slot(cpu)) == (uintptr_t)(timer))
 #else
 #  define hrtimer_is_running(timer, cpu) (true)
 #endif
 #define hrtimer_is_cancelling(timer, cpu) \
   hrtimer_is_running((uintptr_t)(timer) | 0x1u, cpu)
+
+/****************************************************************************
+ * Name: hrtimer_is_referenced
+ *
+ * Description:
+ *   Check if the CPU core holds the timer in its running slot, either as
+ *   the running timer or in the cancel-marked form (slot = timer | 1).
+ *
+ * Input Parameters:
+ *   timer - The timer to be checked.
+ *   cpu - The CPU core Id.
+ *
+ * Returned Value:
+ *   true if the timer is referenced by the CPU core, false otherwise.
+ *
+ * Assumption:
+ *   This function can only be called from the critical section.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_SMP
+#define hrtimer_is_referenced(timer, cpu) \
+  ((hrtimer_read_ptr(&hrtimer_running_slot(cpu)) ^ (uintptr_t)(timer)) <= 0x1u)
+#else
+/* The cancel-marked form of the running slot is only produced by
+ * hrtimer_cancel_running(), which is compiled for CONFIG_SMP.  On a
+ * uniprocessor the slot holds the running timer pointer or NULL.
+ */
+
+#define hrtimer_is_referenced(timer, cpu) \
+  (hrtimer_read_ptr(&hrtimer_running_slot(cpu)) == (uintptr_t)(timer))
+#endif
 
 /****************************************************************************
  * Name: hrtimer_cancel_running
@@ -601,18 +604,19 @@ int hrtimer_cancel_running(FAR hrtimer_t *timer)
   for (cpu = 0; cpu < CPU_SETSIZE; cpu++)
     {
       /* This is a faster implementation equivalent to
-       * (g_hrtimer_running[cpu] & (~(uintptr_t)0x1u)) == timer,
+       * (hrtimer_running_slot(cpu) &
+       *  (~(uintptr_t)0x1u)) == timer,
        * Assuming the pointer of the timer is at least 2-bytes aligned
        * (the last bit must be zero).
        */
 
-      if ((g_hrtimer_running[cpu] ^ cancelled) <= 0x1u)
+      if ((hrtimer_running_slot(cpu) ^ cancelled) <= 0x1u)
         {
           /* Set the timer to the cancelled state and revoke the write
            * ownership of the timer from the queue.
            */
 
-          g_hrtimer_running[cpu] = cancelled;
+          hrtimer_running_slot(cpu) = cancelled;
           refs++;
         }
     }
@@ -716,7 +720,8 @@ static inline_function void hrtimer_process(uint64_t now)
    * the queue.
    */
 
-  while (predict_true((hrtimer = hrtimer_get_first()) != NULL))
+  while (predict_true((hrtimer =
+                          hrtimer_queue_first(&g_hrtimer_queue)) != NULL))
     {
       expired = hrtimer->expired;
 
@@ -736,7 +741,7 @@ static inline_function void hrtimer_process(uint64_t now)
 
       /* Remove the expired timer from the timer queue */
 
-      hrtimer_remove(hrtimer);
+      hrtimer_queue_remove(&g_hrtimer_queue, hrtimer);
 
       /* Leave critical section before invoking the callback */
 
@@ -764,7 +769,7 @@ static inline_function void hrtimer_process(uint64_t now)
         {
           hrtimer->expired = expired + delay;
           hrtimer->func    = func;
-          hrtimer_insert(hrtimer);
+          hrtimer_queue_insert(&g_hrtimer_queue, hrtimer);
         }
 
       hrtimer_unmark_running(cpu);
@@ -775,5 +780,4 @@ static inline_function void hrtimer_process(uint64_t now)
   hrtimer_unlock(flags);
 }
 
-#endif /* CONFIG_HRTIMER */
 #endif /* __SCHED_HRTIMER_HRTIMER_H */

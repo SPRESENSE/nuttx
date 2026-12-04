@@ -93,9 +93,14 @@ static clock_t nxsched_process_scheduler(clock_t ticks, clock_t elapsed,
 static DEFINE_PER_CPU_BSS_BMP(clock_t, g_timer_tick);
 #define g_timer_tick this_cpu_var_bmp(g_timer_tick)
 
-/* Wdog timer for scheduler event. */
+/* HRTimer for scheduler event. */
 
-static struct wdog_s g_sched_event;
+static hrtimer_t g_sched_event;
+
+/* True while the scheduler event hrtimer callback is running. */
+
+#define sched_in_expiration() \
+  hrtimer_is_referenced(&g_sched_event, this_cpu())
 
 /****************************************************************************
  * Private Functions
@@ -114,30 +119,9 @@ int up_timer_gettick(FAR clock_t *ticks)
 }
 #endif
 
-#if defined(CONFIG_SCHED_TICKLESS_ALARM) && !defined(CONFIG_ALARM_ARCH)
-int up_alarm_tick_start(clock_t ticks)
+static clock_t nxsched_process_event(clock_t ticks, bool noswitches)
 {
-  struct timespec ts;
-
-  clock_ticks2time(&ts, ticks);
-  return up_alarm_start(&ts);
-}
-#endif
-
-#if !defined(CONFIG_SCHED_TICKLESS_ALARM) && !defined(CONFIG_TIMER_ARCH)
-int up_timer_tick_start(clock_t ticks)
-{
-  struct timespec ts;
-
-  clock_ticks2time(&ts, ticks);
-  return up_timer_start(&ts);
-}
-#endif
-
-static void nxsched_process_event(clock_t ticks, bool noswitches)
-{
-  clock_t next;
-  clock_t elapsed;
+  clock_t elapsed = 0;
 
   /* Ensure the g_timer_tick is monotonic. */
 
@@ -147,21 +131,25 @@ static void nxsched_process_event(clock_t ticks, bool noswitches)
 
       elapsed      = ticks - g_timer_tick;
       g_timer_tick = ticks;
-
-      /* Process the timer ticks and set up the next interval (or not) */
-
-      next = nxsched_process_scheduler(ticks, elapsed, noswitches);
-      nxsched_timer_start(ticks, next);
     }
+
+  /* Process the timer ticks and set up the next interval (or not) */
+
+  return nxsched_process_scheduler(ticks, elapsed, noswitches);
 }
 
-static void nxsched_wdog_expiration(wdparm_t arg)
+static uint64_t nxsched_hrtimer_expiration(const hrtimer_t *timer,
+                                           uint64_t expired)
 {
-  /* Since the g_wdexpired has updated in the nxsched_timer_expiration,
-   * here we do not need to get tick again.
-   */
+  clock_t    delay;
+  clock_t    now   = div_const(expired, NSEC_PER_TICK);
+  irqstate_t flags = enter_critical_section();
 
-  nxsched_process_event(g_wdexpired, false);
+  delay = nxsched_process_event(now, false);
+
+  leave_critical_section(flags);
+
+  return delay != CLOCK_MAX ? TICK2NSEC(delay) + 1u : 0u;
 }
 
 /****************************************************************************
@@ -343,39 +331,18 @@ clock_t nxsched_process_scheduler(clock_t ticks, clock_t elapsed,
 
 void nxsched_process_timer(void)
 {
-#ifdef CONFIG_HRTIMER
-  uint64_t nsec = clock_systime_nsec();
-  clock_t ticks = NSEC2TICK(nsec);
+  uint64_t        nsec;
+  struct timespec ts =
+    {
+      0
+    };
 
-  clock_update_sched_ticks(ticks);
+  up_timer_gettime(&ts);
+  nsec = clock_time2nsec(&ts);
+
+  clock_update_sched_ticks(NSEC2TICK(nsec));
 
   hrtimer_process(nsec);
-#else
-  irqstate_t flags;
-  clock_t ticks;
-
-  flags = enter_critical_section();
-
-#ifdef CONFIG_CLOCK_TIMEKEEPING
-  /* Process wall time */
-
-  clock_update_wall_time();
-#endif
-
-  /* Do not move the up_timer_gettick out of the critical section,
-   * it will violate the invariant that the g_timer_tick should be monotonic.
-   */
-
-  up_timer_gettick(&ticks);
-
-  /* Update sched ticks */
-
-  clock_update_sched_ticks(ticks);
-
-  wd_timer(ticks);
-
-  leave_critical_section(flags);
-#endif
 }
 
 /****************************************************************************
@@ -387,7 +354,7 @@ void nxsched_process_timer(void)
  *
  *   - If the watchdog at the head of the expiration list changes (or if its
  *     delay changes.  This can occur as a consequence of the actions of
- *     wd_start() or wd_cancel().
+ *     hrtimer_start() or hrtimer_cancel().
  *   - When pre-emption is re-enabled.  A previous time slice may have
  *     expired while pre-emption was enabled and now needs to be executed.
  *
@@ -417,14 +384,16 @@ void nxsched_process_timer(void)
 
 void nxsched_reassess_timer(void)
 {
-  /* If we are in the wdog callback, there is no need to get tick again. */
+  clock_t next;
+  clock_t now;
 
-  if (!wd_in_callback())
+  up_timer_gettick(&now);
+  next = nxsched_process_event(now, true);
+
+  if (!sched_in_expiration())
     {
-      up_timer_gettick(&g_wdexpired);
+      nxsched_timer_start(now, next);
     }
-
-  nxsched_process_event(g_wdexpired, true);
 }
 
 /****************************************************************************
@@ -451,13 +420,15 @@ void nxsched_timer_start(clock_t now, clock_t delay)
 {
   if (delay != CLOCK_MAX)
     {
-      DEBUGASSERT(delay <= UINT32_MAX);
-      wd_start_abstick(&g_sched_event, now + delay,
-                       nxsched_wdog_expiration, 0u);
+      DEBUGASSERT((uint64_t)delay <= UINT32_MAX &&
+                  (uint64_t)delay <= HRTIMER_MAX_DELAY / NSEC_PER_TICK);
+      hrtimer_start(&g_sched_event, nxsched_hrtimer_expiration,
+                    TICK2NSEC(now + delay),
+                    HRTIMER_MODE_ABS);
     }
   else
     {
-      wd_cancel(&g_sched_event);
+      hrtimer_cancel(&g_sched_event);
     }
 }
 

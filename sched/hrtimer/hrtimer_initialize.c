@@ -32,13 +32,17 @@
  * Public Data
  ****************************************************************************/
 
-#ifdef CONFIG_SMP
 /* Array of pointers to currently running high-resolution timers
  * for each CPU in SMP configurations. Index corresponds to CPU ID.
  */
 
-uintptr_t g_hrtimer_running[CPU_SETSIZE];
+#ifdef CONFIG_SMP
+DEFINE_PER_CPU_BSS_SMP(uintptr_t, g_hrtimer_running);
+#else
+DEFINE_PER_CPU_BSS_BMP(uintptr_t, g_hrtimer_running);
+#endif
 
+#ifdef CONFIG_SMP
 /* Global spinlock protecting the high-resolution timer subsystem.
  *
  * This spinlock serializes access to the hrtimer queue and
@@ -46,7 +50,9 @@ uintptr_t g_hrtimer_running[CPU_SETSIZE];
  * timer queue is modified.
  */
 
-seqcount_t g_hrtimer_lock = SEQLOCK_INITIALIZER;
+#undef g_hrtimer_lock
+DEFINE_PER_CPU_BMP(seqcount_t, g_hrtimer_lock) = SEQLOCK_INITIALIZER;
+#define g_hrtimer_lock this_cpu_var_bmp(g_hrtimer_lock)
 #endif /* CONFIG_SMP */
 
 /* HRTimer queue for all active high-resolution timers.
@@ -58,14 +64,17 @@ seqcount_t g_hrtimer_lock = SEQLOCK_INITIALIZER;
  * both configurations.
  */
 
-uint64_t g_hrtimer_last_expired;
+#undef g_hrtimer_last_expired
+DEFINE_PER_CPU_BSS_BMP(uint64_t, g_hrtimer_last_expired);
+#define g_hrtimer_last_expired this_cpu_var_bmp(g_hrtimer_last_expired)
 
-#ifdef CONFIG_HRTIMER_TREE
-struct hrtimer_tree_s g_hrtimer_tree;
-struct FAR hrtimer_s *g_hrtimer_head;
-#else
-struct list_node g_hrtimer_list = LIST_INITIAL_VALUE(g_hrtimer_list);
-#endif
+/* Queue holding all active high-resolution timers sorted by
+ * absolute expiration time.
+ */
+
+#undef g_hrtimer_queue
+DEFINE_PER_CPU_BSS_BMP(struct hrtimer_queue_s, g_hrtimer_queue);
+#define g_hrtimer_queue this_cpu_var_bmp(g_hrtimer_queue)
 
 /****************************************************************************
  * Public Functions

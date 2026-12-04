@@ -38,10 +38,9 @@
 #include <nuttx/wdog.h>
 #include <nuttx/arch.h>
 #include <nuttx/sched.h>
+#include <nuttx/hrtimer.h>
 
-#ifdef CONFIG_HRTIMER
-#  include <nuttx/hrtimer.h> 
-#endif
+#include "hrtimer/hrtimer.h"
 
 /****************************************************************************
  * Pre-processor Definitions
@@ -56,25 +55,22 @@ extern "C"
 {
 #endif
 
-/* The g_wdactivelist data structure is a singly linked list ordered by
- * watchdog expiration time. When watchdog timers expire,the functions on
- * this linked list are removed and the function is called.
+/* HRTimer queue for all active watchdog timers.
+ * The queue is ordered by absolute expiration time and may be empty.
+ * All queue mutations are protected by enter_critical_section() to
+ * guarantee that the timeout processing executes atomically.
  */
 
-DECLARE_PER_CPU_BMP(struct list_node, g_wdactivelist);
-#define g_wdactivelist this_cpu_var_bmp(g_wdactivelist)
+DECLARE_PER_CPU_BMP(struct hrtimer_queue_s, g_wdqueue);
+#define g_wdqueue this_cpu_var_bmp(g_wdqueue)
 
-#ifdef CONFIG_HRTIMER
+/* HRTimer that sits in the default (system) hrtimer queue.
+ * When it fires, its callback wd_timer() processes all expired watchdog
+ * timers from g_wdqueue.
+ */
+
 DECLARE_PER_CPU_BMP(struct hrtimer_s, g_wdtimer);
-#  define g_wdtimer this_cpu_var_bmp(g_wdtimer)
-#endif
-
-#if defined(CONFIG_SCHED_TICKLESS) || defined(CONFIG_HRTIMER)
-DECLARE_PER_CPU_BMP(bool, g_wdtimernested);
-#  define g_wdtimernested this_cpu_var_bmp(g_wdtimernested)
-DECLARE_PER_CPU_BMP(clock_t, g_wdexpired);
-#  define g_wdexpired this_cpu_var_bmp(g_wdexpired)
-#endif
+#define g_wdtimer this_cpu_var_bmp(g_wdtimer)
 
 /****************************************************************************
  * Public Function Prototypes
@@ -106,105 +102,20 @@ DECLARE_PER_CPU_BMP(clock_t, g_wdexpired);
  *
  ****************************************************************************/
 
-#ifndef CONFIG_HRTIMER
-void wd_timer(clock_t ticks);
-#else
-uint64_t wd_timer(const hrtimer_t *timer, uint64_t expired);
-#endif
+uint64_t wd_timer(FAR const struct hrtimer_s *timer, uint64_t expired);
 
 /****************************************************************************
  * Inline functions
  ****************************************************************************/
 
-#if defined(CONFIG_SCHED_TICKLESS) || defined(CONFIG_HRTIMER)
-#  define wd_in_callback()          (g_wdtimernested)
-#  define wd_set_nested(f)          (g_wdtimernested = (f))
-#  define wd_update_expire(expired) (g_wdexpired = (expired))
-#else
-#  define wd_in_callback() (false)
-#  define wd_set_nested(f)
-#  define wd_update_expire(expired)
-#endif
+/* While wd_timer() runs, the hrtimer core keeps this CPU's running slot
+ * (g_hrtimer_running) set to g_wdtimer, so wd_start()/wd_cancel()
+ * invoked from a watchdog callback can detect the in-progress processing
+ * via wd_in_callback() and skip re-arming the driver hrtimer.  The
+ * XOR-compare also matches the cancel-marked form (slot = timer | 1).
+ */
 
-#ifdef CONFIG_HRTIMER
-static inline_function void wd_timer_start(clock_t tick, bool in_expiration)
-{
-  if (!in_expiration)
-    {
-      clock_t interval = clock_compare(g_wdexpired, tick) ?
-                         tick - g_wdexpired : 0;
-      uint64_t nsec    = interval <= HRTIMER_MAX_DELAY / NSEC_PER_TICK ?
-                         TICK2NSEC(g_wdexpired + interval) :
-                         TICK2NSEC(g_wdexpired) + HRTIMER_MAX_DELAY;
-      hrtimer_start(&g_wdtimer, wd_timer, nsec, HRTIMER_MODE_ABS);
-    }
-}
-
-static inline_function void wd_timer_cancel(void)
-{
-  hrtimer_cancel(&g_wdtimer);
-}
-#elif defined(CONFIG_SCHED_TICKLESS)
-static inline_function clock_t wd_adjust_next_tick(clock_t tick)
-{
-  clock_t next_tick = tick;
-#ifdef CONFIG_SCHED_TICKLESS_LIMIT_MAX_SLEEP
-  clock_t interval  = clock_compare(g_wdexpired, tick) ?
-                      tick - g_wdexpired : 0u;
-  interval          = interval <= g_oneshot_maxticks ?
-                      interval : g_oneshot_maxticks;
-  next_tick         = g_wdexpired + interval;
-#endif
-
-#if CONFIG_TIMER_ADJUST_NSEC > 0
-  /* Normally, timer event cannot triggered on exact time due to the
-   * existence of interrupt latency.
-   * Assuming that the interrupt latency is distributed within
-   * [Best-Case Execution Time, Worst-Case Execution Time],
-   * we can set the timer adjustment value to the BCET to reduce the latency.
-   * After the adjustment, the timer interrupt latency will be
-   * [0, WCET - BCET].
-   * Please use this carefully, if the timer adjustment value is not the
-   * best-case interrupt latency, it will immediately fired another timer
-   * interrupt, which may result in a much larger timer interrupt latency.
-   */
-
-  next_tick -= CONFIG_TIMER_ADJUST_NSEC / NSEC_PER_TICK;
-#endif
-
-  return next_tick;
-}
-
-static inline_function void wd_timer_start(clock_t tick, bool in_expiration)
-{
-  clock_t next_tick = wd_adjust_next_tick(tick);
-#ifdef CONFIG_SCHED_TICKLESS_ALARM
-  up_alarm_tick_start(next_tick);
-#else
-  clock_t now   = clock_systime_ticks();
-  clock_t delay = clock_compare(now, next_tick) ? next_tick - now : 0;
-  up_timer_tick_start(delay);
-#endif
-}
-
-static inline_function void wd_timer_cancel(void)
-{
-  struct timespec ts;
-#ifdef CONFIG_SCHED_TICKLESS_ALARM
-  up_alarm_cancel(&ts);
-#else
-  up_timer_cancel(&ts);
-#endif
-}
-#else
-#  define wd_timer_start(next_tick, in_expiration)
-#  define wd_timer_cancel()
-#endif
-
-static inline_function clock_t wd_next_expire(void)
-{
-  return list_first_entry(&g_wdactivelist, struct wdog_s, node)->expired;
-}
+#define wd_in_callback()   hrtimer_is_referenced(&g_wdtimer, this_cpu())
 
 /****************************************************************************
  * Public Function Prototypes
@@ -212,12 +123,13 @@ static inline_function clock_t wd_next_expire(void)
 
 static inline_function clock_t wd_get_next_expire(clock_t curr)
 {
-  clock_t     next = curr;
-  irqstate_t flags = enter_critical_section();
+  clock_t          next = curr;
+  irqstate_t       flags = enter_critical_section();
+  FAR hrtimer_t   *first = hrtimer_queue_first(&g_wdqueue);
 
-  if (!list_is_empty(&g_wdactivelist))
+  if (first != NULL)
     {
-      next = wd_next_expire();
+      next = NSEC2TICK(first->expired);
     }
 
   leave_critical_section(flags);
@@ -234,7 +146,7 @@ static inline_function clock_t wd_get_next_expire(clock_t curr)
 
 static inline_function void wdlist_initialize(void)
 {
-  list_initialize(&g_wdactivelist);
+  hrtimer_queue_initialize(&g_wdqueue);
 }
 
 #ifdef __cplusplus

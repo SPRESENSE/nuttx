@@ -32,6 +32,7 @@
 #include <nuttx/compiler.h>
 #include <nuttx/list_type.h>
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <sys/tree_type.h>
 
@@ -95,6 +96,32 @@ typedef struct hrtimer_s
   hrtimer_entry_t func; /* Expiration callback function */
   uint64_t     expired; /* Absolute expiration time (ns) */
 } hrtimer_t;
+
+#ifdef CONFIG_HRTIMER_TREE
+RB_HEAD(hrtimer_tree_s, hrtimer_s);         /* RB-Tree */
+#endif
+
+/* High-resolution timer queue
+ *
+ * Contains all active high-resolution timers sorted by absolute expiration
+ * time, plus the cached earliest timer for O(1) first access.  Each CPU
+ * owns a private queue instance.
+ *
+ * The queue does not embed any lock.  Callers of the queue helpers
+ * (hrtimer_queue_insert, hrtimer_queue_remove and hrtimer_queue_first)
+ * are responsible for providing their own synchronization (e.g.
+ * enter/leave_critical_section).
+ */
+
+typedef struct hrtimer_queue_s
+{
+#ifdef CONFIG_HRTIMER_TREE
+  struct hrtimer_tree_s tree; /* RB-tree of active timers */
+  hrtimer_t            *head; /* Cached earliest expired node */
+#else
+  struct list_node      list; /* Sorted list of active timers */
+#endif
+} hrtimer_queue_t;
 
 /****************************************************************************
  * Public Function Prototypes
@@ -241,6 +268,35 @@ int hrtimer_start(FAR hrtimer_t *hrtimer, hrtimer_entry_t func,
  ****************************************************************************/
 
 uint64_t hrtimer_gettime(FAR const hrtimer_t *timer);
+
+/****************************************************************************
+ * Name: hrtimer_is_active
+ *
+ * Description:
+ *   Check whether the hrtimer is armed.  The test is defined by the
+ *   remaining time reported by hrtimer_gettime(): a non-zero remainder
+ *   means the timer is pending and has not expired yet.  A timer whose
+ *   expiration time has been reached reports inactive even if it has
+ *   not been processed yet, and a zero-delay timer is inactive at the
+ *   moment it is queued.
+ *
+ * Input Parameters:
+ *   timer - Pointer to the high-resolution timer instance.
+ *
+ * Returned Value:
+ *   true if the timer is armed and has not expired yet.
+ *
+ ****************************************************************************/
+
+static inline_function
+bool hrtimer_is_active(FAR const hrtimer_t *timer)
+{
+  /* A non-zero remainder means the timer is pending and has not expired
+   * yet.  Evaluate the argument once.
+   */
+
+  return hrtimer_gettime(timer) != 0;
+}
 
 #ifdef __cplusplus
 }

@@ -30,7 +30,7 @@
 #include <errno.h>
 
 #include <nuttx/fs/fs.h>
-#include <nuttx/note/notectl_driver.h>
+#include <nuttx/note/note_driver.h>
 
 /****************************************************************************
  * Private Types
@@ -68,149 +68,136 @@ static int notectl_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
 {
   int ret = -ENOSYS;
 
+  if (arg == 0)
+    {
+      return -EINVAL;
+    }
+
   /* Handle the ioctl commands */
 
   switch (cmd)
     {
-      /* NOTECTL_GETMODE
+      /* NOTE_GETFILTERMODE
        *      - Get note filter mode
        *        Argument: A writable pointer to struct note_filter_mode_s
        */
 
-      case NOTECTL_GETMODE:
+      case NOTE_GETFILTER:
         {
           FAR struct note_filter_named_mode_s *mode =
                          (FAR struct note_filter_named_mode_s *)arg;
 
-          if (mode == NULL)
-            {
-              ret = -EINVAL;
-            }
-          else
-            {
-              sched_note_filter_mode(mode, NULL);
-              ret = OK;
-            }
+          sched_note_filter_mode(mode, NULL);
+          return OK;
         }
-        break;
 
-      /* NOTECTL_SETMODE
+      /* NOTE_SETFILTERMODE
        *      - Set note filter mode
        *        Argument: A read-only pointer to struct note_filter_mode_s
        */
 
-      case NOTECTL_SETMODE:
+      case NOTE_SETFILTER:
         {
           FAR struct note_filter_named_mode_s *mode =
                         (FAR struct note_filter_named_mode_s *)arg;
 
-          if (mode == NULL)
-            {
-              ret = -EINVAL;
-            }
-          else
-            {
-              sched_note_filter_mode(NULL, mode);
-              ret = OK;
-            }
+          sched_note_filter_mode(NULL, mode);
+          return OK;
         }
-        break;
 
 #ifdef CONFIG_SCHED_INSTRUMENTATION_SYSCALL
-      /* NOTECTL_GETSYSCALLFILTER
+      /* NOTE_GETSYSCALLFILTER
        *      - Get syscall filter setting
        *        Argument: A writable pointer to struct note_filter_syscall_s
        */
 
-      case NOTECTL_GETSYSCALLFILTER:
+      case NOTE_GETSYSCALLFILTER:
         {
           FAR struct note_filter_named_syscall_s *filter;
+
           filter = (FAR struct note_filter_named_syscall_s *)arg;
-
-          if (filter == NULL)
-            {
-              ret = -EINVAL;
-            }
-          else
-            {
-              sched_note_filter_syscall(filter, NULL);
-              ret = OK;
-            }
+          sched_note_filter_syscall(filter, NULL);
+          return OK;
         }
-        break;
 
-      /* NOTECTL_SETSYSCALLFILTER
+      /* NOTE_SETSYSCALLFILTER
        *      - Set syscall filter setting
        *        Argument: A read-only pointer to struct note_filter_syscall_s
        */
 
-      case NOTECTL_SETSYSCALLFILTER:
+      case NOTE_SETSYSCALLFILTER:
         {
           FAR struct note_filter_named_syscall_s *filter;
-          filter = (FAR struct note_filter_named_syscall_s *)arg;
 
-          if (filter == NULL)
-            {
-              ret = -EINVAL;
-            }
-          else
-            {
-              sched_note_filter_syscall(NULL, filter);
-              ret = OK;
-            }
+          filter = (FAR struct note_filter_named_syscall_s *)arg;
+          sched_note_filter_syscall(NULL, filter);
+          return OK;
         }
-        break;
 #endif
 
 #ifdef CONFIG_SCHED_INSTRUMENTATION_IRQHANDLER
-      /* NOTECTL_GETIRQFILTER
+      /* NOTE_GETIRQFILTER
        *      - Get IRQ filter setting
        *        Argument: A writable pointer to struct note_filter_irq_s
        */
 
-      case NOTECTL_GETIRQFILTER:
+      case NOTE_GETIRQFILTER:
         {
           FAR struct note_filter_named_irq_s *filter;
+
           filter = (FAR struct note_filter_named_irq_s *)arg;
-
-          if (filter == NULL)
-            {
-              ret = -EINVAL;
-            }
-          else
-            {
-              sched_note_filter_irq(filter, NULL);
-              ret = OK;
-            }
+          sched_note_filter_irq(filter, NULL);
+          return OK;
         }
-        break;
 
-      /* NOTECTL_SETIRQFILTER
+      /* NOTE_SETIRQFILTER
        *      - Set IRQ filter setting
        *        Argument: A read-only pointer to struct
        *                  note_filter_irq_s
        */
 
-      case NOTECTL_SETIRQFILTER:
+      case NOTE_SETIRQFILTER:
         {
           FAR struct note_filter_named_irq_s *filter;
-          filter = (FAR struct note_filter_named_irq_s *)arg;
 
-          if (filter == NULL)
-            {
-              ret = -EINVAL;
-            }
-          else
-            {
-              sched_note_filter_irq(NULL, filter);
-              ret = OK;
-            }
+          filter = (FAR struct note_filter_named_irq_s *)arg;
+          sched_note_filter_irq(NULL, filter);
+          return OK;
         }
-        break;
+#endif
+
+#ifdef CONFIG_SCHED_INSTRUMENTATION_DUMP
+      /* NOTE_GETTAGFILTER
+       *      - Get tag filter setting
+       *        Argument: A writable pointer to struct note_filter_tag_s
+       */
+
+      case NOTE_GETTAGFILTER:
+        {
+          FAR struct note_filter_named_tag_s *filter;
+
+          filter = (FAR struct note_filter_named_tag_s *)arg;
+          sched_note_filter_tag(filter, NULL);
+          return OK;
+        }
+
+      /* NOTE_SETTAGFILTER
+       *      - Set tag filter setting
+       *        Argument: A read-only pointer to struct note_filter_tag_s
+       */
+
+      case NOTE_SETTAGFILTER:
+        {
+          FAR struct note_filter_named_tag_s *filter;
+
+          filter = (FAR struct note_filter_named_tag_s *)arg;
+          sched_note_filter_tag(NULL, filter);
+          return OK;
+        }
 #endif
 
       default:
-          break;
+        break;
     }
 
   return ret;

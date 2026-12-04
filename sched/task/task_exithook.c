@@ -505,7 +505,7 @@ void nxtask_exithook(FAR struct tcb_s *tcb, int status)
   struct mm_memdump_s dump =
   {
     tcb->pid,
-#  if CONFIG_MM_BACKTRACE >= 0
+#  ifdef CONFIG_MM_RECORD_SEQNO
     0,
     ULONG_MAX
 #  endif

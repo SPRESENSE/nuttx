@@ -1516,6 +1516,7 @@ skip_rtt:
           if (TCP_SEQ_LT(seq, rcvseq))
             {
               uint32_t trimlen = TCP_SEQ_SUB(rcvseq, seq);
+              bool dupfin = (tcp->flags & TCP_FIN) != 0;
 
               if (tcp_trim_head(dev, tcp, trimlen))
                 {
@@ -1523,6 +1524,21 @@ skip_rtt:
                    * E.g. a retransmit which was not necessary.
                    * E.g. a keep-alive segment.
                    */
+
+                  /* RFC793, Section 3.9, Page 73: when that duplicate is a
+                   * retransmitted FIN in TIME_WAIT it is trimmed away here
+                   * and never reaches the TCP_TIME_WAIT case, so restart
+                   * the 2*MSL timeout (the ACK is sent below), else the
+                   * connection is released while the peer is still
+                   * retransmitting its FIN.
+                   */
+
+                  if (dupfin && (conn->tcpstateflags & TCP_STATE_MASK) ==
+                      TCP_TIME_WAIT)
+                    {
+                      tcp_update_retrantimer(conn, TCP_TIME_WAIT_TIMEOUT *
+                                                   HSEC_PER_SEC);
+                    }
 
                   tcp_input_dropack(dev, conn, flags, tcpiplen);
                   return;
@@ -1896,10 +1912,18 @@ skip_rtt:
 
       case TCP_LAST_ACK:
         /* We can close this connection if the peer has acknowledged our
-         * FIN. This is indicated by the TCP_ACKDATA flag.
+         * FIN. Per RFC 793 p75: "The only thing that can arrive in this
+         * state is an acknowledgment of our FIN. If our FIN is now
+         * acknowledged, delete the TCB, enter the CLOSED state."
+         *
+         * We must check that tx_unacked == 0 (meaning the FIN has
+         * actually been acknowledged), not just that TCP_ACKDATA is set.
+         * A segment with an ACK that does not acknowledge the FIN
+         * (e.g., a FIN+ACK with an invalid ack number) must be ignored
+         * and the connection must remain in LAST-ACK state.
          */
 
-        if ((flags & TCP_ACKDATA) != 0)
+        if ((flags & TCP_ACKDATA) != 0 && conn->tx_unacked == 0)
           {
             conn->tcpstateflags = TCP_CLOSED;
             ninfo("TCP_LAST_ACK TCP state: TCP_CLOSED\n");
@@ -1942,6 +1966,33 @@ skip_rtt:
 
         if (dev->d_len > 0)
           {
+            /* Per RFC 793 and Linux tcp_rcv_state_process():
+             * If the connection was closed via close() (SHUT_DEAD),
+             * receiving new data after sending FIN is an error condition.
+             * Send RST to abort the connection, matching Linux behavior
+             * when RCV_SHUTDOWN is set.
+             *
+             * For shutdown(SHUT_WR) half-close, data is still accepted
+             * and processed normally (delayed ACK remains effective,
+             * consistent with Linux __tcp_ack_snd_check behavior).
+             */
+
+            if ((conn->shutdown & SHUT_DEAD) != 0)
+              {
+                nwarn("WARNING: Data received after close in FIN_WAIT_1\n");
+
+                /* The RST strips the peer of its ability to ever send us
+                 * a FIN (it moves a peer sitting in CLOSE_WAIT straight
+                 * to CLOSED).  Tear the local end down with it instead
+                 * of waiting for a FIN that can no longer arrive.
+                 */
+
+                conn->tcpstateflags = TCP_CLOSED;
+                tcp_callback(dev, conn, TCP_ABORT);
+                tcp_reset(dev, conn);
+                return;
+              }
+
             result = tcp_callback(dev, conn, TCP_NEWDATA);
             tcp_appsend(dev, conn, result);
             return;
@@ -1966,6 +2017,28 @@ skip_rtt:
 
         if (dev->d_len > 0)
           {
+            /* Same logic as FIN_WAIT_1 - reject data on closed sockets,
+             * accept on half-closed sockets.
+             */
+
+            if ((conn->shutdown & SHUT_DEAD) != 0)
+              {
+                nwarn("WARNING: Data received after close in FIN_WAIT_2\n");
+
+                /* The RST tells the peer the connection is gone, which also
+                 * strips its ability to ever send us a FIN (an RST moves a
+                 * peer sitting in CLOSE_WAIT straight to CLOSED).  Tear the
+                 * local end down with it instead of staying in FIN_WAIT_2
+                 * waiting for a FIN that can no longer arrive, which would
+                 * hold the port for the whole FIN_WAIT_2 timeout.
+                 */
+
+                conn->tcpstateflags = TCP_CLOSED;
+                tcp_callback(dev, conn, TCP_ABORT);
+                tcp_reset(dev, conn);
+                return;
+              }
+
             result = tcp_callback(dev, conn, TCP_NEWDATA);
             tcp_appsend(dev, conn, result);
             return;
@@ -1974,11 +2047,29 @@ skip_rtt:
         goto drop;
 
       case TCP_TIME_WAIT:
-        tcp_send(dev, conn, TCP_ACK, tcpiplen);
-        return;
+        /* RFC793, Section 3.9: Acknowledge a retransmitted FIN and restart
+         * the 2*MSL timeout.  Completely trimmed duplicate FINs are handled
+         * above; ignore other segments reaching this point.
+         */
+
+        if ((tcp->flags & TCP_FIN) != 0)
+          {
+            tcp_update_retrantimer(conn,
+                                   TCP_TIME_WAIT_TIMEOUT * HSEC_PER_SEC);
+            tcp_send(dev, conn, TCP_ACK, tcpiplen);
+            return;
+          }
+
+        goto drop;
 
       case TCP_CLOSING:
-        if ((flags & TCP_ACKDATA) != 0)
+        /* Derived from RFC793, Section 3.9, Page 75 Event Processing:
+         * leave CLOSING for TIME-WAIT only when our FIN is acknowledged
+         * (tx_unacked == 0), not merely on TCP_ACKDATA; a FIN/ACK not
+         * covering our FIN must be ignored, staying in CLOSING.
+         */
+
+        if ((flags & TCP_ACKDATA) != 0 && conn->tx_unacked == 0)
           {
             conn->tcpstateflags = TCP_TIME_WAIT;
             tcp_update_retrantimer(conn,

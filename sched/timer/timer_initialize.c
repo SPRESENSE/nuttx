@@ -49,17 +49,6 @@ typedef struct posix_timer_s posix_timer_prealloc_t[CONFIG_PREALLOC_TIMERS];
 #endif
 
 /****************************************************************************
- * Private Data
- ****************************************************************************/
-
-/* These are the preallocated times */
-
-#if CONFIG_PREALLOC_TIMERS > 0
-static DEFINE_PER_CPU_BSS_BMP(posix_timer_prealloc_t, g_prealloctimers);
-#  define g_prealloctimers this_cpu_var_bmp(g_prealloctimers)
-#endif
-
-/****************************************************************************
  * Public Data
  ****************************************************************************/
 
@@ -104,6 +93,13 @@ DEFINE_PER_CPU_BMP(spinlock_t, g_locktimers) = SP_UNLOCKED;
 
 void timer_initialize(void)
 {
+  /* These are the preallocated times */
+
+#if CONFIG_PREALLOC_TIMERS > 0
+  static DEFINE_PER_CPU_BSS_BMP(posix_timer_prealloc_t, g_prealloctimers);
+#  define g_prealloctimers this_cpu_var_bmp(g_prealloctimers)
+#endif
+
   sched_trace_begin();
 
 #if CONFIG_PREALLOC_TIMERS > 0
@@ -202,13 +198,13 @@ FAR struct posix_timer_s *timer_gethandle(timer_t timerid)
   FAR sq_entry_t *entry;
   irqstate_t flags;
 
-  if (timerid != NULL)
+  if (timerid != 0u)
     {
       flags = spin_lock_irqsave(&g_locktimers);
 
       sq_for_every(&g_alloctimers, entry)
         {
-          if (entry == timerid)
+          if ((uintptr_t)entry == timerid)
             {
               timer = (FAR struct posix_timer_s *)timerid;
               break;

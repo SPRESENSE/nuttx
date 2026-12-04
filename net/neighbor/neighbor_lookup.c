@@ -30,12 +30,24 @@
 #include <nuttx/debug.h>
 #include <string.h>
 
+#include <nuttx/clock.h>
+#include <nuttx/mm/iob.h>
 #include <nuttx/net/ip.h>
 #include <nuttx/net/neighbor.h>
+#include <nuttx/wqueue.h>
 
+#include "inet/inet.h"
 #include "netdev/netdev.h"
 #include "neighbor/neighbor.h"
 
+/****************************************************************************
+ * Pre-processor Definitions
+ ****************************************************************************/
+
+#if defined(CONFIG_NET_NEIGHBOR_SEND) || defined(CONFIG_NET_NEIGHBOR_SEND_QUEUE)
+#  define NEIGHBOR_INPROGRESS_TICK MSEC2TICK(CONFIG_NET_NEIGHBOR_MAXTRIES * CONFIG_NET_NEIGHBOR_DELAYMSEC)
+#  define NEIGHBOR_MAXAGE_UNREACHABLE_TICK SEC2TICK(10 * CONFIG_NET_NEIGHBOR_MAXAGE_UNREACHABLE)
+#endif
 /****************************************************************************
  * Private Types
  ****************************************************************************/
@@ -46,6 +58,10 @@ struct neighbor_table_info_s
   FAR struct neighbor_addr_s *ni_laddr;  /* Location to return the link
                                           * layer address */
 };
+
+/****************************************************************************
+ * Private Data
+ ****************************************************************************/
 
 /****************************************************************************
  * Private Functions
@@ -92,6 +108,26 @@ static int neighbor_match(FAR struct net_driver_s *dev, FAR void *arg)
   return 1;
 }
 
+#ifdef CONFIG_NET_NEIGHBOR_SEND_QUEUE
+
+/****************************************************************************
+ * Name: neighbor_unreach_work
+ *
+ * Description:
+ *   Work queue callback to clean up IOB queue for neighbor entry that
+ *   remains unreachable or in-progress beyond the timeout period.
+ *
+ ****************************************************************************/
+
+static void neighbor_unreach_work(FAR void *param)
+{
+  FAR struct neighbor_entry_s *entry = (FAR struct neighbor_entry_s *)param;
+
+  iob_free_queue(&entry->ne_queue);
+}
+
+#endif /* CONFIG_NET_NEIGHBOR_SEND_QUEUE */
+
 /****************************************************************************
  * Public Functions
  ****************************************************************************/
@@ -111,7 +147,11 @@ static int neighbor_match(FAR struct net_driver_s *dev, FAR void *arg)
  *
  * Returned Value:
  *   Zero (OK) if the link layer address is returned.  A negated errno value
- *   is returned on any error.
+ *   is returned on any error:
+ *
+ *     -EINPROGRESS: Neighbor solicitation is already in progress
+ *                   (all-zero MAC address in table)
+ *     -ENOENT:      No matching neighbor entry found
  *
  ****************************************************************************/
 
@@ -126,6 +166,47 @@ int neighbor_lookup(FAR const net_ipv6addr_t ipaddr,
   neighbor = neighbor_findentry(ipaddr);
   if (neighbor != NULL)
     {
+#if defined(CONFIG_NET_ETHERNET) && \
+    (defined(CONFIG_NET_NEIGHBOR_SEND) || defined(CONFIG_NET_NEIGHBOR_SEND_QUEUE))
+      int llsize;
+
+      llsize = neighbor->ne_addr.na_llsize;
+      if (llsize == sizeof(g_zero_ethaddr) &&
+          memcmp(&neighbor->ne_addr.u, g_zero_ethaddr.ether_addr_octet,
+                 llsize) == 0)
+        {
+          /* If ICMPv6 neighbor discovery is enabled, apply a timeout to
+           * the in-progress marker. If the marker is still within the
+           * timeout window, report -EINPROGRESS. If the marker expired,
+           * treat the entry as not found so a new solicitation can be
+           * initiated. If ICMPv6 neighbor is not enabled, conservatively
+           * report -EINPROGRESS.
+           */
+
+          clock_t elapsed;
+
+          elapsed = clock_systime_ticks() - neighbor->ne_time;
+          if (elapsed <= NEIGHBOR_INPROGRESS_TICK)
+            {
+              ninfo("Neighbor solicitation in progress (elapsed=%lu)\n",
+                    (unsigned long)elapsed);
+              return -EINPROGRESS;
+            }
+          else if (elapsed <= NEIGHBOR_MAXAGE_UNREACHABLE_TICK)
+            {
+              ninfo("Neighbor unreachable (elapsed=%lu)\n",
+                    (unsigned long)elapsed);
+              return -ENETUNREACH;
+            }
+          else
+            {
+              ninfo("Neighbor in-progress marker expired (elapsed=%lu)\n",
+                    (unsigned long)elapsed);
+              return -ENOENT;
+            }
+        }
+#endif
+
       /* Yes.. return the link layer address if the caller has provided a
        * non-NULL address in 'laddr'.
        */
@@ -159,3 +240,70 @@ int neighbor_lookup(FAR const net_ipv6addr_t ipaddr,
 
   return -ENOENT;
 }
+
+#ifdef CONFIG_NET_NEIGHBOR_SEND_QUEUE
+
+/****************************************************************************
+ * Name: neighbor_queue_iob
+ *
+ * Description:
+ *   Queue an IOB which L2 layer is unfinished to the target neighbor
+ *   entry's delay queue which in progress waiting for a Neighbor
+ *   Advertisement response.
+ *
+ * Input Parameters:
+ *   dev     - The device driver structure
+ *   ipaddr  - The IPv6 address
+ *   iob     - The IOB to be queued
+ *
+ * Returned Value:
+ *   Zero (OK) if the Neighbor Table entry was successfully modified.
+ *   A negated errno value is returned on any error.
+ *
+ * Assumptions
+ *   The network is locked to assure exclusive access to the Neighbor Table
+ *
+ ****************************************************************************/
+
+int neighbor_queue_iob(FAR struct net_driver_s *dev,
+                       FAR const net_ipv6addr_t ipaddr,
+                       FAR struct iob_s *iob)
+{
+  FAR struct neighbor_entry_s *entry;
+
+  /* The IPv6 address should be in the Neighbor Table and the neighbor
+   * discovery in progress.
+   */
+
+  entry = neighbor_findentry(ipaddr);
+  if (entry && entry->ne_dev == dev)
+    {
+      /* Check if this is an in-progress entry (all zeros MAC address) */
+
+      if (entry->ne_addr.na_lltype == NET_LL_ETHERNET ||
+          entry->ne_addr.na_lltype == NET_LL_IEEE80211)
+        {
+          if (memcmp(&entry->ne_addr.u.na_ethernet, &g_zero_ethaddr,
+                     sizeof(struct ether_addr)) == 0)
+            {
+              if (iob_tryadd_queue(iob, &entry->ne_queue) == 0)
+                {
+                  if (work_available(&entry->ne_work))
+                    {
+                      work_queue(LPWORK, &entry->ne_work,
+                                 neighbor_unreach_work,
+                                 entry, NEIGHBOR_INPROGRESS_TICK);
+                    }
+
+                  return OK;
+                }
+
+              return -ENOMEM;
+            }
+        }
+    }
+
+  return -ENOENT;
+}
+
+#endif /* CONFIG_NET_NEIGHBOR_SEND_QUEUE */

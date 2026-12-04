@@ -121,6 +121,7 @@ if(CONFIG_LIBC_EXECFUNCS)
 endif()
 
 list(APPEND SRCS lib_truncate.c lib_fallocate.c)
+list(APPEND SRCS lib_posix_close.c lib_posix_fadvise.c)
 
 if(CONFIG_ARCH_HAVE_VFORK OR CONFIG_ARCH_HAVE_FORK)
   list(APPEND SRCS lib_fork.c)

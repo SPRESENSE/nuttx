@@ -766,8 +766,8 @@ if SCHED_SPORADIC
 
 config SCHED_SPORADIC_MAXREPL
 	int "Maximum number of replenishments"
-	default 3
-	range 1 255
+	default 4
+	range 4 255
 	---help---
 		Controls the size of allocated replenishment structures and, hence,
 		also limits the maximum number of replenishments.
@@ -955,6 +955,7 @@ config SCHED_WAITPID
 config SCHED_DUMP_LEAK
 	bool "Enable catch task memory leak"
 	default n
+	depends on MM_RECORD_PID
 	---help---
 		When this option is enabled, the task's outstanding memory allocations
 		are printed using syslog. This helps catch any memory allocated by the
@@ -1418,7 +1419,7 @@ config SCHED_INSTRUMENTATION_FILTER
 config SCHED_INSTRUMENTATION_FILTER_DEFAULT_MODE
 	hex "Default instrumentation filter mode"
 	depends on SCHED_INSTRUMENTATION_FILTER
-	default 0x3f
+	default 0x3ff
 	---help---
 		Default mode of the instrumentation filter logic.
 			Bit 0 = Enable instrumentation
@@ -1427,6 +1428,10 @@ config SCHED_INSTRUMENTATION_FILTER_DEFAULT_MODE
 			Bit 3 = Enable IRQ instrumentation
 			Bit 4 = Enable dump instrumentation
 			Bit 5 = Enable collecting syscall arguments
+			Bit 6 = Enable preemption instrumentation
+			Bit 7 = Enable csection instrumentation
+			Bit 8 = Enable spinlock instrumentation
+			Bit 9 = Enable heap instrumentation
 
 config SCHED_INSTRUMENTATION_CPUSET
 	hex "CPU bit set"
@@ -2352,17 +2357,9 @@ config CUSTOM_SEMAPHORE_MAXVALUE
 		Enable to support custom max value for semaphores.
 		When this option is enabled, the max value of a semaphore can be set
 
-config HRTIMER
-	bool "High resolution timer support"
-	default n
-	---help---
-		Enable to support high resolution timer
-
-if HRTIMER
-
 choice
 	prompt "HRTimer management data structure type"
-	default HRTIMER_TREE
+	default HRTIMER_LIST
 
 config HRTIMER_LIST
 	bool "List-based timer management"
@@ -2399,5 +2396,3 @@ config HRTIMER_PRECISION_SHIFT
 		  10 - 1024 ns (~1 us) precision
 		  15 - 32768 ns (~32 us) precision
 		  20 - 1048576 ns (~1 ms) precision
-
-endif # HRTIMER

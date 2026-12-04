@@ -34,35 +34,24 @@
  * Public Data
  ****************************************************************************/
 
-/* The g_wdactivelist data structure is a singly linked list ordered by
- * watchdog expiration time. When watchdog timers expire,the functions on
- * this linked list are removed and the function is called.
+/* HRTimer queue for all active watchdog timers.
+ * The queue is ordered by absolute expiration time and may be empty.
+ * All queue mutations are protected by enter_critical_section() to
+ * guarantee that the timeout processing executes atomically.
  */
 
-#undef g_wdactivelist
-DEFINE_PER_CPU_BSS_BMP(struct list_node, g_wdactivelist);
-#define g_wdactivelist this_cpu_var_bmp(g_wdactivelist)
+#undef g_wdqueue
+DEFINE_PER_CPU_BSS_BMP(struct hrtimer_queue_s, g_wdqueue);
+#define g_wdqueue this_cpu_var_bmp(g_wdqueue)
 
-#ifdef CONFIG_HRTIMER
-#  undef g_wdtimer
+/* HRTimer that sits in the default (system) hrtimer queue.
+ * When it fires, its callback wd_timer() processes all expired watchdog
+ * timers from g_wdqueue.
+ */
+
+#undef g_wdtimer
 DEFINE_PER_CPU_BSS_BMP(struct hrtimer_s, g_wdtimer);
-#  define g_wdtimer this_cpu_var_bmp(g_wdtimer)
-#endif
-
-#  undef g_wdtimernested
-DEFINE_PER_CPU_BSS_BMP(bool, g_wdtimernested);
-#  define g_wdtimernested this_cpu_var_bmp(g_wdtimernested)
-
-#ifdef CONFIG_HRTIMER
-
-#endif
-
-#if defined(CONFIG_SCHED_TICKLESS) || defined(CONFIG_HRTIMER)
-
-#undef g_wdexpired
-DEFINE_PER_CPU_BSS_BMP(clock_t, g_wdexpired);
-#  define g_wdexpired this_cpu_var_bmp(g_wdexpired)
-#endif
+#define g_wdtimer this_cpu_var_bmp(g_wdtimer)
 
 /****************************************************************************
  * Public Functions

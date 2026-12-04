@@ -43,7 +43,7 @@
  ****************************************************************************/
 
 /****************************************************************************
- * Name: wd_cancel
+ * Name: wd_cancel_internal
  *
  * Description:
  *   This function cancels a currently running watchdog timer. Watchdog
@@ -56,60 +56,51 @@
  *   Zero (OK) is returned on success;  A negated errno value is returned to
  *   indicate the nature of any failure.
  *
+ * Assumptions:
+ *   The wdog and wdentry is not NULL.
+ *
  ****************************************************************************/
 
-int wd_cancel(FAR struct wdog_s *wdog)
+int wd_cancel_internal(FAR struct wdog_s *wdog)
 {
-  FAR struct wdog_s *first;
-  irqstate_t         flags;
-  int                  ret = -EINVAL;
+  int              ret = -EINVAL;
+  irqstate_t     flags = enter_critical_section();
+  hrtimer_entry_t func = wdog->timer.func;
+  uint64_t     expired = wdog->timer.expired;
 
-  if (wdog != NULL)
+  /* Make sure that the watchdog is valid and still active. */
+
+  if (hrtimer_is_pending(&wdog->timer))
     {
-      /* Prohibit timer interactions with the timer queue until the
-       * cancellation is complete
+      /* hrtimer_queue_remove already set timer.func to NULL, releasing
+       * the queue membership (hrtimer_is_pending checks timer.func).
        */
 
-      flags = enter_critical_section();
-
-      /* Make sure that the watchdog is valid and still active. */
-
-      if (WDOG_ISACTIVE(wdog))
+      if (hrtimer_queue_remove(&g_wdqueue, &wdog->timer) &&
+          !wd_in_callback())
         {
-          first = list_first_entry(&g_wdactivelist, struct wdog_s, node);
+          /* If the watchdog was at the head of the queue, re-arm or
+           * cancel the driver hrtimer as appropriate.
+           */
 
-          /* Now, remove the watchdog from the timer queue */
+          FAR hrtimer_t *first = hrtimer_queue_first(&g_wdqueue);
 
-          list_delete_fast(&wdog->node);
-
-          /* Mark the watchdog inactive */
-
-          wdog->func = NULL;
-
-          if (first == wdog && !wd_in_callback())
+          if (first)
             {
-              /* If the watchdog is at the head of the timer queue, then
-               * we will need to re-adjust the interval timer that will
-               * generate the next interval event.
-               */
-
-              if (!list_is_empty(&g_wdactivelist))
-                {
-                  wd_timer_start(wd_next_expire(), false);
-                }
-              else
-                {
-                  wd_timer_cancel();
-                }
+              hrtimer_start_absolute(&g_wdtimer, wd_timer, first->expired);
             }
-
-          ret = OK;
+          else
+            {
+              hrtimer_cancel(&g_wdtimer);
+            }
         }
 
-      leave_critical_section(flags);
-      sched_note_wdog_cancel((FAR void *)wdog->func,
-                             (FAR void *)(uintptr_t)wdog->expired);
+      ret = OK;
     }
+
+  leave_critical_section(flags);
+
+  sched_note_wdog_cancel((FAR void *)func, (FAR void *)(uintptr_t)expired);
 
   return ret;
 }

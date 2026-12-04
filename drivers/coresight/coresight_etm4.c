@@ -387,7 +387,10 @@
   ETM4_READ_CASE(res, TRCIDR2, trcidr2)                \
   ETM4_READ_CASE(res, TRCIDR3, trcidr3)                \
   ETM4_READ_CASE(res, TRCIDR5, trcidr5)                \
-  ETM4_READ_CASE(res, TRCIDR6, trcidr6)
+  ETM4_READ_CASE(res, TRCIDR6, trcidr6)                \
+  ETM4_READ_CASE(res, TRCAUTHSTATUS, trcauthstatus)    \
+  ETM4_READ_CASE(res, TRCDEVARCH, trcdevarch)          \
+  ETM4_READ_CASE(res, TRCDEVID, trcdevid)
 
 #define ETM4_WRITE_ONLY_SYSREG_CASES(val)              \
   ETM4_WRITE_CASE(val, TRCOSLAR, trcoslar)
@@ -559,9 +562,6 @@
   ETM4_##op##_CASE(val, TRCVMIDCCTLR1, trcvmidcctlr1)  \
   ETM4_##op##_CASE(val, TRCCLAIMSET, trcclaimset)      \
   ETM4_##op##_CASE(val, TRCCLAIMCLR, trcclaimclr)      \
-  ETM4_##op##_CASE(val, TRCAUTHSTATUS, trcauthstatus)  \
-  ETM4_##op##_CASE(val, TRCDEVARCH, trcdevarch)        \
-  ETM4_##op##_CASE(val, TRCDEVID, trcdevid)            \
   ETM4_##op##_CASE(val, TRCPROCSELR, trcprocselr)      \
   ETM4_##op##_CASE(val, TRCVDCTLR, trcvdctlr)          \
   ETM4_##op##_CASE(val, TRCVDSACCTLR, trcvdsacctlr)    \
@@ -615,7 +615,7 @@ static uint64_t etm4_sysreg_read(uint32_t offset)
 
   switch (offset)
     {
-      ETM4_READ_SYSREG_CASES(res)
+        ETM4_READ_SYSREG_CASES(res)
       default:
         cserr("etm4x: trying to read unsupported register @%x\n", offset);
     }
@@ -640,7 +640,7 @@ static void etm4_sysreg_write(uint64_t val, uint32_t offset, bool bit_64)
 
   switch (offset)
     {
-      ETM4_WRITE_SYSREG_CASES(val)
+        ETM4_WRITE_SYSREG_CASES(val)
       default:
         cserr("etm4x: trying to write to unsupported register @%x\n",
               offset);
@@ -872,6 +872,7 @@ static int etm4_timeout(FAR struct coresight_etm4_dev_s *etmdev,
   for (i = CONFIG_CORESIGHT_TIMEOUT; i > 0; i--)
     {
       uint32_t value = etm4_read_reg32(etmdev, off);
+
       if ((value & mask) == val)
         {
           return 0;
@@ -1171,6 +1172,7 @@ static void etm4_disable(FAR struct coresight_dev_s *csdev)
 
 static void etm4_enable_trace_filtering(struct coresight_etm4_dev_s *etmdev)
 {
+#ifdef CONFIG_CORESIGHT_HAVE_TRACE_FILTER
   uint64_t dfr0 = read_sysreg(id_aa64dfr0_el1);
 
   if (!ID_AA64DFR0_EL1_TRACEFILT(dfr0))
@@ -1194,6 +1196,7 @@ static void etm4_enable_trace_filtering(struct coresight_etm4_dev_s *etmdev)
     }
 
   write_sysreg(etmdev->trfcr, trfcr_el1);
+#endif
 }
 
 /****************************************************************************

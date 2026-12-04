@@ -39,18 +39,6 @@
 #include <nuttx/sched.h>
 #include <nuttx/spinlock_type.h>
 
-/* For system call numbers definition */
-
-#ifdef CONFIG_SCHED_INSTRUMENTATION_SYSCALL
-#ifdef CONFIG_LIB_SYSCALL
-#include <syscall.h>
-#else
-#define CONFIG_LIB_SYSCALL
-#include <syscall.h>
-#undef CONFIG_LIB_SYSCALL
-#endif
-#endif
-
 /****************************************************************************
  * Pre-processor Definitions
  ****************************************************************************/
@@ -63,17 +51,21 @@
  */
 
 #ifndef CONFIG_SCHED_INSTRUMENTATION_CPUSET
-#  define CONFIG_SCHED_INSTRUMENTATION_CPUSET 0xffff
+#  define CONFIG_SCHED_INSTRUMENTATION_CPUSET ~0
 #endif
 
 /* Note filter mode flag definitions */
 
 #define NOTE_FILTER_MODE_FLAG_ENABLE       (1 << 0) /* Enable instrumentation */
-#define NOTE_FILTER_MODE_FLAG_SWITCH       (1 << 1) /* Enable syscall instrumentation */
+#define NOTE_FILTER_MODE_FLAG_SWITCH       (1 << 1) /* Enable switch instrumentation */
 #define NOTE_FILTER_MODE_FLAG_SYSCALL      (1 << 2) /* Enable syscall instrumentation */
 #define NOTE_FILTER_MODE_FLAG_IRQ          (1 << 3) /* Enable IRQ instrumentation */
 #define NOTE_FILTER_MODE_FLAG_DUMP         (1 << 4) /* Enable dump instrumentation */
 #define NOTE_FILTER_MODE_FLAG_SYSCALL_ARGS (1 << 5) /* Enable collecting syscall arguments */
+#define NOTE_FILTER_MODE_FLAG_PREEMPTION   (1 << 6) /* Enable preemption instrumentation */
+#define NOTE_FILTER_MODE_FLAG_CSECTION     (1 << 7) /* Enable csection instrumentation */
+#define NOTE_FILTER_MODE_FLAG_SPINLOCKS    (1 << 8) /* Enable spinlock instrumentation */
+#define NOTE_FILTER_MODE_FLAG_HEAP         (1 << 9) /* Enable heap instrumentation */
 
 /* Helper macros for syscall instrumentation filter */
 
@@ -499,6 +491,15 @@ struct note_heap_s
   size_t used;
 };
 
+/* Manually aligned to the
+ * 4-byte boundary as some compilers
+ * like GHS prefers alignment and it's
+ * no harm anyway.
+ * Without packing the struct, implicitly
+ * alignment will lead to an incorrect result
+ * from SIZEOF_NOTE_PRINTF/SIZEOF_NOTE_EVENT
+ */
+
 struct note_printf_s
 {
   struct note_common_s npt_cmn; /* Common note parameters */
@@ -506,22 +507,22 @@ struct note_printf_s
   FAR const char *npt_fmt;      /* Printf format string */
   uint32_t npt_tag;             /* Printf tag */
   uint32_t npt_type;            /* Printf parameter type */
-  char npt_data[1];             /* Print arguments */
+  char npt_data[4];             /* Print arguments */
 };
 
 #define SIZEOF_NOTE_PRINTF(n) (sizeof(struct note_printf_s) + \
-                              ((n) - 1) * sizeof(uint8_t))
+                              ((n) - 4) * sizeof(uint8_t))
 
 struct note_event_s
 {
   struct note_common_s nev_cmn;      /* Common note parameters */
   uintptr_t nev_ip;                  /* Instruction pointer called from */
   uint32_t nev_tag;                  /* Event tag */
-  uint8_t nev_data[1];               /* Event data */
+  uint8_t nev_data[4];               /* Event data */
 };
 
 #define SIZEOF_NOTE_EVENT(n) (sizeof(struct note_event_s) + \
-                             ((n)) * sizeof(uint8_t))
+                             ((n - 4)) * sizeof(uint8_t))
 
 struct note_counter_s
 {
@@ -532,67 +533,6 @@ struct note_counter_s
 struct note_threadtime_s
 {
   clock_t elapsed;
-};
-
-/* This is the type of the argument passed to the NOTECTL_GETMODE and
- * NOTECTL_SETMODE ioctls
- */
-
-struct note_filter_mode_s
-{
-  unsigned int flag;          /* Filter mode flag */
-#ifdef CONFIG_SMP
-  cpu_set_t cpuset;           /* The set of monitored CPUs */
-#endif
-};
-
-struct note_filter_named_mode_s
-{
-  char name[NAME_MAX];
-  struct note_filter_mode_s mode;
-};
-
-/* This is the type of the argument passed to the NOTECTL_GETSYSCALLFILTER
- * and NOTECTL_SETSYSCALLFILTER ioctls
- */
-
-#ifdef CONFIG_SCHED_INSTRUMENTATION_SYSCALL
-struct note_filter_syscall_s
-{
-  uint8_t syscall_mask[(SYS_nsyscalls + 7) / 8];
-};
-
-struct note_filter_named_syscall_s
-{
-  char name[NAME_MAX];
-  struct note_filter_syscall_s syscall_mask;
-};
-#endif
-
-/* This is the type of the argument passed to the NOTECTL_GETIRQFILTER and
- * NOTECTL_SETIRQFILTER ioctls
- */
-
-struct note_filter_irq_s
-{
-  uint8_t irq_mask[(NR_IRQS + 7) / 8];
-};
-
-struct note_filter_named_irq_s
-{
-  char name[NAME_MAX];
-  struct note_filter_irq_s irq_mask;
-};
-
-struct note_filter_tag_s
-{
-  uint8_t tag_mask[(NOTE_TAG_MAX + 7) / 8];
-};
-
-struct note_filter_named_tag_s
-{
-  char name[NAME_MAX];
-  struct note_filter_tag_s tag_mask;
 };
 
 /****************************************************************************
@@ -701,7 +641,7 @@ void sched_note_wdog_enter(FAR void *handler, FAR const void *arg);
 void sched_note_wdog_leave(FAR void *handler, FAR const void *arg);
 #else
 #  define sched_note_wdog_start(h,a)
-#  define sched_note_wdog_cancel(h,a)
+#  define sched_note_wdog_cancel(h,a) (void)(h); (void)(a)
 #  define sched_note_wdog_enter(h,a)
 #  define sched_note_wdog_leave(h,a)
 #endif
@@ -734,93 +674,6 @@ void sched_note_printf_ip(uint32_t tag, uintptr_t ip, FAR const char *fmt,
 #  define sched_note_vprintf_ip(t,ip,f,p,v)
 #  define sched_note_printf_ip(t,ip,f,p,...)
 #endif /* CONFIG_SCHED_INSTRUMENTATION_DUMP */
-
-#if defined(__KERNEL__) || defined(CONFIG_BUILD_FLAT)
-
-/****************************************************************************
- * Name: sched_note_filter_mode
- *
- * Description:
- *   Set and get note filter mode.
- *   (Same as NOTECTL_GETMODE / NOTECTL_SETMODE ioctls)
- *
- * Input Parameters:
- *   oldm - A writable pointer to struct note_filter_mode_s to get current
- *          filter mode
- *          If 0, no data is written.
- *   newm - A read-only pointer to struct note_filter_mode_s which holds the
- *          new filter mode
- *          If 0, the filter mode is not updated.
- *
- * Returned Value:
- *   None
- *
- ****************************************************************************/
-
-#ifdef CONFIG_SCHED_INSTRUMENTATION_FILTER
-void sched_note_filter_mode(FAR struct note_filter_named_mode_s *oldm,
-                            FAR struct note_filter_named_mode_s *newm);
-#endif
-
-/****************************************************************************
- * Name: sched_note_filter_syscall
- *
- * Description:
- *   Set and get syscall filter setting
- *   (Same as NOTECTL_GETSYSCALLFILTER / NOTECTL_SETSYSCALLFILTER ioctls)
- *
- * Input Parameters:
- *   oldf - A writable pointer to struct note_filter_syscall_s to get
- *          current syscall filter setting
- *          If 0, no data is written.
- *   newf - A read-only pointer to struct note_filter_syscall_s of the
- *          new syscall filter setting
- *          If 0, the setting is not updated.
- *
- * Returned Value:
- *   None
- *
- ****************************************************************************/
-
-#if defined(CONFIG_SCHED_INSTRUMENTATION_FILTER) && \
-    defined(CONFIG_SCHED_INSTRUMENTATION_SYSCALL)
-void sched_note_filter_syscall(FAR struct note_filter_named_syscall_s *oldf,
-                               FAR struct note_filter_named_syscall_s *newf);
-#endif
-
-/****************************************************************************
- * Name: sched_note_filter_irq
- *
- * Description:
- *   Set and get IRQ filter setting
- *   (Same as NOTECTL_GETIRQFILTER / NOTECTL_SETIRQFILTER ioctls)
- *
- * Input Parameters:
- *   oldf - A writable pointer to struct note_filter_irq_s to get
- *          current IRQ filter setting
- *          If 0, no data is written.
- *   newf - A read-only pointer to struct note_filter_irq_s of the new
- *          IRQ filter setting
- *          If 0, the setting is not updated.
- *
- * Returned Value:
- *   None
- *
- ****************************************************************************/
-
-#if defined(CONFIG_SCHED_INSTRUMENTATION_FILTER) && \
-    defined(CONFIG_SCHED_INSTRUMENTATION_IRQHANDLER)
-void sched_note_filter_irq(FAR struct note_filter_named_irq_s *oldf,
-                           FAR struct note_filter_named_irq_s *newf);
-#endif
-
-#if defined(CONFIG_SCHED_INSTRUMENTATION_FILTER) && \
-    defined(CONFIG_SCHED_INSTRUMENTATION_DUMP)
-void sched_note_filter_tag(FAR struct note_filter_named_tag_s *oldf,
-                           FAR struct note_filter_named_tag_s *newf);
-#endif
-
-#endif /* defined(__KERNEL__) || defined(CONFIG_BUILD_FLAT) */
 
 #if defined(__cplusplus)
 }
