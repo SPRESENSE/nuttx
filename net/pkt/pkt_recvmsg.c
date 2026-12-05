@@ -42,6 +42,7 @@
 
 #include <nuttx/semaphore.h>
 #include <nuttx/mm/iob.h>
+#include <nuttx/mm/mempool.h>
 #include <nuttx/net/net.h>
 #include <nuttx/net/netdev.h>
 #include <nuttx/net/ethernet.h>
@@ -68,6 +69,19 @@ struct pkt_recvfrom_s
   int                          pr_result;  /* Success:OK, failure:negated errno */
   uint8_t                      pr_type;    /* Protocol type */
 };
+
+/****************************************************************************
+ * Private Data
+ ****************************************************************************/
+
+/* This is the pool of pre-allocated pkt receive states.  The pool is used to
+ * hold the state of an pkt receive until the connection receive a packet.
+ * Avoid accessing stack memory across threads.
+ */
+
+MEMPOOL_DEFINE(g_pkt_state_infos, sizeof(struct pkt_recvfrom_s),
+               CONFIG_NET_PKT_PREALLOC_CONNS,
+               CONFIG_NET_PKT_MAX_CONNS, CONFIG_NET_PKT_ALLOC_CONNS);
 
 /****************************************************************************
  * Name: pkt_add_recvlen
@@ -119,7 +133,7 @@ static void pkt_recvfrom_newdata(FAR struct net_driver_s *dev,
                                  FAR struct pkt_recvfrom_s *pstate)
 {
   size_t pktlen = dev->d_len;
-  size_t recvlen;
+  ssize_t recvlen;
   int offset = 0;
 
 #ifdef CONFIG_NET_TIMESTAMP
@@ -157,6 +171,11 @@ static void pkt_recvfrom_newdata(FAR struct net_driver_s *dev,
   recvlen = iob_copyout(pstate->pr_msg->msg_iov->iov_base,
                         dev->d_iob, recvlen, offset);
 
+  if (recvlen <= 0)
+    {
+      return;
+    }
+
   ninfo("Received %d bytes (of %d)\n", (int)recvlen, (int)pktlen);
 
   /* Update the accumulated size of the data read */
@@ -177,10 +196,11 @@ static void pkt_recvfrom_newdata(FAR struct net_driver_s *dev,
  *
  ****************************************************************************/
 
-static inline void pkt_recvfrom_sender(int ifindex, FAR void *llhdr,
-                                       unsigned int llhdrlen,
+static inline void pkt_recvfrom_sender(int ifindex, FAR struct iob_s *iob,
+                                       int l2offset, size_t framelen,
                                        FAR struct pkt_recvfrom_s *pstate)
 {
+  struct eth_hdr_s ethhdr;
   struct sockaddr_ll from;
   socklen_t copylen;
 
@@ -192,10 +212,11 @@ static inline void pkt_recvfrom_sender(int ifindex, FAR void *llhdr,
       from.sll_protocol = pstate->pr_type;
       from.sll_halen    = ETH_ALEN;
 
-      if (llhdr != NULL && llhdrlen >= sizeof(struct eth_hdr_s))
+      if (iob != NULL && framelen >= sizeof(ethhdr) &&
+          iob_copyout((FAR uint8_t *)&ethhdr, iob, sizeof(ethhdr),
+                      l2offset) == sizeof(ethhdr))
         {
-          FAR struct eth_hdr_s *ethhdr = (FAR struct eth_hdr_s *)llhdr;
-          memcpy(from.sll_addr, ethhdr->src, ETH_ALEN);
+          memcpy(from.sll_addr, ethhdr.src, ETH_ALEN);
         }
 
       /* POSIX allows a too-small address buffer: copy at most the number
@@ -264,8 +285,8 @@ static uint32_t pkt_recvfrom_eventhandler(FAR struct net_driver_s *dev,
 
           /* Save the sender's address in the caller's 'from' location */
 
-          pkt_recvfrom_sender(dev->d_ifindex, dev->d_buf, dev->d_len,
-                              pstate);
+          pkt_recvfrom_sender(dev->d_ifindex, dev->d_iob,
+                              -NET_LL_HDRLEN(dev), dev->d_len, pstate);
 
           /* indicate that the data has been consumed */
 
@@ -473,7 +494,7 @@ static inline int pkt_readdata(FAR struct pkt_recvfrom_s *pstate,
 
       if (dev != NULL && pstate->pr_msg->msg_name != NULL)
         {
-          pkt_recvfrom_sender(dev->d_ifindex, IOB_DATA(iob),
+          pkt_recvfrom_sender(dev->d_ifindex, iob, 0,
                               iob->io_pktlen, pstate);
         }
 
@@ -524,7 +545,7 @@ ssize_t pkt_recvmsg(FAR struct socket *psock, FAR struct msghdr *msg,
   FAR socklen_t *fromlen = &msg->msg_namelen;
   FAR struct pkt_conn_s *conn = psock->s_conn;
   FAR struct net_driver_s *dev;
-  struct pkt_recvfrom_s state;
+  struct pkt_recvfrom_s *state;
   ssize_t ret = 0;
 
   /* If a 'from' address has been provided, verify that it is large
@@ -582,7 +603,15 @@ ssize_t pkt_recvmsg(FAR struct socket *psock, FAR struct msghdr *msg,
    * locked because we don't want anything to happen until we are ready.
    */
 
-  pkt_recvfrom_initialize(conn, msg, &state, psock->s_type);
+  state = mempool_zallocate(&g_pkt_state_infos, UINT_MAX);
+
+  if (state == NULL)
+    {
+      nerr("ERROR: Failed to allocate pkt receive state\n");
+      return -ENOMEM;
+    }
+
+  pkt_recvfrom_initialize(conn, msg, state, psock->s_type);
 
   conn_dev_lock(&conn->sconn, dev);
 
@@ -591,7 +620,7 @@ ssize_t pkt_recvmsg(FAR struct socket *psock, FAR struct msghdr *msg,
     {
       if (!IOB_QEMPTY(&conn->sconn.s_errahead))
         {
-          ret = pkt_readdata(&state, &conn->sconn.s_errahead,
+          ret = pkt_readdata(state, &conn->sconn.s_errahead,
                              append_timestamping);
         }
       else
@@ -608,7 +637,7 @@ ssize_t pkt_recvmsg(FAR struct socket *psock, FAR struct msghdr *msg,
 
   if (!IOB_QEMPTY(&conn->readahead))
     {
-      ret = pkt_readdata(&state, &conn->readahead, append_timestamp);
+      ret = pkt_readdata(state, &conn->readahead, append_timestamp);
     }
   else if (_SS_ISNONBLOCK(conn->sconn.s_flags) ||
            (flags & MSG_DONTWAIT) != 0)
@@ -633,12 +662,12 @@ ssize_t pkt_recvmsg(FAR struct socket *psock, FAR struct msghdr *msg,
 
       /* Set up the callback in the connection */
 
-      state.pr_cb = pkt_callback_alloc(dev, conn);
-      if (state.pr_cb)
+      state->pr_cb = pkt_callback_alloc(dev, conn);
+      if (state->pr_cb)
         {
-          state.pr_cb->flags  = (PKT_NEWDATA | PKT_POLL);
-          state.pr_cb->priv   = (FAR void *)&state;
-          state.pr_cb->event  = pkt_recvfrom_eventhandler;
+          state->pr_cb->flags  = (PKT_NEWDATA | PKT_POLL);
+          state->pr_cb->priv   = (FAR void *)state;
+          state->pr_cb->event  = pkt_recvfrom_eventhandler;
 
           /* Wait for either the receive to complete or for an error/timeout
            * to occur. NOTES:  (1) conn_dev_sem_timedwait will also terminate
@@ -647,7 +676,7 @@ ssize_t pkt_recvmsg(FAR struct socket *psock, FAR struct msghdr *msg,
            * the task restarts.
            */
 
-          ret = conn_dev_sem_timedwait(&state.pr_sem, true,
+          ret = conn_dev_sem_timedwait(&state->pr_sem, true,
                                        _SO_TIMEOUT(conn->sconn.s_rcvtimeo),
                                        &conn->sconn, dev);
           if (ret == -ETIMEDOUT)
@@ -656,13 +685,13 @@ ssize_t pkt_recvmsg(FAR struct socket *psock, FAR struct msghdr *msg,
                * gets the lock again.  Keep that frame.
                */
 
-              ret = state.pr_recvlen > 0 ? OK : -EAGAIN;
+              ret = state->pr_recvlen > 0 ? OK : -EAGAIN;
             }
 
           /* Make sure that no further events are processed */
 
-          pkt_callback_free(dev, conn, state.pr_cb);
-          ret = pkt_recvfrom_result(ret, &state);
+          pkt_callback_free(dev, conn, state->pr_cb);
+          ret = pkt_recvfrom_result(ret, state);
         }
       else
         {
@@ -671,8 +700,8 @@ ssize_t pkt_recvmsg(FAR struct socket *psock, FAR struct msghdr *msg,
     }
 
   conn_dev_unlock(&conn->sconn, dev);
-
-  pkt_recvfrom_uninitialize(&state);
+  pkt_recvfrom_uninitialize(state);
+  mempool_release(&g_pkt_state_infos, state);
 
   return ret;
 }

@@ -302,8 +302,10 @@ const static uint64_t sha512_initial_hash_value[8] =
 
 /* SHA-256: */
 
-void sha256init(FAR SHA2_CTX *context)
+void sha256init(FAR void *priv)
 {
+  FAR SHA2_CTX *context = priv;
+
   memcpy(context->state.st32,
          sha256_initial_hash_value,
          SHA256_DIGEST_LENGTH);
@@ -651,21 +653,23 @@ void sha256last(FAR SHA2_CTX *context)
   sha256transform(context->state.st32, context->buffer);
 }
 
-void sha256final(FAR uint8_t *digest, FAR SHA2_CTX *context)
+void sha256final(FAR uint8_t *digest, FAR void *priv)
 {
+  FAR SHA2_CTX *context = priv;
+
   sha256last(context);
 
 #if BYTE_ORDER == LITTLE_ENDIAN
-    {
-      /* Convert TO host byte order */
+  {
+    /* Convert TO host byte order */
 
-      int j;
+    int j;
 
-      for (j = 0; j < 8; j++)
-        {
-          context->state.st32[j] = swap32(context->state.st32[j]);
-        }
-    }
+    for (j = 0; j < 8; j++)
+      {
+        context->state.st32[j] = swap32(context->state.st32[j]);
+      }
+  }
 #endif
 
   memcpy(digest, context->state.st32, SHA256_DIGEST_LENGTH);
@@ -677,8 +681,10 @@ void sha256final(FAR uint8_t *digest, FAR SHA2_CTX *context)
 
 /* SHA-224: */
 
-void sha224init(FAR SHA2_CTX *context)
+void sha224init(FAR void *priv)
 {
+  FAR SHA2_CTX *context = priv;
+
   memcpy(context->state.st32,
          sha224_initial_hash_value,
          SHA256_DIGEST_LENGTH);
@@ -692,21 +698,23 @@ void sha224update(FAR SHA2_CTX *context, FAR const void *data, size_t len)
   sha256update(context, data, len);
 }
 
-void sha224final(FAR uint8_t *digest, FAR SHA2_CTX *context)
+void sha224final(FAR uint8_t *digest, FAR void *priv)
 {
+  FAR SHA2_CTX *context = priv;
+
   sha256last(context);
 
 #if BYTE_ORDER == LITTLE_ENDIAN
-    {
-      /* Convert TO host byte order */
+  {
+    /* Convert TO host byte order */
 
-      int j;
+    int j;
 
-      for (j = 0; j < 8; j++)
-        {
-          context->state.st32[j] = swap32(context->state.st32[j]);
-        }
-    }
+    for (j = 0; j < 8; j++)
+      {
+        context->state.st32[j] = swap32(context->state.st32[j]);
+      }
+  }
 #endif
 
   memcpy(digest, context->state.st32, SHA224_DIGEST_LENGTH);
@@ -718,8 +726,10 @@ void sha224final(FAR uint8_t *digest, FAR SHA2_CTX *context)
 
 /* SHA-512: */
 
-void sha512init(FAR SHA2_CTX *context)
+void sha512init(FAR void *priv)
 {
+  FAR SHA2_CTX *context = priv;
+
   memcpy(context->state.st64, sha512_initial_hash_value,
          SHA512_DIGEST_LENGTH);
   memset(context->buffer, 0, SHA512_BLOCK_LENGTH);
@@ -1065,22 +1075,25 @@ void sha512last(FAR SHA2_CTX *context)
   sha512transform(context->state.st64, context->buffer);
 }
 
-void sha512final(FAR uint8_t *digest, FAR SHA2_CTX *context)
+void sha512final(FAR uint8_t *digest, FAR void *priv)
 {
+  FAR SHA2_CTX *context = priv;
+
   sha512last(context);
 
   /* Save the hash data for output: */
 
 #if BYTE_ORDER == LITTLE_ENDIAN
-    {
-      /* Convert TO host byte order */
+  {
+    /* Convert TO host byte order */
 
-      int j;
-      for (j = 0; j < 8; j++)
-        {
-          context->state.st64[j] = swap64(context->state.st64[j]);
-        }
-    }
+    int j;
+
+    for (j = 0; j < 8; j++)
+      {
+        context->state.st64[j] = swap64(context->state.st64[j]);
+      }
+  }
 #endif
 
   memcpy(digest, context->state.st64, SHA512_DIGEST_LENGTH);
@@ -1092,8 +1105,10 @@ void sha512final(FAR uint8_t *digest, FAR SHA2_CTX *context)
 
 /* SHA-384: */
 
-void sha384init(FAR SHA2_CTX *context)
+void sha384init(FAR void *priv)
 {
+  FAR SHA2_CTX *context = priv;
+
   memcpy(context->state.st64, sha384_initial_hash_value,
       SHA512_DIGEST_LENGTH);
   memset(context->buffer, 0, SHA384_BLOCK_LENGTH);
@@ -1105,22 +1120,25 @@ void sha384update(FAR SHA2_CTX *context, FAR const void *data, size_t len)
   sha512update(context, data, len);
 }
 
-void sha384final(FAR uint8_t *digest, FAR SHA2_CTX *context)
+void sha384final(FAR uint8_t *digest, FAR void *priv)
 {
+  FAR SHA2_CTX *context = priv;
+
   sha512last(context);
 
   /* Save the hash data for output: */
 
 #if BYTE_ORDER == LITTLE_ENDIAN
-    {
-      /* Convert TO host byte order */
+  {
+    /* Convert TO host byte order */
 
-      int j;
-      for (j = 0; j < 6; j++)
-        {
-          context->state.st64[j] = swap64(context->state.st64[j]);
-        }
-    }
+    int j;
+
+    for (j = 0; j < 6; j++)
+      {
+        context->state.st64[j] = swap64(context->state.st64[j]);
+      }
+  }
 #endif
 
   memcpy(digest, context->state.st64, SHA384_DIGEST_LENGTH);
@@ -1128,4 +1146,53 @@ void sha384final(FAR uint8_t *digest, FAR SHA2_CTX *context)
   /* Zero out state data */
 
   explicit_bzero(context, sizeof(*context));
+}
+
+/****************************************************************************
+ * Name: sha256_mgf1
+ *
+ * Description:
+ *   MGF1 (Mask Generation Function 1) based on SHA-256.
+ *   Defined in RFC 8017 (PKCS#1 v2.2) Appendix B.2.1.
+ *   Used in RSA-PSS and RSA-OAEP padding schemes.
+ *
+ * Input Parameters:
+ *   seed    - Seed from which mask is generated
+ *   seedlen - Length of seed in bytes
+ *   mask    - Output buffer for generated mask
+ *   masklen - Desired length of mask in bytes
+ *
+ ****************************************************************************/
+
+void sha256_mgf1(FAR const uint8_t *seed, size_t seedlen,
+                 FAR uint8_t *mask, size_t masklen)
+{
+  uint8_t digest[SHA256_DIGEST_LENGTH];
+  uint32_t counter = 0;
+  uint32_t counter_be;
+  size_t outlen = 0;
+  size_t len;
+  SHA2_CTX ctx;
+
+  while (outlen < masklen)
+    {
+      sha256init(&ctx);
+      sha256update(&ctx, seed, seedlen);
+      counter_be = htobe32(counter);
+      sha256update(&ctx, (uint8_t *)&counter_be, 4);
+      sha256final(digest, &ctx);
+
+      if (masklen - outlen > SHA256_DIGEST_LENGTH)
+        {
+          len = SHA256_DIGEST_LENGTH;
+        }
+      else
+        {
+          len = masklen - outlen;
+        }
+
+      memcpy(mask + outlen, digest, len);
+      outlen += len;
+      counter++;
+    }
 }

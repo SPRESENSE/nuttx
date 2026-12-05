@@ -60,10 +60,6 @@
    (addr1[2] == addr2[2]) && (addr1[3] == addr2[3]) && \
    (addr1[4] == addr2[4]) && (addr1[5] == addr2[5]))
 
-#ifndef CONFIG_NET_PKT_MAX_CONNS
-#  define CONFIG_NET_PKT_MAX_CONNS 0
-#endif
-
 /****************************************************************************
  * Private Data
  ****************************************************************************/
@@ -247,7 +243,7 @@ FAR struct pkt_conn_s *pkt_active(FAR struct net_driver_s *dev,
         }
 
       if (conn->type == HTONS(ETH_P_ALL) ||
-          (!loopback && conn->type == ethertype))
+          conn->type == ethertype)
         {
           /* Matching connection found.. return a reference to it */
 

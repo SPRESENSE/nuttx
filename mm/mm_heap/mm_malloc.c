@@ -121,7 +121,7 @@ void mm_dump_handler(FAR struct tcb_s *tcb, FAR void *arg)
   task.seqmax = ULONG_MAX;
 #  endif
   info = mm_mallinfo_task(arg, &task);
-  mwarn("pid:%5d, used:%10d, nused:%10d\n",
+  mwarn("pid:%5d, used:%10zu, nused:%10zu\n",
         task.pid, info.uordblks, info.aordblks);
 }
 #endif
@@ -212,9 +212,16 @@ FAR void *mm_malloc(FAR struct mm_heap_s *heap, size_t size)
 
   DEBUGASSERT(alignsize >= MM_ALIGN);
 
-  /* We need to hold the MM mutex while we muck with the nodelist. */
+  /* We need to hold the MM mutex while we muck with the nodelist.  The
+   * wait for the lock of a heap in user memory ends with ECANCELED when the
+   * end of the process cancels the caller: then there is no memory.
+   */
 
-  DEBUGVERIFY(mm_lock(heap));
+  if (mm_lock(heap) < 0)
+    {
+      return NULL;
+    }
+
   kasan_bypass(true);
 
   /* Convert the request size into a nodelist index */

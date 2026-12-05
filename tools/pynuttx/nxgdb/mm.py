@@ -35,13 +35,31 @@ from .utils import Value
 # of utils.get_symbol_value("CONFIG_MM_RECORD_STACK") because the latter may report
 # wrong value on some platforms.
 
-CONFIG_MM_RECORD_STACK = utils.get_field_nitems("struct mm_freenode_s", "backtrace")
+CONFIG_MM_RECORD_STACK = (
+    utils.get_field_nitems("struct mm_freenode_s", "backtrace") or 0
+)
 CONFIG_MM_RECORD_PID = utils.has_field("struct mm_freenode_s", "pid")
 CONFIG_MM_RECORD_SEQNO = utils.has_field("struct mm_freenode_s", "seqno")
+CONFIG_MM_RECORD = (
+    CONFIG_MM_RECORD_STACK > 0 or CONFIG_MM_RECORD_PID or CONFIG_MM_RECORD_SEQNO
+)
 
+mempool_record_s = utils.lookup_type("struct mempool_record_s")
+mm_record_size = 0
 
 PID_MM_INVALID = -100
 PID_MM_MEMPOOL = -1
+
+
+def mm_alignup(size: int) -> int:
+    size_t = utils.lookup_type("size_t")
+    align = utils.get_symbol_value("CONFIG_MM_DEFAULT_ALIGNMENT") or 2 * size_t.sizeof
+    size = (size + align - 1) & ~(align - 1)
+    return size
+
+
+if mempool_record_s and CONFIG_MM_RECORD:
+    mm_record_size = mm_alignup(mempool_record_s.sizeof)
 
 
 class MemPoolBlock:
@@ -50,8 +68,6 @@ class MemPoolBlock:
     """
 
     MAGIC_ALLOC = 0x5555_5555
-
-    mempool_record_s = utils.lookup_type("struct mempool_record_s")
 
     def __init__(self, addr: int, blocksize: int, overhead: int) -> None:
         """
@@ -67,7 +83,7 @@ class MemPoolBlock:
         self.blocksize = int(blocksize)
         self.nodesize = int(blocksize) + self.overhead
         # Lazy evaluation
-        self._backtrace = self._pid = self._seqno = self._magic = self._blk = None
+        self._backtrace = self._pid = self._seqno = self._magic = self._record = None
 
     def __repr__(self) -> str:
         return f"block@{hex(self.address)},size:{self.blocksize},seqno:{self.seqno},pid:{self.pid}"
@@ -90,21 +106,22 @@ class MemPoolBlock:
         return self.address <= address < self.address + self.blocksize
 
     @property
-    def blk(self) -> p.MemPoolBlock:
-        if not self._blk:
-            addr = int(self.address) + self.blocksize
-            self._blk = (
-                gdb.Value(addr).cast(self.mempool_record_s.pointer()).dereference()
+    def record(self) -> p.MemPoolBlock:
+        if not self._record:
+            addr = int(self.address)
+            addr -= mm_record_size
+            self._record = (
+                gdb.Value(addr).cast(mempool_record_s.pointer()).dereference()
             )
-        return self._blk
+        return self._record
 
     @property
     def is_free(self) -> bool:
-        if not CONFIG_MM_RECORD_PID or not CONFIG_MM_RECORD_SEQNO:
+        if not CONFIG_MM_RECORD:
             return False
 
         if not self._magic:
-            self._magic = int(self.blk["magic"])
+            self._magic = int(self.record["magic"])
 
         return self._magic != self.MAGIC_ALLOC
 
@@ -112,14 +129,16 @@ class MemPoolBlock:
     def seqno(self) -> int:
         if not self._seqno:
             self._seqno = (
-                int(self.blk["seqno"]) if CONFIG_MM_RECORD_SEQNO else PID_MM_INVALID
+                int(self.record["seqno"]) if CONFIG_MM_RECORD_SEQNO else PID_MM_INVALID
             )
         return self._seqno
 
     @property
     def pid(self) -> int:
         if not self._pid:
-            self._pid = int(self.blk["pid"]) if CONFIG_MM_RECORD_PID else PID_MM_INVALID
+            self._pid = (
+                int(self.record["pid"]) if CONFIG_MM_RECORD_PID else PID_MM_INVALID
+            )
         return self._pid
 
     @property
@@ -129,7 +148,7 @@ class MemPoolBlock:
 
         if not self._backtrace:
             self._backtrace = tuple(
-                int(self.blk["backtrace"][i]) for i in range(CONFIG_MM_RECORD_STACK)
+                int(self.record["backtrace"][i]) for i in range(CONFIG_MM_RECORD_STACK)
             )
         return self._backtrace
 
@@ -207,19 +226,8 @@ class MemPool(Value, p.MemPool):
         """Real block size including backtrace overhead"""
         if not self._blksize:
             blksize = self["blocksize"]
-            if (
-                CONFIG_MM_RECORD_STACK > 0
-                or CONFIG_MM_RECORD_PID
-                or CONFIG_MM_RECORD_SEQNO
-            ):
-                mempool_record_s = utils.lookup_type("struct mempool_record_s")
-                size_t = utils.lookup_type("size_t")
-                align = (
-                    utils.get_symbol_value("CONFIG_MM_DEFAULT_ALIGNMENT")
-                    or 2 * size_t.sizeof
-                )
-                blksize = blksize + mempool_record_s.sizeof
-                blksize = (blksize + align - 1) & ~(align - 1)
+            if CONFIG_MM_RECORD:
+                blksize = mm_alignup(blksize + mempool_record_s.sizeof)
             self._blksize = int(blksize)
         return self._blksize
 
@@ -273,7 +281,7 @@ class MemPool(Value, p.MemPool):
         def iterate(entry, nblocks):
             base = int(entry) - nblocks * blksize
             while nblocks > 0:
-                yield MemPoolBlock(base, blocksize, self.overhead)
+                yield MemPoolBlock(base + mm_record_size, blocksize, self.overhead)
                 base += blksize
                 nblocks -= 1
 
@@ -310,6 +318,7 @@ class MemPool(Value, p.MemPool):
 
         def get_blk(base):
             blkstart = base + (address - base) // blksize * blksize
+            blkstart += mm_record_size
             return MemPoolBlock(blkstart, blocksize, self.overhead)
 
         if self.ibase:

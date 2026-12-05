@@ -415,6 +415,9 @@ config ARCH_CHIP_QEMU_RV
 	bool "QEMU RV"
 	select ARCH_HAVE_FPU
 	select ARCH_HAVE_DPFPU
+	select ARCH_HAVE_HIPRI_INTERRUPT
+	select ARCH_HAVE_IRQPRIO
+	select ARCH_HAVE_IRQTRIGGER
 	select ARCH_HAVE_MULTICPU
 	select ARCH_HAVE_MPU
 	select ARCH_HAVE_RESET
@@ -668,6 +671,24 @@ config ARCH_RV_ISA_ZBC
 		Enable RISC-V Zbc extension. Provides clmul, clmulh, clmulr
 		instructions for CRC and cryptographic acceleration.
 
+config ARCH_RV_ISA_ZIHINTPAUSE
+	bool "Zihintpause pause hint extension"
+	default n
+	---help---
+		Enable RISC-V Zihintpause extension. Provides the pause
+		instruction as a hint in spin-wait loops to reduce power
+		consumption and release hardware resources.
+
+config ARCH_RV_ISA_ZIHINTNTL
+	bool "Zihintntl non-temporal locality hint extension"
+	default n
+	---help---
+		Enable RISC-V Zihintntl extension. Provides the ntl.* (ntl.p1,
+		ntl.pall, ntl.s1, ntl.all) non-temporal locality hints, emitted
+		before a memory access to indicate the access has no temporal
+		locality at the given (or all) cache level. On hardware without
+		Zihintntl the hints decode as no-ops.
+
 config ARCH_RV_ISA_V
 	bool
 	default n
@@ -697,6 +718,28 @@ config ARCH_RV_MACHINE_ISA_1_13
 		Indicates support for Machine ISA Version 1.13 or later.
 		This version defined hardware error and software check exception codes,
 		which extend the range of exception codes from 0 ~ 15 to 0 ~ 19.
+
+config ARCH_RV_ISA_ZACAS
+	bool "Enable Zacas (atomic compare-and-swap) extension"
+	default n
+	depends on ARCH_RV_ISA_A
+	---help---
+		Enable the RISC-V Zacas extension, which provides native hardware
+		compare-and-swap instructions (amocas.w/.d/.q) to replace LR/SC
+		retry loops for cmpxchg / atomic_compare_exchange. This benefits
+		spinlocks, the scheduler, memory management and lock-free data
+		structures.
+
+		Appends "_zacas" to the -march string. Toolchain code generation
+		differs:
+		  - clang >= 19 (e.g. the bundled clang-21): lowers __atomic
+		    compare-exchange directly to amocas. RECOMMENDED.
+		  - clang 18: needs ARCH_RV_EXPERIMENTAL_EXTENSIONS=zacas instead.
+		  - GCC: some releases reject zacas in -march (e.g. 14.3), and
+		    the ones that accept it may still emit LR/SC (e.g. 13.4).
+
+		So selecting this only yields hardware CAS when building with a
+		toolchain whose code generator actually emits amocas (clang 19+).
 
 config ARCH_RV_ISA_ZICSR_ZIFENCEI
 	bool "Enable Zicsr and Zifencei extensions (GCC >= 12.1.0.)"
@@ -891,6 +934,63 @@ config RISCV_PERCPU_SCRATCH
 		the same.
 		This option will enable Scratch-based Per-CPU storage to distinguish
 		the real cpu index.
+
+choice
+	prompt "RISC-V D-Cache Implementation"
+	depends on ARCH_DCACHE
+	default RISCV_CACHE_LITEX if ARCH_CHIP_LITEX
+	default RISCV_CACHE_EIC7700X if ARCH_CHIP_EIC7700X
+	default RISCV_CACHE_ZICBOM
+
+config RISCV_CACHE_ZICBOM
+	bool "Zicbom (standard)"
+	---help---
+		Use standard RISC-V Zicbom extension for cache management.
+		Provides cbo.clean, cbo.flush, cbo.inval operations.
+
+config RISCV_CACHE_LITEX
+	bool "LiteX"
+	depends on ARCH_CHIP_LITEX
+	---help---
+		Use LiteX vendor-specific cache instructions.
+
+config RISCV_CACHE_EIC7700X
+	bool "EIC7700X"
+	depends on ARCH_CHIP_EIC7700X
+	---help---
+		Use the flush register of the EIC7700X L3 cache controller.  The
+		cores of this chip have no Zicbom.
+
+endchoice
+
+if RISCV_CACHE_ZICBOM
+
+config RISCV_CACHE_LINE_SIZE
+	int "Cache line size in bytes"
+	default 64
+	---help---
+		Cache line size in bytes for RISC-V cache operations.
+		Common values are 32 or 64 bytes. This should match the
+		actual cache line size of the target processor.
+
+config RISCV_CACHE_ZICBOZ
+	bool "Zicboz cache-block zero extension"
+	default n
+	select ARCH_DCACHE_ZERO
+	---help---
+		Enable RISC-V Zicboz extension support.
+		Provides cbo.zero instruction for efficient cache-block zeroing.
+
+config RISCV_CACHE_ZICBOP
+	bool "Zicbop cache-block prefetch extension"
+	default n
+	select ARCH_CACHE_PREFETCH
+	---help---
+		Enable RISC-V Zicbop extension support.
+		Provides prefetch.i, prefetch.r, prefetch.w hint instructions
+		for software prefetching.
+
+endif # RISCV_CACHE_ZICBOM
 
 # Option to run NuttX in supervisor mode. This is obviously not usable in
 # flat mode, is questionable in protected mode, but is mandatory in kernel

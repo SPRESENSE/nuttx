@@ -42,6 +42,7 @@
 #include <crypto/curve25519.h>
 #include <crypto/ecc.h>
 #include <crypto/rsa.h>
+#include <crypto/sha2.h>
 #include <crypto/xform.h>
 #include <sys/param.h>
 
@@ -84,21 +85,29 @@ struct swkey_context_s
 #ifdef CONFIG_CRYPTO_CRYPTODEV_SOFTWARE_CRYPTO
 
 /* RSA components as big-endian integers; comp[SWCR_RSA_X] doubles as the
- * working value of the operation.
+ * working value of the operation.  The slot number is the index of the
+ * parameter that carries the component, so a component is always loaded
+ * from krp_param[slot] into comp[slot].
  */
 
-enum swcr_rsa_comp_e
+enum swcr_rsa_slot_e
 {
   SWCR_RSA_X = 0,
   SWCR_RSA_N,
   SWCR_RSA_E,
-  SWCR_RSA_NCOMP
+  SWCR_RSA_D,
+  SWCR_RSA_P,
+  SWCR_RSA_Q,
+  SWCR_RSA_DP,
+  SWCR_RSA_DQ,
+  SWCR_RSA_QP,
+  SWCR_RSA_NSLOTS
 };
 
 struct swcr_rsa_s
 {
-  uint8_t comp[SWCR_RSA_NCOMP][RSA_MAX_BYTES];
-  size_t len[SWCR_RSA_NCOMP];
+  uint8_t comp[SWCR_RSA_NSLOTS][RSA_MAX_BYTES];
+  size_t len[SWCR_RSA_NSLOTS];
 };
 
 #endif /* CONFIG_CRYPTO_CRYPTODEV_SOFTWARE_CRYPTO */
@@ -2486,81 +2495,95 @@ done:
   return 0;
 }
 
+/* HMAC over msg with the schedule of a PBKDF2 session: the ipad and
+ * opad states were captured at setkey, so an iteration restores one
+ * instead of rebuilding it.
+ */
+
+static void swcr_pbkdf2_hmac(FAR struct swcr_data *sw,
+                            FAR const uint8_t *msg, size_t msglen,
+                            FAR uint8_t *out)
+{
+  FAR const struct auth_hash *axf = sw->sw_axf;
+
+  /* inner = H((key ^ ipad) || msg) */
+
+  memcpy(&sw->sw_ctx, sw->sw_ictx, axf->ctxsize);
+  axf->update(&sw->sw_ctx, msg, msglen);
+  axf->final(out, &sw->sw_ctx);
+
+  /* out = H((key ^ opad) || inner) */
+
+  memcpy(&sw->sw_ctx, sw->sw_octx, axf->ctxsize);
+  axf->update(&sw->sw_ctx, out, axf->hashsize);
+  axf->final(out, &sw->sw_ctx);
+}
+
 int swcr_pbkdf2(FAR struct cryptop *crp,
                 FAR struct cryptodesc *crd,
-                FAR struct swcr_data *swd,
+                FAR struct swcr_data *sw,
                 caddr_t buf)
 {
-  uint8_t U[64];
-  uint8_t T[64];
-  uint8_t macbuf[64];
-  uint8_t ictx[256];
-  struct cryptop crp_dummy;
-  struct cryptodesc crd_dummy;
-
+  FAR const struct auth_hash *axf = sw->sw_axf;
+  uint8_t saltblk[HMAC_MAX_BLOCK_LEN + AALG_MAX_RESULT_LEN + 4];
+  uint8_t U[AALG_MAX_RESULT_LEN];
+  uint8_t T[AALG_MAX_RESULT_LEN];
   size_t generated = 0;
   uint32_t blocknum;
   uint32_t i;
   uint32_t j;
 
-  crp_dummy.crp_mac = (caddr_t)macbuf;
+  if (sw->sw_ictx == NULL || sw->sw_octx == NULL || crp->crp_iter < 1)
+    {
+      return -EINVAL;
+    }
+
+  /* The salt comes from the caller; it must fit the salt block next
+   * to the big-endian block counter.
+   */
+
+  if (crp->crp_ilen + 4 > (int)sizeof(saltblk))
+    {
+      return -EINVAL;
+    }
 
   for (blocknum = 1; generated < crp->crp_olen; blocknum++)
     {
-      uint8_t saltblk[crp->crp_ilen + 4];
+      /* U1 = HMAC(password, salt || INT_32_BE(blocknum)) */
 
       memcpy(saltblk, crp->crp_buf, crp->crp_ilen);
       *(FAR uint32_t *)(saltblk + crp->crp_ilen) = htobe32(blocknum);
+      swcr_pbkdf2_hmac(sw, saltblk, crp->crp_ilen + 4, U);
+      memcpy(T, U, axf->hashsize);
 
-      memcpy(ictx, swd->sw_ictx, swd->sw_axf->ctxsize);
-      memcpy(&swd->sw_ctx, ictx, swd->sw_axf->ctxsize);
+      /* U2..Uc = HMAC(password, U(i-1)); T = U1 ^ U2 ^ ... ^ Uc */
 
-      crd_dummy.crd_skip = 0;
-      crd_dummy.crd_flags = 0;
-
-      /* U1 */
-
-      crd_dummy.crd_len = crp->crp_ilen + 4;
-      swcr_authcompute(&crp_dummy, &crd_dummy, swd, (caddr_t)saltblk);
-
-      memcpy(U, macbuf, swd->sw_axf->hashsize);
-      memcpy(T, U, swd->sw_axf->hashsize);
-
-      /* U2..Uc */
-
-      for (i = 1; i < crp->crp_iter; i++)
+      for (i = 1; i < (uint32_t)crp->crp_iter; i++)
         {
-          memcpy(&swd->sw_ctx, ictx, swd->sw_axf->ctxsize);
-
-          crd_dummy.crd_len = swd->sw_axf->hashsize;
-          swcr_authcompute(&crp_dummy, &crd_dummy, swd, (caddr_t)U);
-
-          memcpy(U, macbuf, swd->sw_axf->hashsize);
-
-          for (j = 0; j < swd->sw_axf->hashsize; j++)
+          swcr_pbkdf2_hmac(sw, U, axf->hashsize, U);
+          for (j = 0; j < axf->hashsize; j++)
             {
               T[j] ^= U[j];
             }
         }
 
-      size_t tocopy = MIN(crp->crp_olen - generated,
-                          swd->sw_axf->hashsize);
+      size_t tocopy = MIN(crp->crp_olen - generated, axf->hashsize);
 
-      memcpy(crp->crp_mac + generated, T, tocopy);
+      memcpy((FAR uint8_t *)crp->crp_mac + generated, T, tocopy);
       generated += tocopy;
     }
 
   return 0;
 }
 
-/* Load krp_param[slot] into rsa->comp[comp], big-endian.  The component
+/* Load krp_param[slot] into rsa->comp[slot], big-endian.  The component
  * is required and must fit RSA_MAX_BYTES.  With CRD_F_KEYID the param
  * carries a key id and the component comes from the software key store,
  * in the little-endian order an in-line param uses.
  */
 
 static int swcr_rsa_load(FAR struct cryptkop *krp,
-                         FAR struct swcr_rsa_s *rsa, int comp, int slot)
+                         FAR struct swcr_rsa_s *rsa, int slot)
 {
 #ifdef CONFIG_CRYPTO_CRYPTODEV_SOFTWARE_KEYMGMT
   FAR struct swkey_context_s *ctx;
@@ -2584,7 +2607,7 @@ static int swcr_rsa_load(FAR struct cryptkop *krp,
         }
 
       ret = swkey_read(&ctx->file, *(FAR uint32_t *)param->crp_p,
-                       rsa->comp[comp], RSA_MAX_BYTES);
+                       rsa->comp[slot], RSA_MAX_BYTES);
       if (ret < 0)
         {
           return ret;
@@ -2608,7 +2631,7 @@ static int swcr_rsa_load(FAR struct cryptkop *krp,
           return -ENOBUFS;
         }
 
-      memcpy(rsa->comp[comp], param->crp_p, len);
+      memcpy(rsa->comp[slot], param->crp_p, len);
     }
 
   /* swkey_read() reports the stored size, which can exceed what it copied */
@@ -2630,7 +2653,7 @@ static int swcr_rsa_load(FAR struct cryptkop *krp,
         }
 
       sret = swkey_read(&sctx->file, *(FAR uint32_t *)param->crp_p,
-                        rsa->comp[comp], len);
+                        rsa->comp[slot], len);
       if (sret < 0)
         {
           return sret;
@@ -2641,25 +2664,113 @@ static int swcr_rsa_load(FAR struct cryptkop *krp,
           sret = len;
         }
 
-      swcr_reverse(rsa->comp[comp], len);
-      rsa->len[comp] = len;
+      if (!(krp->krp_flags & CRYPTO_F_STD_ENCODING))
+        {
+          swcr_reverse(rsa->comp[slot], len);
+        }
+
+      rsa->len[slot] = len;
       return OK;
 #else
       return -ENOTSUP;
 #endif
     }
 
-  memcpy(rsa->comp[comp], param->crp_p, len);
-  swcr_reverse(rsa->comp[comp], len);
-  rsa->len[comp] = len;
+  memcpy(rsa->comp[slot], param->crp_p, len);
+  if (!(krp->krp_flags & CRYPTO_F_STD_ENCODING))
+    {
+      swcr_reverse(rsa->comp[slot], len);
+    }
+
+  rsa->len[slot] = len;
   return OK;
 }
 
-/* Compute out[] = in[]^exp mod n, both little-endian; in and out may
- * alias.  Returns the modulus length in bytes or a negated errno.
+/* Load the public components.  A key-id public key may leave e out and
+ * mean 65537.
  */
 
-static int swcr_rsa_run(FAR struct cryptkop *krp, int eslot, int nslot,
+static int swcr_rsa_load_public(FAR struct cryptkop *krp,
+                                FAR struct swcr_rsa_s *rsa)
+{
+  static const uint8_t default_e[] =
+  {
+    0x01, 0x00, 0x01
+  };
+
+  int ret;
+
+  ret = swcr_rsa_load(krp, rsa, SWCR_RSA_N);
+  if (ret < 0)
+    {
+      return ret;
+    }
+
+  if (krp->krp_param[SWCR_RSA_E].crp_nbits == 0 &&
+      (krp->krp_flags & CRD_F_KEYID))
+    {
+      memcpy(rsa->comp[SWCR_RSA_E], default_e, sizeof(default_e));
+      rsa->len[SWCR_RSA_E] = sizeof(default_e);
+      return OK;
+    }
+
+  return swcr_rsa_load(krp, rsa, SWCR_RSA_E);
+}
+
+/* The caller selects the CRT form by passing dp, as rpmsg and vhost do
+ * when they pick CRK_MOD_EXP_CRT; every component of the chosen form is
+ * required.
+ */
+
+static int swcr_rsa_load_private(FAR struct cryptkop *krp,
+                                 FAR struct swcr_rsa_s *rsa)
+{
+  int ret;
+
+  ret = swcr_rsa_load(krp, rsa, SWCR_RSA_N);
+  if (ret < 0)
+    {
+      return ret;
+    }
+
+  if (krp->krp_param[SWCR_RSA_DP].crp_nbits == 0)
+    {
+      return swcr_rsa_load(krp, rsa, SWCR_RSA_D);
+    }
+
+  ret = swcr_rsa_load(krp, rsa, SWCR_RSA_P);
+  if (ret < 0)
+    {
+      return ret;
+    }
+
+  ret = swcr_rsa_load(krp, rsa, SWCR_RSA_Q);
+  if (ret < 0)
+    {
+      return ret;
+    }
+
+  ret = swcr_rsa_load(krp, rsa, SWCR_RSA_DP);
+  if (ret < 0)
+    {
+      return ret;
+    }
+
+  ret = swcr_rsa_load(krp, rsa, SWCR_RSA_DQ);
+  if (ret < 0)
+    {
+      return ret;
+    }
+
+  return swcr_rsa_load(krp, rsa, SWCR_RSA_QP);
+}
+
+/* Run the public or private primitive on the little-endian integer in[]
+ * and store the low outlen bytes of the result, little-endian, in out[];
+ * in and out may alias.  Returns the modulus length or a negated errno.
+ */
+
+static int swcr_rsa_run(FAR struct cryptkop *krp, bool private,
                         FAR const uint8_t *in, size_t inlen,
                         FAR uint8_t *out, size_t outlen)
 {
@@ -2676,13 +2787,15 @@ static int swcr_rsa_run(FAR struct cryptkop *krp, int eslot, int nslot,
       return -ENOMEM;
     }
 
-  ret = swcr_rsa_load(krp, rsa, SWCR_RSA_N, nslot);
-  if (ret < 0)
+  if (private)
     {
-      goto out;
+      ret = swcr_rsa_load_private(krp, rsa);
+    }
+  else
+    {
+      ret = swcr_rsa_load_public(krp, rsa);
     }
 
-  ret = swcr_rsa_load(krp, rsa, SWCR_RSA_E, eslot);
   if (ret < 0)
     {
       goto out;
@@ -2692,6 +2805,18 @@ static int swcr_rsa_run(FAR struct cryptkop *krp, int eslot, int nslot,
   key.nlen = rsa->len[SWCR_RSA_N];
   key.e = rsa->comp[SWCR_RSA_E];
   key.elen = rsa->len[SWCR_RSA_E];
+  key.d = rsa->comp[SWCR_RSA_D];
+  key.dlen = rsa->len[SWCR_RSA_D];
+  key.p = rsa->comp[SWCR_RSA_P];
+  key.plen = rsa->len[SWCR_RSA_P];
+  key.q = rsa->comp[SWCR_RSA_Q];
+  key.qlen = rsa->len[SWCR_RSA_Q];
+  key.dp = rsa->comp[SWCR_RSA_DP];
+  key.dplen = rsa->len[SWCR_RSA_DP];
+  key.dq = rsa->comp[SWCR_RSA_DQ];
+  key.dqlen = rsa->len[SWCR_RSA_DQ];
+  key.qp = rsa->comp[SWCR_RSA_QP];
+  key.qplen = rsa->len[SWCR_RSA_QP];
 
   modlen = rsa_modulus_len(key.n, key.nlen);
   if (modlen == 0)
@@ -2705,25 +2830,58 @@ static int swcr_rsa_run(FAR struct cryptkop *krp, int eslot, int nslot,
    */
 
   ret = -EINVAL;
-  for (i = modlen; i < inlen; i++)
+  x = rsa->comp[SWCR_RSA_X];
+  if (krp->krp_flags & CRYPTO_F_STD_ENCODING)
     {
-      if (in[i] != 0)
+      /* Leading bytes carry the padding of a longer operand */
+
+      for (i = 0; i + modlen < inlen; i++)
         {
-          goto out;
+          if (in[i] != 0)
+            {
+              goto out;
+            }
         }
+
+      /* I2OSP right-aligns the integer in the modulus-wide buffer */
+
+      memcpy(x + (inlen < modlen ? modlen - inlen : 0),
+             in + (inlen > modlen ? inlen - modlen : 0),
+             MIN(inlen, modlen));
+    }
+  else
+    {
+      for (i = modlen; i < inlen; i++)
+        {
+          if (in[i] != 0)
+            {
+              goto out;
+            }
+        }
+
+      memcpy(x, in, MIN(inlen, modlen));
+      swcr_reverse(x, modlen);
     }
 
-  x = rsa->comp[SWCR_RSA_X];
-  memcpy(x, in, MIN(inlen, modlen));
-  swcr_reverse(x, modlen);
+  if (private)
+    {
+      ret = rsa_private(x, modlen, &key);
+    }
+  else
+    {
+      ret = rsa_public(x, modlen, &key);
+    }
 
-  ret = rsa_public(x, modlen, &key);
   if (ret < 0)
     {
       goto out;
     }
 
-  swcr_reverse(x, modlen);
+  if (!(krp->krp_flags & CRYPTO_F_STD_ENCODING))
+    {
+      swcr_reverse(x, modlen);
+    }
+
   memcpy(out, x, MIN(outlen, modlen));
   if (outlen > modlen)
     {
@@ -2738,6 +2896,20 @@ out:
   return ret;
 }
 
+static int swcr_rsa_public(FAR struct cryptkop *krp,
+                           FAR const uint8_t *in, size_t inlen,
+                           FAR uint8_t *out, size_t outlen)
+{
+  return swcr_rsa_run(krp, false, in, inlen, out, outlen);
+}
+
+static int swcr_rsa_private(FAR struct cryptkop *krp,
+                            FAR const uint8_t *in, size_t inlen,
+                            FAR uint8_t *out, size_t outlen)
+{
+  return swcr_rsa_run(krp, true, in, inlen, out, outlen);
+}
+
 int swcr_mod_exp(FAR struct cryptkop *krp)
 {
   FAR struct crparam *src = &krp->krp_param[0];
@@ -2745,14 +2917,322 @@ int swcr_mod_exp(FAR struct cryptkop *krp)
                                             krp->krp_oparams - 1];
   int ret;
 
-  /* Params: 0 = base, 1 = exponent, 2 = modulus, last = result.  The
-   * exponent is whatever the caller holds, e for a public operation and
-   * d for a private one; rsa_public() computes x^e mod n either way.
+  /* Params: 0 = base, 1 = n, 2 = e, last = result.  The exponent is
+   * whatever the caller holds in the e slot, e for a public operation
+   * and d for a private one; rsa_public() computes x^e mod n either way.
    */
 
-  ret = swcr_rsa_run(krp, 1, 2, (FAR const uint8_t *)src->crp_p,
-                     src->crp_nbits / 8, (FAR uint8_t *)dst->crp_p,
-                     dst->crp_nbits / 8);
+  ret = swcr_rsa_public(krp, (FAR const uint8_t *)src->crp_p,
+                        src->crp_nbits / 8, (FAR uint8_t *)dst->crp_p,
+                        dst->crp_nbits / 8);
+  if (ret < 0)
+    {
+      return ret;
+    }
+
+  return OK;
+}
+
+/* EMSA-PKCS1-v1_5 with SHA-256 (RFC 8017 9.2), stored byte-reversed like
+ * every other RSA integer cryptodev carries; hash[] is reversed as well.
+ */
+
+static int swcr_rsa_pkcs15_encode(FAR uint8_t *em, size_t emlen,
+                                  FAR const uint8_t *hash, size_t hashlen,
+                                  bool be)
+{
+  static const uint8_t digestinfo[] =
+  {
+    0x20, 0x04, 0x00, 0x05, 0x01, 0x02, 0x04, 0x03, 0x65, 0x01,
+    0x48, 0x86, 0x60, 0x09, 0x06, 0x0d, 0x30, 0x31, 0x30
+  };
+
+  static const uint8_t digestinfo_std[] =
+  {
+    0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01,
+    0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20
+  };
+
+  size_t pslen;
+
+  if (hash == NULL || hashlen != SHA256_DIGEST_LENGTH ||
+      emlen < hashlen + sizeof(digestinfo) + 11)
+    {
+      return -EINVAL;
+    }
+
+  pslen = emlen - hashlen - sizeof(digestinfo) - 3;
+  if (be)
+    {
+      /* EM = 0x00 || 0x01 || PS || 0x00 || DigestInfo || H */
+
+      em[0] = 0x00;
+      em[1] = 0x01;
+      memset(em + 2, 0xff, pslen);
+      em[2 + pslen] = 0x00;
+      memcpy(em + 3 + pslen, digestinfo_std, sizeof(digestinfo_std));
+      memcpy(em + 3 + pslen + sizeof(digestinfo_std), hash, hashlen);
+      return OK;
+    }
+
+  memcpy(em, hash, hashlen);
+  em += hashlen;
+  memcpy(em, digestinfo, sizeof(digestinfo));
+  em += sizeof(digestinfo);
+  *em++ = 0x00;
+  memset(em, 0xff, pslen);
+  em += pslen;
+  *em++ = 0x01;
+  *em = 0x00;
+  return OK;
+}
+
+static int swcr_rsa_pkcs15_sign(FAR struct cryptkop *krp)
+{
+  FAR struct crparam *src;
+  FAR struct crparam *dst;
+  FAR uint8_t *em;
+  size_t len;
+  int ret;
+
+  /* Params: 0 = hash, 1 = n, 2 = e, 3 = d, 4 = p, 5 = q, 6 = dp,
+   * 7 = dq, 8 = qp, last = signature.  The encoded message is built
+   * in the output buffer and raised to d in place.
+   */
+
+  src = &krp->krp_param[0];
+  dst = &krp->krp_param[krp->krp_iparams + krp->krp_oparams - 1];
+  em = (FAR uint8_t *)dst->crp_p;
+  len = dst->crp_nbits / 8;
+
+  ret = swcr_rsa_pkcs15_encode(em, len, (FAR const uint8_t *)src->crp_p,
+                               src->crp_nbits / 8,
+                               (krp->krp_flags &
+                                CRYPTO_F_STD_ENCODING) != 0);
+  if (ret < 0)
+    {
+      return ret;
+    }
+
+  ret = swcr_rsa_private(krp, em, len, em, len);
+  if (ret < 0)
+    {
+      return ret;
+    }
+
+  if (ret != (int)len)
+    {
+      return -EINVAL;
+    }
+
+  return OK;
+}
+
+/* RSASSA-PSS with SHA-256, MGF1 and a 32-byte salt (RFC 8017 8.1).  The
+ * encoding runs on big-endian strings as the RFC defines it; mHash comes
+ * in byte-reversed and EM is reversed before the private operation.
+ */
+
+static int swcr_rsa_pss_sign(FAR struct cryptkop *krp)
+{
+  uint8_t m_prime[8 + 2 * SHA256_DIGEST_LENGTH];
+  uint8_t hash[SHA256_DIGEST_LENGTH];
+  FAR const uint8_t *mhash;
+  FAR struct crparam *src;
+  FAR struct crparam *dst;
+  FAR uint8_t *salt;
+  FAR uint8_t *em;
+  size_t emlen;
+  size_t dblen;
+  size_t hlen;
+  size_t i;
+  SHA2_CTX ctx;
+  int ret;
+
+  /* Params: 0 = mHash, 1 = n, 2 = e, 3 = d, 4 = p, 5 = q, 6 = dp,
+   * 7 = dq, 8 = qp, last = signature.
+   */
+
+  src = &krp->krp_param[0];
+  dst = &krp->krp_param[krp->krp_iparams + krp->krp_oparams - 1];
+  mhash = (FAR const uint8_t *)src->crp_p;
+  em = (FAR uint8_t *)dst->crp_p;
+  hlen = SHA256_DIGEST_LENGTH;
+  emlen = dst->crp_nbits / 8;
+  if (mhash == NULL || src->crp_nbits / 8 != hlen ||
+      emlen < 2 * hlen + 2 || emlen > RSA_MAX_BYTES)
+    {
+      return -EINVAL;
+    }
+
+  /* H = Hash(0x00 * 8 || mHash || salt) */
+
+  memset(m_prime, 0, 8);
+  for (i = 0; i < hlen; i++)
+    {
+      m_prime[8 + i] = (krp->krp_flags & CRYPTO_F_STD_ENCODING) ?
+                        mhash[i] : mhash[hlen - 1 - i];
+    }
+
+  salt = m_prime + 8 + hlen;
+  arc4random_buf(salt, hlen);
+  sha256init(&ctx);
+  sha256update(&ctx, m_prime, sizeof(m_prime));
+  sha256final(hash, &ctx);
+
+  /* EM = (MGF1(H) ^ (PS || 0x01 || salt)) || H || 0xbc */
+
+  dblen = emlen - hlen - 1;
+  sha256_mgf1(hash, hlen, em, dblen);
+  em[dblen - hlen - 1] ^= 0x01;
+  for (i = 0; i < hlen; i++)
+    {
+      em[dblen - hlen + i] ^= salt[i];
+    }
+
+  em[0] &= 0x7f;
+  memcpy(em + dblen, hash, hlen);
+  em[emlen - 1] = 0xbc;
+  if (!(krp->krp_flags & CRYPTO_F_STD_ENCODING))
+    {
+      swcr_reverse(em, emlen);
+    }
+
+  ret = swcr_rsa_private(krp, em, emlen, em, emlen);
+  explicit_bzero(m_prime, sizeof(m_prime));
+  if (ret < 0)
+    {
+      return ret;
+    }
+
+  if (ret != (int)emlen)
+    {
+      return -EINVAL;
+    }
+
+  return OK;
+}
+
+static int swcr_rsa_pss_verify(FAR struct cryptkop *krp)
+{
+  uint8_t m_prime[8 + 2 * SHA256_DIGEST_LENGTH];
+  uint8_t hash[SHA256_DIGEST_LENGTH];
+  FAR const uint8_t *mhash;
+  FAR struct crparam *sig;
+  FAR struct crparam *msg;
+  FAR uint8_t *em;
+  FAR uint8_t *db;
+  size_t emlen;
+  size_t dblen;
+  size_t hlen;
+  size_t i;
+  SHA2_CTX ctx;
+  int ret;
+
+  /* Params: 0 = signature, 1 = n, 2 = e, 3 = mHash. */
+
+  sig = &krp->krp_param[0];
+  msg = &krp->krp_param[3];
+  mhash = (FAR const uint8_t *)msg->crp_p;
+  hlen = SHA256_DIGEST_LENGTH;
+  if (mhash == NULL || msg->crp_nbits / 8 != hlen)
+    {
+      return -EINVAL;
+    }
+
+  em = kmm_malloc(2 * RSA_MAX_BYTES);
+  if (em == NULL)
+    {
+      return -ENOMEM;
+    }
+
+  ret = swcr_rsa_public(krp, (FAR const uint8_t *)sig->crp_p,
+                        sig->crp_nbits / 8, em, RSA_MAX_BYTES);
+  if (ret < 0)
+    {
+      goto out;
+    }
+
+  emlen = ret;
+  ret = -EINVAL;
+  if (emlen < 2 * hlen + 2)
+    {
+      goto out;
+    }
+
+  ret = -EBADMSG;
+  if (!(krp->krp_flags & CRYPTO_F_STD_ENCODING))
+    {
+      swcr_reverse(em, emlen);
+    }
+
+  if (em[emlen - 1] != 0xbc || (em[0] & 0x80) != 0)
+    {
+      goto out;
+    }
+
+  /* DB = maskedDB ^ MGF1(H) must be PS || 0x01 || salt */
+
+  dblen = emlen - hlen - 1;
+  db = em + RSA_MAX_BYTES;
+  sha256_mgf1(em + dblen, hlen, db, dblen);
+  for (i = 0; i < dblen; i++)
+    {
+      db[i] ^= em[i];
+    }
+
+  db[0] &= 0x7f;
+  for (i = 0; i < dblen - hlen - 1; i++)
+    {
+      if (db[i] != 0)
+        {
+          goto out;
+        }
+    }
+
+  if (db[dblen - hlen - 1] != 0x01)
+    {
+      goto out;
+    }
+
+  memset(m_prime, 0, 8);
+  for (i = 0; i < hlen; i++)
+    {
+      m_prime[8 + i] = (krp->krp_flags & CRYPTO_F_STD_ENCODING) ?
+                        mhash[i] : mhash[hlen - 1 - i];
+    }
+
+  memcpy(m_prime + 8 + hlen, db + dblen - hlen, hlen);
+  sha256init(&ctx);
+  sha256update(&ctx, m_prime, sizeof(m_prime));
+  sha256final(hash, &ctx);
+
+  if (timingsafe_bcmp(hash, em + dblen, hlen) == 0)
+    {
+      ret = OK;
+    }
+
+out:
+  explicit_bzero(m_prime, sizeof(m_prime));
+  kmm_free(em);
+  return ret;
+}
+
+static int swcr_mod_exp_crt(FAR struct cryptkop *krp)
+{
+  FAR struct crparam *src = &krp->krp_param[0];
+  FAR struct crparam *dst = &krp->krp_param[krp->krp_iparams +
+                                             krp->krp_oparams - 1];
+  int ret;
+
+  /* Params: 0 = base, 1 = n, 2 = e, 3 = d, 4 = p, 5 = q, 6 = dp,
+   * 7 = dq, 8 = qp, last = result.  Passing dp selects the CRT form;
+   * rsa_private() also runs with d alone when dp is empty.
+   */
+
+  ret = swcr_rsa_private(krp, (FAR uint8_t *)src->crp_p,
+                         src->crp_nbits / 8, (FAR uint8_t *)dst->crp_p,
+                         dst->crp_nbits / 8);
   if (ret < 0)
     {
       return ret;
@@ -2794,51 +3274,103 @@ static int swcr_dh_make_common(FAR struct cryptkop *krp)
   return curve25519(shared, secret, public);
 }
 
+/* With padding given and padding || hash spanning the modulus, the
+ * caller supplied the whole encoded message; otherwise the standard
+ * EMSA-PKCS1-v1_5 encoding of hash is expected.
+ */
+
 int swcr_rsa_verify(FAR struct cryptkop *krp)
 {
-  FAR struct crparam *sig = &krp->krp_param[2];
-  FAR struct crparam *hash = &krp->krp_param[3];
-  FAR struct crparam *padding = &krp->krp_param[4];
+  FAR struct crparam *sig = &krp->krp_param[0];
+  FAR struct crparam *padding = &krp->krp_param[3];
+  FAR struct crparam *hash = &krp->krp_param[4];
+  FAR uint8_t *expect;
   FAR uint8_t *em;
   size_t hashlen = hash->crp_nbits / 8;
   size_t padlen = padding->crp_nbits / 8;
+  size_t len;
   int ret;
 
-  /* Params: 0 = e, 1 = n, 2 = signature, 3 = hash, 4 = padding.  The
-   * signature is raised to e and the result, little-endian, must start
-   * with the hash and continue with the padding.
+  /* Params: 0 = signature, 1 = n, 2 = e, 3 = padding, 4 = hash.  The
+   * signature is raised to e and the result, little-endian, must match
+   * the encoded message the signer built.
    */
 
-  em = kmm_malloc(RSA_MAX_BYTES);
+  em = kmm_malloc(2 * RSA_MAX_BYTES);
   if (em == NULL)
     {
       return -ENOMEM;
     }
 
-  ret = swcr_rsa_run(krp, 0, 1, (FAR const uint8_t *)sig->crp_p,
-                     sig->crp_nbits / 8, em, RSA_MAX_BYTES);
-  if (ret >= 0)
+  ret = swcr_rsa_public(krp, (FAR const uint8_t *)sig->crp_p,
+                        sig->crp_nbits / 8, em, RSA_MAX_BYTES);
+  if (ret < 0)
     {
-      if (hash->crp_p == NULL || padding->crp_p == NULL ||
-          hashlen + padlen > RSA_MAX_BYTES)
-        {
-          ret = -EINVAL;
-        }
-      else if (timingsafe_bcmp(em, hash->crp_p, hashlen) != 0 ||
-               timingsafe_bcmp(em + hashlen, padding->crp_p, padlen) != 0)
-        {
-          /* Not the signed hash: a bad signature, not a bad request */
+      goto out;
+    }
 
-          ret = -EBADMSG;
+  len = ret;
+  expect = em + RSA_MAX_BYTES;
+  if (padding->crp_p != NULL && hash->crp_p != NULL &&
+      padlen + hashlen == len)
+    {
+      if (krp->krp_flags & CRYPTO_F_STD_ENCODING)
+        {
+          memcpy(expect, padding->crp_p, padlen);
+          memcpy(expect + padlen, hash->crp_p, hashlen);
         }
       else
         {
-          ret = OK;
+          memcpy(expect, hash->crp_p, hashlen);
+          memcpy(expect + hashlen, padding->crp_p, padlen);
         }
+
+      ret = OK;
+    }
+  else
+    {
+      ret = swcr_rsa_pkcs15_encode(expect, len,
+                                   (FAR const uint8_t *)hash->crp_p,
+                                   hashlen,
+                                   (krp->krp_flags &
+                                    CRYPTO_F_STD_ENCODING) != 0);
     }
 
+  if (ret == OK && timingsafe_bcmp(em, expect, len) != 0)
+    {
+      /* Not the signed hash: a bad signature, not a bad request */
+
+      ret = -EBADMSG;
+    }
+
+out:
   kmm_free(em);
   return ret;
+}
+
+/* Copy an ECC integer in the encoding the request asks for: a flagged
+ * request carries it big-endian, right-aligned in the secp256r1-wide
+ * buffer as SEC1 writes it, otherwise it goes through swcr_ecc_copy()
+ * and comes out byte-reversed.
+ */
+
+static int swcr_ecc_copy_enc(FAR const struct cryptkop *krp,
+                             FAR void *dst, FAR const void *src,
+                             size_t len)
+{
+  if (src == NULL || len == 0 || len > secp256r1)
+    {
+      return -EINVAL;
+    }
+
+  if ((krp->krp_flags & CRYPTO_F_STD_ENCODING) != 0)
+    {
+      memset(dst, 0, secp256r1);
+      memcpy((FAR uint8_t *)dst + (secp256r1 - len), src, len);
+      return OK;
+    }
+
+  return swcr_ecc_copy(dst, src, len);
 }
 
 static int swcr_ecc256_genkey(FAR struct cryptkop *krp)
@@ -2852,9 +3384,9 @@ static int swcr_ecc256_genkey(FAR struct cryptkop *krp)
       return -EINVAL;
     }
 
-  swcr_ecc_copy(krp->krp_param[0].crp_p, d, secp256r1);
-  swcr_ecc_copy(krp->krp_param[1].crp_p, x, secp256r1);
-  swcr_ecc_copy(krp->krp_param[2].crp_p, y, secp256r1);
+  swcr_ecc_copy_enc(krp, krp->krp_param[0].crp_p, d, secp256r1);
+  swcr_ecc_copy_enc(krp, krp->krp_param[1].crp_p, x, secp256r1);
+  swcr_ecc_copy_enc(krp, krp->krp_param[2].crp_p, y, secp256r1);
   explicit_bzero(d, sizeof(d));
   return OK;
 }
@@ -2895,7 +3427,7 @@ static int swcr_ecc256_sign(FAR struct cryptkop *krp)
     }
   else
     {
-      ret = swcr_ecc_copy(d, krp->krp_param[0].crp_p,
+      ret = swcr_ecc_copy_enc(krp, d, krp->krp_param[0].crp_p,
                           krp->krp_param[0].crp_nbits / 8);
       if (ret < 0)
         {
@@ -2903,7 +3435,7 @@ static int swcr_ecc256_sign(FAR struct cryptkop *krp)
         }
     }
 
-  ret = swcr_ecc_copy(hash, krp->krp_param[1].crp_p,
+  ret = swcr_ecc_copy_enc(krp, hash, krp->krp_param[1].crp_p,
                       krp->krp_param[1].crp_nbits / 8);
   if (ret < 0)
     {
@@ -2916,8 +3448,9 @@ static int swcr_ecc256_sign(FAR struct cryptkop *krp)
       goto out;
     }
 
-  swcr_ecc_copy(krp->krp_param[2].crp_p, sig, secp256r1);
-  swcr_ecc_copy(krp->krp_param[3].crp_p, sig + secp256r1, secp256r1);
+  swcr_ecc_copy_enc(krp, krp->krp_param[2].crp_p, sig, secp256r1);
+  swcr_ecc_copy_enc(krp, krp->krp_param[3].crp_p, sig + secp256r1,
+                    secp256r1);
 
 out:
   explicit_bzero(d, sizeof(d));
@@ -2968,14 +3501,14 @@ static int swcr_ecc256_verify(FAR struct cryptkop *krp)
     }
   else
     {
-      ret = swcr_ecc_copy(x, krp->krp_param[0].crp_p,
+      ret = swcr_ecc_copy_enc(krp, x, krp->krp_param[0].crp_p,
                           krp->krp_param[0].crp_nbits / 8);
       if (ret < 0)
         {
           return ret;
         }
 
-      ret = swcr_ecc_copy(y, krp->krp_param[1].crp_p,
+      ret = swcr_ecc_copy_enc(krp, y, krp->krp_param[1].crp_p,
                           krp->krp_param[1].crp_nbits / 8);
       if (ret < 0)
         {
@@ -2983,21 +3516,22 @@ static int swcr_ecc256_verify(FAR struct cryptkop *krp)
         }
     }
 
-  ret = swcr_ecc_copy(signature, krp->krp_param[3].crp_p,
+  ret = swcr_ecc_copy_enc(krp, signature, krp->krp_param[3].crp_p,
                       krp->krp_param[3].crp_nbits / 8);
   if (ret < 0)
     {
       return ret;
     }
 
-  ret = swcr_ecc_copy(signature + secp256r1, krp->krp_param[4].crp_p,
-                      krp->krp_param[4].crp_nbits / 8);
+  ret = swcr_ecc_copy_enc(krp, signature + secp256r1,
+                          krp->krp_param[4].crp_p,
+                          krp->krp_param[4].crp_nbits / 8);
   if (ret < 0)
     {
       return ret;
     }
 
-  ret = swcr_ecc_copy(hash, krp->krp_param[5].crp_p,
+  ret = swcr_ecc_copy_enc(krp, hash, krp->krp_param[5].crp_p,
                       krp->krp_param[5].crp_nbits / 8);
   if (ret < 0)
     {
@@ -3037,21 +3571,21 @@ static int swcr_ecdh256_compute_shared(FAR struct cryptkop *krp)
 
   /* Private key: param[0]; peer public key: param[1]=Q.X, param[2]=Q.Y. */
 
-  ret = swcr_ecc_copy(x, krp->krp_param[1].crp_p,
+  ret = swcr_ecc_copy_enc(krp, x, krp->krp_param[1].crp_p,
                       krp->krp_param[1].crp_nbits / 8);
   if (ret < 0)
     {
       return ret;
     }
 
-  ret = swcr_ecc_copy(y, krp->krp_param[2].crp_p,
+  ret = swcr_ecc_copy_enc(krp, y, krp->krp_param[2].crp_p,
                       krp->krp_param[2].crp_nbits / 8);
   if (ret < 0)
     {
       return ret;
     }
 
-  ret = swcr_ecc_copy(privatekey, krp->krp_param[0].crp_p,
+  ret = swcr_ecc_copy_enc(krp, privatekey, krp->krp_param[0].crp_p,
                       krp->krp_param[0].crp_nbits / 8);
   if (ret < 0)
     {
@@ -3069,7 +3603,7 @@ static int swcr_ecdh256_compute_shared(FAR struct cryptkop *krp)
     }
   else
     {
-      swcr_ecc_copy(krp->krp_param[3].crp_p, secret, secp256r1);
+      swcr_ecc_copy_enc(krp, krp->krp_param[3].crp_p, secret, secp256r1);
     }
 
   explicit_bzero(privatekey, sizeof(privatekey));
@@ -3092,6 +3626,34 @@ int swcr_kprocess(struct cryptkop *krp)
     {
       case CRK_MOD_EXP:
         if ((krp->krp_status = swcr_mod_exp(krp)) != 0)
+          {
+            goto done;
+          }
+
+        break;
+      case CRK_MOD_EXP_CRT:
+        if ((krp->krp_status = swcr_mod_exp_crt(krp)) != 0)
+          {
+            goto done;
+          }
+
+        break;
+      case CRK_RSA_PKCS15_SIGN:
+        if ((krp->krp_status = swcr_rsa_pkcs15_sign(krp)) != 0)
+          {
+            goto done;
+          }
+
+        break;
+      case CRK_RSA_PSS_SIGN:
+        if ((krp->krp_status = swcr_rsa_pss_sign(krp)) != 0)
+          {
+            goto done;
+          }
+
+        break;
+      case CRK_RSA_PSS_VERIFY:
+        if ((krp->krp_status = swcr_rsa_pss_verify(krp)) != 0)
           {
             goto done;
           }
@@ -3245,6 +3807,10 @@ void swcr_init(void)
 
   memset(kalgs, 0, sizeof(kalgs));
   kalgs[CRK_MOD_EXP] = CRYPTO_ALG_FLAG_SUPPORTED;
+  kalgs[CRK_MOD_EXP_CRT] = CRYPTO_ALG_FLAG_SUPPORTED;
+  kalgs[CRK_RSA_PKCS15_SIGN] = CRYPTO_ALG_FLAG_SUPPORTED;
+  kalgs[CRK_RSA_PSS_SIGN] = CRYPTO_ALG_FLAG_SUPPORTED;
+  kalgs[CRK_RSA_PSS_VERIFY] = CRYPTO_ALG_FLAG_SUPPORTED;
   kalgs[CRK_DH_MAKE_PUBLIC] = CRYPTO_ALG_FLAG_SUPPORTED;
   kalgs[CRK_DH_COMPUTE_KEY] = CRYPTO_ALG_FLAG_SUPPORTED;
   kalgs[CRK_RSA_PKCS15_VERIFY] = CRYPTO_ALG_FLAG_SUPPORTED;

@@ -1,5 +1,5 @@
 /****************************************************************************
- * libs/libc/unistd/lib_fchdir.c
+ * libs/libc/signal/sig_bsdsignal.c
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -26,64 +26,68 @@
 
 #include <nuttx/config.h>
 
+#include <signal.h>
+#include <assert.h>
 #include <errno.h>
-#include <fcntl.h>
-#include <limits.h>
-#include <unistd.h>
-#include <nuttx/lib/lib.h>
-
-/****************************************************************************
- * Private Functions
- ****************************************************************************/
 
 /****************************************************************************
  * Public Functions
  ****************************************************************************/
 
 /****************************************************************************
- * Name: fchdir
+ * Name: bsd_signal
  *
  * Description:
- *   The fchdir() function changes the current workint directory of the
- *   calling process to the directory specified in fd.
- *
- *   The fchdir() function is identical to chdir(); the only difference is
- *   that the directory is given as an open file diescriptor.
+ *   The bsd_signal() function provides a partially compatible interface for
+ *   programs written to historical BSD signal() semantics: the signal
+ *   handler remains installed, the signal is added to the signal mask while
+ *   the handler executes, and SA_RESTART is set so restartable system calls
+ *   are automatically restarted.
  *
  * Input Parameters:
- *   fd - The file descriptor is the one used internally by the directory
- *        stream.
+ *   signo - Identifies the signal to operate on
+ *   func  - The new disposition of the signal (SIG_DFL, SIG_IGN, or handler)
  *
  * Returned Value:
- *   0(OK) on success; -1(ERROR) on failure with errno set appropriately:
- *
- *   EACCES
- *     Search permission was denied on the directory open on fd.
- *   EBADF
- *     fd is not a valid file descriptor.
+ *   Upon successful completion, bsd_signal() returns the previous
+ *   disposition of the signal.  Otherwise, SIG_ERR is returned and errno is
+ *   set to indicate the error.
  *
  ****************************************************************************/
 
-int fchdir(int fd)
+_sa_handler_t bsd_signal(int signo, _sa_handler_t func)
 {
-  FAR char *path;
-  int ret;
+  struct sigaction act;
+  struct sigaction oact;
+  int ret = -EINVAL;
 
-  path = lib_get_pathbuffer();
-  if (path == NULL)
+  if (!GOOD_SIGNO(signo) || UNCAUGHT_SIGNO(signo))
     {
-      set_errno(ENOMEM);
-      return ERROR;
+      goto err;
     }
 
-  ret = fcntl(fd, F_GETPATH, path);
-  if (ret < 0)
+  DEBUGASSERT(func != SIG_ERR && func != SIG_HOLD);
+
+  act.sa_handler = func;
+  act.sa_flags   = SA_RESTART;
+  sigemptyset(&act.sa_mask);
+
+  if (func != SIG_DFL && func != SIG_IGN)
     {
-      lib_put_pathbuffer(path);
-      return ret;
+      ret = sigaddset(&act.sa_mask, signo);
+      if (ret < 0)
+        {
+          goto err;
+        }
     }
 
-  ret = chdir(path);
-  lib_put_pathbuffer(path);
-  return ret;
+  ret = sigaction(signo, &act, &oact);
+  if (ret == OK)
+    {
+      return oact.sa_handler;
+    }
+
+err:
+  set_errno(-ret);
+  return (_sa_handler_t)SIG_ERR;
 }

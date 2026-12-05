@@ -29,8 +29,15 @@
 #include <nuttx/arch.h>
 #include <nuttx/elf.h>
 
+#include <stdbool.h>
+
 #include "sched/sched.h"
 #include "arm_internal.h"
+
+#ifdef CONFIG_ARCH_ARM_M
+#  include "exc_return.h"
+#  include "psr.h"
+#endif
 
 /****************************************************************************
  * Private Types
@@ -47,6 +54,14 @@ enum regs
   LR = 14,
   PC = 15
 };
+
+#ifdef CONFIG_ARCH_ARM_M
+enum exc_regs
+{
+  EXC_LR = 5,
+  EXC_PC = 6,
+};
+#endif
 
 /****************************************************************************
  * Private Data Types
@@ -622,6 +637,92 @@ int unwind_frame(struct unwind_frame_s *frame)
   return 0;
 }
 
+#ifdef CONFIG_ARCH_ARM_M
+/****************************************************************************
+ * Name: unwind_step_exc_frame
+ *
+ * Description:
+ *  Detect and step across a Cortex-M hardware exception frame.
+ *
+ *  When an unwind step lands on an exception handler boundary, the LR
+ *  is an EXC_RETURN magic value (bits[31:7] all 1) rather than a real
+ *  return address.  The bytes immediately above the current SP are not
+ *  a function frame but the hardware-stacked exception frame
+ *  (R0,R1,R2,R3,R12,LR,PC,xPSR [+ FP context]).  Continuing to
+ *  interpret it with .ARM.exidx unwind bytecode produces garbage and,
+ *  in the worst case, infinite loops when the garbage happens to land
+ *  on a valid function address.
+ *
+ *  This helper recognises that situation, manually pulls PC/LR from
+ *  the exception frame, advances SP past it (including FP context and
+ *  the optional 4-byte alignment padding signalled by xPSR bit 9), and
+ *  hands the frame back to the regular unwinder so it can continue
+ *  with the interrupted function.
+ *
+ *  Returns true if an exception frame was consumed.
+ *
+ ****************************************************************************/
+
+static bool unwind_step_exc_frame(struct unwind_frame_s *frame)
+{
+  /* Word offsets within the hardware-stacked exception frame.  REG_R0
+   * is the first stacked register, so subtracting REG_R0 from any
+   * other REG_xxx (defined in arch/irq.h via the per-arch irq.h)
+   * yields its offset in the exception frame.
+   */
+
+  unsigned long lr_off   = (REG_R14  - REG_R0) * 4;
+  unsigned long pc_off   = (REG_R15  - REG_R0) * 4;
+  unsigned long xpsr_off = (REG_XPSR - REG_R0) * 4;
+
+  /* Basic frame: R0-R3, R12, LR, PC, xPSR (HW_INT_REGS words).
+   * Extended frame: + S0-S15, FPSCR, reserved (HW_FPU_REGS more words).
+   */
+
+  unsigned long basic_size    = 4 * HW_INT_REGS;
+  unsigned long extended_size = 4 * HW_XCPT_REGS;
+
+  unsigned long sp = frame->sp;
+  unsigned long xpsr;
+  unsigned long size;
+
+  if ((frame->lr & EXC_RETURN_HIGH_BITS) != EXC_RETURN_HIGH_BITS)
+    {
+      return false;
+    }
+
+  /* Make sure the basic exception frame fits inside the current stack. */
+
+  if (sp < frame->stack_base ||
+      sp + basic_size > frame->stack_top)
+    {
+      return false;
+    }
+
+  xpsr = *(unsigned long *)(sp + xpsr_off);
+
+  /* STD_CONTEXT bit: 1 = basic frame, 0 = extended frame. */
+
+  size = (frame->lr & EXC_RETURN_STD_CONTEXT) ? basic_size : extended_size;
+
+  if (xpsr & ARM_XPSR_SPREALIGN)
+    {
+      size += 4;
+    }
+
+  if (sp + size > frame->stack_top)
+    {
+      return false;
+    }
+
+  frame->pc = *(unsigned long *)(sp + pc_off);
+  frame->lr = *(unsigned long *)(sp + lr_off);
+  frame->sp = sp + size;
+
+  return true;
+}
+#endif
+
 nosanitize_address
 static int backtrace_unwind(struct unwind_frame_s *frame,
                             void **buffer, int size, int *skip)
@@ -634,14 +735,42 @@ static int backtrace_unwind(struct unwind_frame_s *frame,
       buffer[cnt++] = (void *)((frame->pc & ~1) - 2);
     }
 
-  if (frame->lr && cnt < size && (*skip)-- <= 0)
-    {
-      buffer[cnt++] = (void *)((frame->lr & ~1) - 2);
-    }
-
-again:
   while (cnt < size)
     {
+#ifdef CONFIG_ARCH_ARM_M
+      /* If the previous step left us with an EXC_RETURN magic value in
+       * LR, the next bytes on the stack are a hardware exception frame
+       * rather than a function frame.  Step across it so the unwinder
+       * resumes inside the interrupted function.
+       */
+
+      if (unwind_step_exc_frame(frame))
+        {
+          if (frame->pc < 0x10)
+            {
+              break;
+            }
+
+          if ((*skip)-- <= 0)
+            {
+              unsigned long pc = (frame->pc & ~1) - 2;
+
+              if (cnt > 0 && (void *)pc == buffer[cnt - 1])
+                {
+                  break;
+                }
+
+              buffer[cnt++] = (void *)pc;
+              if (cnt >= size)
+                {
+                  break;
+                }
+            }
+
+          /* Fall through to keep unwinding the interrupted function. */
+        }
+#endif
+
       if (unwind_frame(frame) < 0 || frame->pc < 0x10)
         {
           break;
@@ -657,20 +786,18 @@ again:
         {
           frame->pc = (frame->pc & ~1) - 2;
 
-          if (cnt == 0 || (void *)frame->pc != buffer[cnt - 1])
+          if (cnt > 0 && (void *)frame->pc == buffer[cnt - 1])
             {
-              buffer[cnt++] = (void *)frame->pc;
-            }
-        }
-    }
+              /* No progress: same PC as previous frame.  Bail out to
+               * avoid an infinite loop when the unwind info repeatedly
+               * resolves to the same address (e.g. corrupted stack
+               * during a nested fault).
+               */
 
-  if (cnt < size && cnt == 2 && frame->pc != frame->lr)
-    {
-      entry = unwind_find_entry(frame->lr);
-      if (entry != NULL && entry->content != 1)
-        {
-          frame->pc = frame->lr;
-          goto again;
+              break;
+            }
+
+          buffer[cnt++] = (void *)frame->pc;
         }
     }
 
@@ -730,10 +857,18 @@ int up_backtrace(struct tcb_s *tcb,
     {
       frame.fp = (unsigned long)__builtin_frame_address(0);
       frame.lr = (unsigned long)__builtin_return_address(0);
-      frame.pc = (unsigned long)&up_backtrace;
       frame.sp = frame.fp;
       frame.stack_base = (unsigned long)rtcb->stack_base_ptr;
       frame.stack_top = frame.stack_base + rtcb->adj_stack_size;
+
+      /* Use up_getpc() to obtain a PC inside the function body rather
+       * than the function entry address. Using &up_backtrace would
+       * match the function start, causing unwind_frame() to take the
+       * "first instruction" early-return path which skips the exidx
+       * unwind and leaves frame->sp stale.
+       */
+
+      frame.pc = up_getpc();
 
       if (up_interrupt_context())
         {
@@ -745,10 +880,29 @@ int up_backtrace(struct tcb_s *tcb,
           ret = backtrace_unwind(&frame, buffer, size, &skip);
           if (ret < size)
             {
-              frame.fp = ((uint32_t *)running_regs())[REG_FP];
-              frame.sp = ((uint32_t *)running_regs())[REG_SP];
-              frame.pc = ((uint32_t *)running_regs())[REG_PC];
-              frame.lr = ((uint32_t *)running_regs())[REG_LR];
+#ifdef CONFIG_ARCH_ARM_M
+              if (frame.lr == EXC_RETURN_THREAD)
+                {
+                  uint32_t *stack_ptr = (uint32_t *)getpsp();
+
+                  frame.sp = (uint32_t)stack_ptr + HW_XCPT_SIZE;
+                  frame.pc = stack_ptr[EXC_PC];
+                  frame.lr = stack_ptr[EXC_LR];
+                }
+              else
+#endif
+              if (running_regs())
+                {
+                  frame.fp = ((uint32_t *)running_regs())[REG_FP];
+                  frame.sp = ((uint32_t *)running_regs())[REG_SP];
+                  frame.pc = ((uint32_t *)running_regs())[REG_PC];
+                  frame.lr = ((uint32_t *)running_regs())[REG_LR];
+                }
+              else
+                {
+                  return ret;
+                }
+
               frame.stack_base = (unsigned long)rtcb->stack_base_ptr;
               frame.stack_top = frame.stack_base + rtcb->adj_stack_size;
               ret += backtrace_unwind(&frame, &buffer[ret],

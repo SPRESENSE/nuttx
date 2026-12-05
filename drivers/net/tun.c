@@ -119,6 +119,22 @@
  * interface
  */
 
+/* Locking rules
+ *
+ *   lock (mutex)  - Serializes the data path (read_buf/write_buf,
+ *                   read_d_len/write_d_len, dev) and every arm/disarm of the
+ *                   IOB notification (iob_notify_key).  May block, so it
+ *                   must never be taken from a work queue callback that
+ *                   another thread can wait on with work_cancel_sync().
+ *   spinlock      - Protects the state that tun_pollnotify() touches:
+ *                   poll_fds, read_wait and write_wait.  tun_pollnotify()
+ *                   also runs from tun_iob_notify_work(), which must not
+ *                   block, so the mutex cannot be used there.
+ *
+ * Lock order is lock -> spinlock.  tun_iob_notify_work() takes neither: it
+ * only calls tun_pollnotify(), which takes the spinlock itself.
+ */
+
 struct tun_device_s
 {
   bool              bifup;     /* true:ifup false:ifdown */
@@ -139,6 +155,17 @@ struct tun_device_s
 
   FAR struct iob_s *read_buf;
   FAR struct iob_s *write_buf;
+
+#ifdef CONFIG_IOB_NOTIFIER
+  /* Key of the IOB-available notification owned by this device, 0 if none
+   * is armed.  Written only by tun_iob_notify_setup()/_teardown(), both of
+   * which run with the mutex held.  The key deliberately stays valid after
+   * tun_iob_notify_work() has run: it is what lets the paired teardown
+   * synchronize with a callback that may still be in flight.
+   */
+
+  int               iob_notify_key;
+#endif
 
   /* This holds the information visible to the NuttX network */
 
@@ -199,6 +226,11 @@ static ssize_t tun_write(FAR struct file *filep, FAR const char *buffer,
 static int tun_ioctl(FAR struct file *filep, int cmd, unsigned long arg);
 static int tun_poll(FAR struct file *filep, FAR struct pollfd_s *fds,
                     bool setup);
+#ifdef CONFIG_IOB_NOTIFIER
+static void tun_iob_notify_work(FAR void *arg);
+static bool tun_iob_notify_setup(FAR struct tun_device_s *priv);
+static void tun_iob_notify_teardown(FAR struct tun_device_s *priv);
+#endif
 
 /****************************************************************************
  * Private Data
@@ -235,7 +267,18 @@ static const struct file_operations g_tun_file_ops =
 static void tun_pollnotify(FAR struct tun_device_s *priv,
                            pollevent_t eventset)
 {
-  FAR struct pollfd_s *fds = priv->poll_fds;
+  FAR struct pollfd_s *fds;
+  irqstate_t flags;
+
+  /* poll_fds and the two wait flags are read here from contexts that do not
+   * hold priv->lock (tun_iob_notify_work() must not block on it), so the
+   * spinlock is what actually serializes them.  poll_notify() is safe in a
+   * critical section: drivers routinely call it from interrupt handlers.
+   */
+
+  flags = spin_lock_irqsave_nopreempt(&priv->spinlock);
+
+  fds = priv->poll_fds;
 
   if (priv->read_wait && (eventset & POLLIN))
     {
@@ -250,7 +293,123 @@ static void tun_pollnotify(FAR struct tun_device_s *priv,
     }
 
   poll_notify(&fds, 1, eventset);
+
+  spin_unlock_irqrestore_nopreempt(&priv->spinlock, flags);
 }
+
+#ifdef CONFIG_IOB_NOTIFIER
+/****************************************************************************
+ * Name: tun_iob_notify_work
+ *
+ * Description:
+ *   Worker executed by the IOB notifier when an IOB has become available.
+ *   tun_poll() only tracks write_d_len, not IOB availability, so a writer
+ *   that runs out of IOBs would otherwise keep seeing POLLOUT and busy-spin.
+ *   This worker only reports POLLOUT; the notification is one-shot, and the
+ *   next tun_poll() setup re-evaluates the writable condition and re-arms if
+ *   IOBs are still exhausted.
+ *
+ *   IMPORTANT - this callback must not block and must not take priv->lock.
+ *   work_notifier_worker() invokes it before retiring the notifier entry, so
+ *   work_notifier_teardown() still finds the entry and its work_cancel_sync
+ *   sleeps until this callback returns.  The teardown callers (tun_poll()
+ *   teardown, tun_dev_uninit()) hold priv->lock, so waiting on priv->lock
+ *   here would be an AB-BA deadlock.
+ *
+ *   Note also that priv->iob_notify_key is deliberately left untouched here.
+ *   Clearing it would turn the paired teardown into a no-op, and without the
+ *   work_cancel_sync() it performs, tun_dev_uninit() could destroy and
+ *   memset priv while this callback is still running on it.
+ *
+ * Input Parameters:
+ *   arg - Reference to the driver state structure
+ *
+ * Returned Value:
+ *   None
+ *
+ ****************************************************************************/
+
+static void tun_iob_notify_work(FAR void *arg)
+{
+  FAR struct tun_device_s *priv = (FAR struct tun_device_s *)arg;
+
+  /* Wake up any writer/poll waiting for POLLOUT. */
+
+  tun_pollnotify(priv, POLLOUT);
+}
+
+/****************************************************************************
+ * Name: tun_iob_notify_setup
+ *
+ * Description:
+ *   Arm an IOB-available notification if one is not already pending.  Must
+ *   be called with priv->lock held so that arm and disarm are serialized
+ *   against each other.
+ *
+ * Returned Value:
+ *   true  - No notification could be armed; the caller should treat the
+ *           device as writable now to avoid a stall.
+ *   false - A notification is armed (or was already armed) and the worker
+ *           will fire once an IOB is freed.
+ *
+ ****************************************************************************/
+
+static bool tun_iob_notify_setup(FAR struct tun_device_s *priv)
+{
+  int key;
+
+  if (priv->iob_notify_key != 0)
+    {
+      /* Already armed.  Nothing to do. */
+
+      return false;
+    }
+
+  key = iob_notifier_setup(TUNWORK, tun_iob_notify_work, priv);
+  if (key > 0)
+    {
+      /* Notification armed; the worker will run when an IOB is freed. */
+
+      priv->iob_notify_key = key;
+      return false;
+    }
+
+  /* key == 0: IOBs are already available.  key < 0: setup failed, so fall
+   * back to reporting writable to avoid a stall.  Either way, treat the
+   * device as writable now.
+   */
+
+  return true;
+}
+
+/****************************************************************************
+ * Name: tun_iob_notify_teardown
+ *
+ * Description:
+ *   Cancel the IOB-available notification, if any.  Must be called with
+ *   priv->lock held (to serialize against tun_iob_notify_setup()) and
+ *   without priv->spinlock held, because iob_notifier_teardown() ends up in
+ *   work_cancel_sync() and may block until tun_iob_notify_work() returns.
+ *
+ *   The key is valid whether or not the notification has already fired:
+ *   work_notifier_worker() only retires the entry after the callback
+ *   returns, so a teardown that races with a running callback still finds
+ *   the entry, unlinks it (which also stops work_notifier_signal() from
+ *   re-queueing it) and waits for the callback to complete.  Once the entry
+ *   has been retired the key no longer matches anything and the teardown is
+ *   a harmless no-op.
+ *
+ ****************************************************************************/
+
+static void tun_iob_notify_teardown(FAR struct tun_device_s *priv)
+{
+  if (priv->iob_notify_key != 0)
+    {
+      iob_notifier_teardown(priv->iob_notify_key);
+      priv->iob_notify_key = 0;
+    }
+}
+#endif /* CONFIG_IOB_NOTIFIER */
 
 /****************************************************************************
  * Name: tun_fd_transmit
@@ -939,7 +1098,32 @@ static void tun_dev_uninit(FAR struct tun_device_s *priv)
 
   tun_ifdown(&priv->dev);
 
+#ifdef CONFIG_IOB_NOTIFIER
+  /* Cancel the IOB-available notification.  Its entry holds a pointer to
+   * priv, which is about to be destroyed and reused by the next TUNSETIFF,
+   * so the teardown must both unlink the entry and wait for a callback that
+   * may already be running on it.  priv->lock is taken to keep the
+   * arm/disarm serialization promised by tun_iob_notify_teardown().
+   */
+
+  nxmutex_lock(&priv->lock);
+  tun_iob_notify_teardown(priv);
+  nxmutex_unlock(&priv->lock);
+#endif
+
   work_cancel_sync(TUNWORK, &priv->work);
+
+  iob_free_chain(priv->read_buf);
+  priv->read_buf   = NULL;
+  priv->read_d_len = 0;
+
+  iob_free_chain(priv->write_buf);
+  priv->write_buf   = NULL;
+  priv->write_d_len = 0;
+
+  netdev_lock(&priv->dev);
+  netdev_iob_release(&priv->dev);
+  netdev_unlock(&priv->dev);
 
   /* Remove the device from the OS */
 
@@ -988,6 +1172,7 @@ static ssize_t tun_write(FAR struct file *filep, FAR const char *buffer,
                          size_t buflen)
 {
   FAR struct tun_device_s *priv = filep->f_priv;
+  irqstate_t flags;
   uint8_t llhdrlen;
   ssize_t ret;
 
@@ -1024,27 +1209,24 @@ static ssize_t tun_write(FAR struct file *filep, FAR const char *buffer,
           netdev_iob_release(&priv->dev);
           ret = netdev_iob_prepare(&priv->dev, false, 0);
           priv->dev.d_buf = NULL;
-          if (ret < 0)
+          if (ret >= 0)
             {
-              netdev_unlock(&priv->dev);
-              break;
+              ret = iob_trycopyin(priv->dev.d_iob,
+                                  (FAR const uint8_t *)buffer,
+                                  buflen, -llhdrlen, false);
+              if (ret >= 0)
+                {
+                  priv->dev.d_len = buflen;
+
+                  tun_net_receive(priv);
+                  netdev_unlock(&priv->dev);
+
+                  ret = buflen;
+                  break;
+                }
             }
 
-          ret = iob_trycopyin(priv->dev.d_iob, (FAR const uint8_t *)buffer,
-                              buflen, -llhdrlen, false);
-          if (ret < 0)
-            {
-              netdev_unlock(&priv->dev);
-              break;
-            }
-
-          priv->dev.d_len = buflen;
-
-          tun_net_receive(priv);
           netdev_unlock(&priv->dev);
-
-          ret = buflen;
-          break;
         }
 
       /* Wait if there are no free space to write */
@@ -1055,7 +1237,36 @@ static ssize_t tun_write(FAR struct file *filep, FAR const char *buffer,
           break;
         }
 
+      flags = spin_lock_irqsave(&priv->spinlock);
       priv->write_wait = true;
+      spin_unlock_irqrestore(&priv->spinlock, flags);
+
+      /* A negative ret at this point means the wait is for an IOB rather
+       * than for the write buffer: every other outcome above either left the
+       * loop or left ret at zero.  Only the IOB pool can end that wait, and
+       * only tun_poll() arms that notification, so a blocking write would
+       * otherwise sleep with nothing to wake it.  Arm it here, after
+       * publishing write_wait so that a callback firing in between still
+       * finds the flag set and posts the semaphore.  When no notification
+       * can be armed there is no wakeup source at all, so report a retryable
+       * error rather than sleep forever.
+       */
+
+      if (ret < 0)
+        {
+#ifdef CONFIG_IOB_NOTIFIER
+          if (tun_iob_notify_setup(priv))
+#endif
+            {
+              flags = spin_lock_irqsave(&priv->spinlock);
+              priv->write_wait = false;
+              spin_unlock_irqrestore(&priv->spinlock, flags);
+
+              ret = -EAGAIN;
+              break;
+            }
+        }
+
       nxmutex_unlock(&priv->lock);
 
       /* A signal or a cancellation ends the wait: nothing written yet */
@@ -1079,6 +1290,7 @@ static ssize_t tun_read(FAR struct file *filep, FAR char *buffer,
                         size_t buflen)
 {
   FAR struct tun_device_s *priv = filep->f_priv;
+  irqstate_t flags;
   uint8_t llhdrlen;
   ssize_t ret;
 
@@ -1162,7 +1374,10 @@ static ssize_t tun_read(FAR struct file *filep, FAR char *buffer,
           break;
         }
 
+      flags = spin_lock_irqsave(&priv->spinlock);
       priv->read_wait = true;
+      spin_unlock_irqrestore(&priv->spinlock, flags);
+
       nxmutex_unlock(&priv->lock);
 
       /* A signal or a cancellation ends the wait: nothing read yet */
@@ -1204,21 +1419,36 @@ static int tun_poll(FAR struct file *filep,
 
   if (setup)
     {
+      irqstate_t flags;
+
+      flags = spin_lock_irqsave(&priv->spinlock);
       if (priv->poll_fds)
         {
+          spin_unlock_irqrestore(&priv->spinlock, flags);
           ret = -EBUSY;
           goto errout;
         }
 
       priv->poll_fds = fds;
+      spin_unlock_irqrestore(&priv->spinlock, flags);
 
       eventset = 0;
 
-      /* If write buffer is empty notify App.  */
+      /* If the write buffer is empty the device can accept another packet,
+       * but tun_write() still needs a free IOB to hold it.  Only report
+       * POLLOUT when an IOB is actually available; otherwise arm an IOB
+       * notification so POLLOUT is raised once one is freed, instead of
+       * letting the caller busy-spin.
+       */
 
       if (priv->write_d_len == 0)
         {
-          eventset |= POLLOUT;
+#ifdef CONFIG_IOB_NOTIFIER
+          if (iob_navail(false) > 0 || tun_iob_notify_setup(priv))
+#endif
+            {
+              eventset |= POLLOUT;
+            }
         }
 
       /* The write buffer sometimes could be used for TX.
@@ -1234,7 +1464,15 @@ static int tun_poll(FAR struct file *filep,
     }
   else
     {
+      irqstate_t flags;
+
+      flags = spin_lock_irqsave(&priv->spinlock);
       priv->poll_fds = NULL;
+      spin_unlock_irqrestore(&priv->spinlock, flags);
+
+#ifdef CONFIG_IOB_NOTIFIER
+      tun_iob_notify_teardown(priv);
+#endif
     }
 
 errout:

@@ -76,8 +76,20 @@
 #define INODE_NLINK_INC  (1u << 16) /* Increment link count */
 #define INODE_CREF_INC   (1u << 0)  /* Increment reference count */
 #define INODE_NLINK_SHIFT 16        /* Shift to get link count */
-#define INODE_GET_NLINK(i) \
-  ((atomic_read(&(i)->i_crefs) >> INODE_NLINK_SHIFT) + 1)
+
+/* The link count of a node, and true when a hard link names the node.
+ * Without CONFIG_FS_LINKS no hard link exists, and INODE_NLINK_INC does
+ * not fit an unsigned int of 16 bits.
+ */
+
+#ifdef CONFIG_FS_LINKS
+#  define INODE_GET_NLINK(i) \
+     ((atomic_read(&(i)->i_crefs) >> INODE_NLINK_SHIFT) + 1)
+#  define INODE_HAS_LINKS(i) (atomic_read(&(i)->i_crefs) >= INODE_NLINK_INC)
+#else
+#  define INODE_GET_NLINK(i) 1
+#  define INODE_HAS_LINKS(i) false
+#endif
 
 #define INODE_HASH_INIT  2166136261u /* Start of inode_hash() */
 
@@ -264,6 +276,60 @@ int inode_search_setup(FAR struct inode_search_s *desc,
  ****************************************************************************/
 
 void inode_search_release(FAR struct inode_search_s *desc);
+
+/****************************************************************************
+ * Name: fs_cwd_join
+ *
+ * Description:
+ *   Write the host path "<current directory>/<path>" of the caller to
+ *   'buffer' for a relative 'path'.  The current directory is the kernel
+ *   state of the task group, not the environment.
+ *
+ * Returned Value:
+ *   The size that the result needs, with its NUL: if it is larger than
+ *   'buflen', the result in 'buffer' is cut short and the caller tries
+ *   again with a larger buffer.  -ENOENT if the current directory was
+ *   removed, or if it is outside the chroot() root of the caller.
+ *
+ ****************************************************************************/
+
+int fs_cwd_join(FAR const char *path, FAR char *buffer, size_t buflen);
+
+/****************************************************************************
+ * Name: fs_cwd_renamed, fs_cwd_removed, fs_cwd_busy, fs_cwd_unmounted
+ *
+ * Description:
+ *   fs_cwd_renamed(): rename() moved the directory 'oldpath' to 'newpath'
+ *   (the paths of the caller).  Each current directory at or below the
+ *   old path gets the new path, and a current directory at the new path
+ *   (an empty directory that the rename replaced) is removed.
+ *
+ *   fs_cwd_removed(): the directory 'path' (a path of the caller) was
+ *   removed.  A current directory there gives ENOENT from now on.
+ *
+ *   Call them after the operation, without a lock of the inode tree.
+ *   They resolve the directory of each path, and only when a task group
+ *   has set a current directory.
+ *
+ *   fs_cwd_busy(): return true if a current directory is at or below the
+ *   host path 'path'.
+ *
+ *   fs_cwd_unmounted(): the file system at the mount point 'mountpt' (host
+ *   path 'path') was unmounted.  A current directory at or below it is
+ *   removed, except one in another mount point below it.  The caller holds
+ *   the inode tree lock.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_FS_CWD_TRACKING
+void fs_cwd_renamed(FAR const char *oldpath, FAR const char *newpath);
+void fs_cwd_removed(FAR const char *path);
+bool fs_cwd_busy(FAR const char *path);
+void fs_cwd_unmounted(FAR struct inode *mountpt, FAR const char *path);
+#else
+#  define fs_cwd_renamed(oldpath, newpath)
+#  define fs_cwd_removed(path)
+#endif
 
 /****************************************************************************
  * Name: inode_find

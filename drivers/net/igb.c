@@ -220,6 +220,14 @@ static const struct igb_type_s g_igb_i211 =
   .mta_regs   = 128
 };
 
+/* Intel I210 */
+
+static const struct igb_type_s g_igb_i210 =
+{
+  .desc_align = 128,
+  .mta_regs   = 128
+};
+
 static const struct pci_device_id_s g_igb_id_table[] =
 {
   {
@@ -235,6 +243,11 @@ static const struct pci_device_id_s g_igb_id_table[] =
   {
     PCI_DEVICE(0x8086, 0x1533),
     .driver_data = (uintptr_t)&g_igb_i211
+  },
+
+  {
+    PCI_DEVICE(0x8086, 0x157b),
+    .driver_data = (uintptr_t)&g_igb_i210
   },
   { }
 };
@@ -565,11 +578,17 @@ static int igb_transmit(FAR struct netdev_lowerhalf_s *dev,
       return -ENETDOWN;
     }
 
-  /* Drop packet if ring full */
+  /* Pause TX if ring full.  -EBUSY makes the upper half re-queue the packet
+   * at the head of its txq and stop pulling more packets from the network
+   * stack until netdev_lower_txdone() is called from igb_txdone().  Any
+   * other error code would make the upper half drop the packet and keep
+   * polling, which is not what we want here: the packet is perfectly valid,
+   * we just have no descriptor for it yet.
+   */
 
   if (tx_next == priv->tx_done)
     {
-      return -ENOMEM;
+      return -EBUSY;
     }
 
   /* Store TX packet reference */

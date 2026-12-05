@@ -90,6 +90,7 @@ void up_irqinitialize(void)
 
 #if defined(CONFIG_STACK_COLORATION) && CONFIG_ARCH_INTERRUPTSTACK > 15
   size_t intstack_size = (CONFIG_ARCH_INTERRUPTSTACK & ~15);
+
   riscv_stack_color(g_intstackalloc, intstack_size);
 #endif
 
@@ -118,7 +119,7 @@ void up_irqinitialize(void)
 #else
   /* Set priority for all global interrupts to 1 (lowest) */
 
-  for (id = 1; id <= 52; id++)
+  for (id = 1; id <= NR_PLIC_IRQS; id++)
     {
       putreg32(1, (uintptr_t)(QEMU_RV_PLIC_PRIORITY + 4 * id));
     }
@@ -207,7 +208,7 @@ void up_disable_irq(int irq)
 
       /* Clear enable bit for the irq */
 
-      if (0 <= extirq && extirq <= 63)
+      if (extirq < NR_PLIC_IRQS)
         {
 #ifndef CONFIG_ARCH_RV_HAVE_APLIC
           modifyreg32(QEMU_RV_PLIC_ENABLE1 + (4 * (extirq / 32)),
@@ -274,7 +275,7 @@ void up_enable_irq(int irq)
 
       /* Set enable bit for the irq */
 
-      if (0 <= extirq && extirq <= 63)
+      if (extirq < NR_PLIC_IRQS)
         {
 #ifndef CONFIG_ARCH_RV_HAVE_APLIC
           modifyreg32(QEMU_RV_PLIC_ENABLE1 + (4 * (extirq / 32)),
@@ -319,3 +320,30 @@ irqstate_t up_irq_enable(void)
 
   return oldstat;
 }
+
+#ifdef CONFIG_ARCH_IRQPRIO
+int up_prioritize_irq(int irq, int priority)
+{
+  if (RISCV_IRQ_EXT < irq && irq < NR_IRQS)
+    {
+      irq -= RISCV_IRQ_EXT;
+      putreg32(priority, (uintptr_t)(QEMU_RV_PLIC_PRIORITY + 4 * irq));
+      return OK;
+    }
+
+  return -EINVAL;
+}
+#endif
+
+#ifdef CONFIG_ARCH_HAVE_IRQTRIGGER
+void up_trigger_irq(int irq, cpu_set_t cpuset)
+{
+  if (RISCV_IRQ_EXT < irq && irq < NR_IRQS)
+    {
+      irq -= RISCV_IRQ_EXT;
+      modifyreg32(QEMU_RV_PLIC_PENDING + (irq >> 5) * 4, 0, BIT(irq & 31));
+    }
+
+  UNUSED(cpuset);
+}
+#endif

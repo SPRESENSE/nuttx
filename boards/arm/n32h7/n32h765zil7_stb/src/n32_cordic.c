@@ -1,5 +1,5 @@
 /****************************************************************************
- * libs/libc/unistd/lib_restoredir.c
+ * boards/arm/n32h7/n32h765zil7_stb/src/n32_cordic.c
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -26,34 +26,64 @@
 
 #include <nuttx/config.h>
 
-#include <stdlib.h>
-#include <unistd.h>
 #include <errno.h>
+#include <nuttx/debug.h>
 
-#include "libc.h"
+#include <nuttx/math/cordic.h>
+#include <arch/board/board.h>
 
-#ifndef CONFIG_DISABLE_ENVIRON
+#include "n32_cordic.h"
+
+#include "n32h765zil7_stb.h"
 
 /****************************************************************************
  * Public Functions
  ****************************************************************************/
 
 /****************************************************************************
- * Name: lib_restoredir
+ * Name: n32_cordic_setup
+ *
+ * Description:
+ *   Initialize CORDIC and register the CORDIC device.
+ *
  ****************************************************************************/
 
-int lib_restoredir(void)
+int n32_cordic_setup(void)
 {
-  FAR char *oldpwd;
-  int ret = OK;
+  struct cordic_lowerhalf_s *cordic      = NULL;
+  static bool                initialized = false;
+  int                        ret         = OK;
 
-  oldpwd = getenv("OLDPWD");
-  if (oldpwd)
+  /* Have we already initialized? */
+
+  if (!initialized)
     {
-      ret = setenv("PWD", oldpwd, TRUE);
+      /* Call n32_cordicinitialize() to get an instance of the CORDIC
+       * interface
+       */
+
+      cordic = n32_cordicinitialize();
+      if (!cordic)
+        {
+          tmrerr("Failed to get the N32 CORDIC lower half\n");
+          ret = -ENODEV;
+          goto errout;
+        }
+
+      /* Register the CORDIC driver at "/dev/cordic0" */
+
+      ret = cordic_register("/dev/cordic0", cordic);
+      if (ret < 0)
+        {
+          tmrerr("cordic_register failed: %d\n", ret);
+          goto errout;
+        }
+
+      /* Now we are initialized */
+
+      initialized = true;
     }
 
+errout:
   return ret;
 }
-
-#endif /* !CONFIG_DISABLE_ENVIRON */

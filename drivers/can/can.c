@@ -105,6 +105,10 @@
 static void           can_txready_work(FAR void *arg);
 #endif
 
+#ifdef CONFIG_CAN_BUSOFF_AUTORECOVERY
+static void           can_autorecovery_work(FAR void *arg);
+#endif
+
 /* Character driver methods */
 
 static int            can_open(FAR struct file *filep);
@@ -163,6 +167,37 @@ static int can_datalen(FAR const struct can_hdr_s *hdr)
 #endif
 
   return MIN(hdr->ch_dlc, CAN_MAX_DLEN);
+}
+
+/****************************************************************************
+ * Name: can_fifo_filter
+ *
+ * Description:
+ *   Check whether CAN frame identifier and flags match the set filter.
+ *   Returns true if yes (frame should be assigned to the FIFO) and
+ *   false if not.
+ *
+ ****************************************************************************/
+
+static int can_fifo_filter(FAR const struct can_filter_s *filter,
+                             FAR const struct can_hdr_s *hdr)
+{
+  bool reject = ((filter->id ^ hdr->ch_id) & filter->id_mask) ||
+                ((filter->rtr ^ hdr->ch_rtr) & filter->rtr_mask) ||
+#ifdef CONFIG_CAN_ERRORS
+                ((filter->error ^ hdr->ch_error) & filter->error_mask) ||
+#endif
+#ifdef CONFIG_CAN_EXTID
+                ((filter->extid ^ hdr->ch_extid) & filter->extid_mask) ||
+#endif
+#ifdef CONFIG_CAN_FD
+                ((filter->edl ^ hdr->ch_edl) & filter->edl_mask) ||
+                ((filter->brs ^ hdr->ch_brs) & filter->brs_mask) ||
+                ((filter->esi ^ hdr->ch_esi) & filter->esi_mask) ||
+#endif
+                ((filter->tcf ^ hdr->ch_tcf) & filter->tcf_mask);
+
+  return !reject;
 }
 
 /****************************************************************************
@@ -230,6 +265,43 @@ static FAR struct can_reader_s *init_can_reader(FAR struct file *filep)
 
   return reader;
 }
+
+/****************************************************************************
+ * Name: can_autorecovery_work
+ *
+ * Description:
+ *   A worker thread that performs bus off recovery by calling
+ *   CANIOC_BUSOFF_RECOVERY ioctl.
+ *
+ * Input Parameters:
+ *   arg  - The specific CAN device
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_CAN_BUSOFF_AUTORECOVERY
+static void can_autorecovery_work(FAR void *arg)
+{
+  FAR struct can_dev_s *dev = (FAR struct can_dev_s *)arg;
+  irqstate_t flags;
+  int ret;
+
+  /* Disable interrupts through this operation */
+
+  flags = enter_critical_section();
+
+  ret = dev_ioctl(dev, CANIOC_BUSOFF_RECOVERY, 0);
+  if (ret < 0)
+    {
+      canerr("CANIOC_BUSOFF_RECOVERY() ioctl failed: %d\n", ret);
+    }
+  else
+    {
+      caninfo("Performed bus-off autorecovery sequence\n");
+    }
+
+  leave_critical_section(flags);
+}
+#endif /* CONFIG_CAN_BUSOFF_AUTORECOVERY */
 
 /****************************************************************************
  * Name: can_open
@@ -335,9 +407,7 @@ static int can_close(FAR struct file *filep)
   int                     ret;
   unsigned int            n;
 
-#ifdef  CONFIG_DEBUG_CAN_INFO
   caninfo("ocount: %u\n", dev->cd_crefs);
-#endif
 
   ret = nxmutex_lock(&dev->cd_closelock);
   if (ret < 0)
@@ -422,6 +492,10 @@ static int can_close(FAR struct file *filep)
               "(no ACK / bus-off / stuck mailbox)\n");
     }
 
+#ifdef CONFIG_CAN_BUSOFF_AUTORECOVERY
+  work_cancel(LPWORK, &dev->cd_busoff_work);
+#endif
+
   /* Free the IRQ and disable the CAN device */
 
   dev_shutdown(dev); /* Disable the CAN */
@@ -470,7 +544,7 @@ static ssize_t can_read(FAR struct file *filep, FAR char *buffer,
 #ifdef CONFIG_CAN_ERRORS
       /* Check for internal errors */
 
-      if (fifo->rx_error != 0)
+      if (fifo->rx_error != 0 && !fifo->filter.error_mask)
         {
           FAR struct can_msg_s *msg;
 
@@ -1185,6 +1259,32 @@ static int can_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
         }
         break;
 
+      case CANIOC_SET_FIFO_FILTER:
+        {
+          reader->fifo.filter = *(FAR struct can_filter_s *)arg;
+          break;
+        }
+
+      case CANIOC_GET_FIFO_FILTER:
+        {
+          *(FAR struct can_filter_s *)arg = reader->fifo.filter;
+          break;
+        }
+
+#ifdef CONFIG_CAN_BUSOFF_AUTORECOVERY
+      case CANIOC_SET_AUTORECOVERY_DELAY:
+        {
+          dev->cd_busoff_work_delay = *(FAR unsigned int *)arg;
+        }
+        break;
+
+      case CANIOC_GET_AUTORECOVERY_DELAY:
+        {
+          *(FAR unsigned int *)arg = dev->cd_busoff_work_delay;
+        }
+        break;
+#endif
+
       /* Not a "built-in" ioctl command.. perhaps it is unique to this
        * lower-half, device driver.
        */
@@ -1338,6 +1438,9 @@ int can_register(FAR const char *path, FAR struct can_dev_s *dev)
   dev->cd_crefs      = 0;
   dev->cd_npendrtr   = 0;
   dev->cd_ntxwaiters = 0;
+#ifdef CONFIG_CAN_BUSOFF_AUTORECOVERY
+  dev->cd_busoff_work_delay = CONFIG_CAN_BUSOFF_AUTORECOVERY_DELAY;
+#endif
   list_initialize(&dev->cd_readers);
 
   /* Initialize semaphores */
@@ -1391,7 +1494,7 @@ int can_receive(FAR struct can_dev_s *dev, FAR struct can_hdr_s *hdr,
   FAR struct list_node    *node;
   irqstate_t               flags;
   int                      nexttail;
-  int                      ret = -ENOMEM;
+  int                      ret = OK;
   int                      i;
   int                      sval;
   bool                     was_empty;
@@ -1460,6 +1563,13 @@ int can_receive(FAR struct can_dev_s *dev, FAR struct can_hdr_s *hdr,
       FAR struct can_reader_s *reader = (FAR struct can_reader_s *)node;
 
       fifo = &reader->fifo;
+      if (!can_fifo_filter(&fifo->filter, hdr))
+        {
+          /* Filter rejected the frame */
+
+          continue;
+        }
+
       was_empty = fifo->rx_head == fifo->rx_tail;
 
       nexttail = fifo->rx_tail + 1;
@@ -1506,14 +1616,16 @@ int can_receive(FAR struct can_dev_s *dev, FAR struct can_hdr_s *hdr,
           poll_notify(&reader->cd_fds, 1, POLLIN);
           ret = OK;
         }
-#ifdef CONFIG_CAN_ERRORS
       else
         {
+          ret = -ENOMEM;
+
           /* Report rx overflow error */
 
+#ifdef CONFIG_CAN_ERRORS
           fifo->rx_error |= CAN_ERROR5_RXOVERFLOW;
-        }
 #endif
+        }
     }
 
   leave_critical_section(flags);
@@ -1772,3 +1884,45 @@ int can_txready(FAR struct can_dev_s *dev)
   return ret;
 }
 #endif /* CONFIG_CAN_TXREADY */
+
+/****************************************************************************
+ * Name: can_start_autorecovery
+ *
+ * Description:
+ *   Called from the CAN interrupt handler at the bus off event
+ *   if CONFIG_CAN_BUSOFF_AUTORECOVERY is enabled. This functions
+ *   starts the worker thread that attempts bus off recovery after given
+ *   timeout.
+ *
+ * Input Parameters:
+ *   dev  - The specific CAN device
+ *
+ * Returned Value:
+ *   OK on success; a negated errno on failure.
+ *
+ * Assumptions:
+ *   Interrupts are disabled.  This function may execute in the context of
+ *   and interrupt handler.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_CAN_BUSOFF_AUTORECOVERY
+int can_start_autorecovery(FAR struct can_dev_s *dev)
+{
+  int ret;
+
+  if (dev->cd_busoff_work_delay <= 0)
+    {
+      return -ENOENT;
+    }
+
+  if (!work_available(&dev->cd_busoff_work))
+    {
+      return -EBUSY;
+    }
+
+  ret = work_queue(LPWORK, &dev->cd_busoff_work, can_autorecovery_work, dev,
+                   MSEC2TICK(dev->cd_busoff_work_delay));
+  return ret;
+}
+#endif /* CONFIG_CAN_BUSOFF_AUTORECOVERY */

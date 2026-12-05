@@ -340,6 +340,47 @@
  *                   is returned with the errno variable set to indicate the
  *                   nature of the error.
  *   Dependencies:   None
+ *
+ * CANIOC_SET_FIFO_FILTER
+ *   Description:    Sets RX software FIFO filtering. The filter applies
+ *                   only to the opened file descriptor used for the call,
+ *                   not to the other opened descriptors.
+ *
+ *   Argument:       A pointer to can_filter_s structure.
+ *   returned Value: Zero (OK) is returned on success.  Otherwise -1 (ERROR)
+ *                   is returned with the errno variable set to indicate the
+ *                   nature of the error.
+ *   Dependencies:   None
+ *
+ * CANIOC_GET_FIFO_FILTER
+ *   Description:    Gets RX software FIFO settings for the file descriptor.
+ *
+ *   Argument:       A pointer to can_filter_s structure to be filled.
+ *   returned Value: Zero (OK) is returned on success.  Otherwise -1 (ERROR)
+ *                   is returned with the errno variable set to indicate the
+ *                   nature of the error.
+ *   Dependencies:   None
+ *
+ * CANIOC_SET_AUTORECOVERY_DELAY
+ *   Description:    Sets automatic software bus off recovery delay.
+ *                   Setting the delay to zero disables autorecovery.
+ *
+ *   Argument:       A pointer to an unsigned int type for the value in
+ *                   milliseconds.
+ *   returned Value: Zero (OK) is returned on success.  Otherwise -1 (ERROR)
+ *                   is returned with the errno variable set to indicate the
+ *                   nature of the error.
+ *   Dependencies:   CONFIG_CAN_BUSOFF_AUTORECOVERY enabled.
+ *
+ * CANIOC_GET_AUTORECOVERY_DELAY
+ *   Description:    Gets the currently set automatic software bus off
+ *                   recovery delay.
+ *
+ *   Argument:       A pointer to an unsigned int type for the value.
+ *   returned Value: Zero (OK) is returned on success.  Otherwise -1 (ERROR)
+ *                   is returned with the errno variable set to indicate the
+ *                   nature of the error.
+ *   Dependencies:   CONFIG_CAN_BUSOFF_AUTORECOVERY enabled.
  */
 
 #define CANIOC_RTR                _CANIOC(1)
@@ -364,9 +405,13 @@
 #define CANIOC_SET_MSGALIGN       _CANIOC(20)
 #define CANIOC_GET_MSGALIGN       _CANIOC(21)
 #define CANIOC_GET_ERRORS         _CANIOC(22)
+#define CANIOC_SET_FIFO_FILTER    _CANIOC(23)
+#define CANIOC_GET_FIFO_FILTER    _CANIOC(24)
+#define CANIOC_SET_AUTORECOVERY_DELAY _CANIOC(25)
+#define CANIOC_GET_AUTORECOVERY_DELAY _CANIOC(26)
 
 #define CAN_FIRST                 0x0001         /* First common command */
-#define CAN_NCMDS                 22             /* 22 common commands   */
+#define CAN_NCMDS                 26             /* 26 common commands   */
 
 /* User defined ioctl commands are also supported. These will be forwarded
  * by the upper-half CAN driver to the lower-half CAN driver via the
@@ -621,36 +666,21 @@
  * is given by the CAN_MSGLEN macro.
  */
 
+begin_packed_struct struct can_hdr_s
+{
 #ifdef CONFIG_CAN_EXTID
-begin_packed_struct struct can_hdr_s
-{
   uint32_t     ch_id;         /* 11- or 29-bit ID (20- or 3-bits unused) */
-  uint8_t      ch_dlc    : 4; /* 4-bit DLC */
-  uint8_t      ch_rtr    : 1; /* RTR indication */
-#ifdef CONFIG_CAN_ERRORS
-  uint8_t      ch_error  : 1; /* 1=ch_id is an error report */
-#endif
-  uint8_t      ch_extid  : 1; /* Extended ID indication */
-#ifdef CONFIG_CAN_FD
-  uint8_t      ch_edl    : 1; /* Extended Data Length */
-  uint8_t      ch_brs    : 1; /* Bit Rate Switch */
-  uint8_t      ch_esi    : 1; /* Error State Indicator */
-#endif
-  uint8_t      ch_tcf    : 1; /* Tx confirmation flag */
-#ifdef CONFIG_CAN_TIMESTAMP
-  struct timeval ch_ts;       /* record the timestamp of each frame */
-#endif
-} end_packed_struct;
-
 #else
-begin_packed_struct struct can_hdr_s
-{
   uint16_t     ch_id;         /* 11-bit standard ID (5-bits unused) */
+#endif
   uint8_t      ch_dlc    : 4; /* 4-bit DLC.  May be encoded in CAN_FD mode. */
   uint8_t      ch_rtr    : 1; /* RTR indication */
 #ifdef CONFIG_CAN_ERRORS
   uint8_t      ch_error  : 1; /* 1=ch_id is an error report */
 #endif
+#ifdef CONFIG_CAN_EXTID
+  uint8_t      ch_extid  : 1; /* Extended ID indication */
+#endif
 #ifdef CONFIG_CAN_FD
   uint8_t      ch_edl    : 1; /* Extended Data Length */
   uint8_t      ch_brs    : 1; /* Bit Rate Switch */
@@ -661,13 +691,54 @@ begin_packed_struct struct can_hdr_s
   struct timeval ch_ts;       /* record the timestamp of each frame */
 #endif
 } end_packed_struct;
-#endif
 
 struct can_msg_s
 {
   struct can_hdr_s cm_hdr;                  /* The CAN header */
   uint8_t          cm_data[CAN_MAXDATALEN]; /* CAN message data (0-8 byte) */
 };
+
+/* This structure defines a filter for software RX fifos
+ *
+ * The filtering is performed in a following way:
+ *
+ * reject = ((filter->id ^ id) & filter->id_mask);
+ *
+ * The same logic is applied to flags as well. This allows not only
+ * to filter based on wanted ID/flags, but also to reject those not
+ * wanted.
+ */
+
+begin_packed_struct struct can_filter_s
+{
+#ifdef CONFIG_CAN_EXTID
+  uint32_t id;      /* Holds required ID mask to assign the frame to FIFO */
+  uint32_t id_mask; /* Holds forbidden ID mask in the FIFO */
+#else
+  uint16_t id;      /* Holds required ID mask to assign the frame to FIFO */
+  uint16_t id_mask; /* Holds forbidden ID mask in the FIFO */
+#endif
+  uint8_t  rtr         : 1;
+  uint8_t  rtr_mask    : 1;
+#ifdef CONFIG_CAN_ERRORS
+  uint8_t  error       : 1;
+  uint8_t  error_mask  : 1;
+#endif
+#ifdef CONFIG_CAN_EXTID
+  uint8_t  extid       : 1;
+  uint8_t  extid_mask  : 1;
+#endif
+#ifdef CONFIG_CAN_FD
+  uint8_t  edl      : 1;
+  uint8_t  edl_mask : 1;
+  uint8_t  brs      : 1;
+  uint8_t  brs_mask : 1;
+  uint8_t  esi      : 1;
+  uint8_t  esi_mask : 1;
+#endif
+  uint8_t  tcf      : 1;
+  uint8_t  tcf_mask : 1;
+} end_packed_struct;
 
 /* This structure defines a CAN message FIFO. */
 
@@ -685,6 +756,7 @@ struct can_rxfifo_s
 #endif
   uint8_t       rx_head;                 /* Index to the head [IN] in the circular buffer */
   uint8_t       rx_tail;                 /* Index to the tail [OUT] in the circular buffer */
+  struct can_filter_s filter;            /* RX FIFO frame filter */
                                          /* Circular buffer of CAN messages */
   struct can_msg_s rx_buffer[CONFIG_CAN_RXFIFOSIZE];
 };
@@ -865,6 +937,10 @@ struct can_dev_s
   struct can_txcache_s cd_sender;        /* Describes transmit cache */
 #ifdef CONFIG_CAN_TXREADY
   struct work_s        cd_work;          /* Use to manage can_txready() work */
+#endif
+#ifdef CONFIG_CAN_BUSOFF_AUTORECOVERY
+  struct work_s        cd_busoff_work;       /* Use to manage can_start_autorecovery() work */
+  unsigned int         cd_busoff_work_delay; /* Autorecovery work delay in milliseconds */
 #endif
                                          /* List of pending RTR requests */
   struct can_rtrwait_s cd_rtr[CONFIG_CAN_NPENDINGRTR];
@@ -1156,6 +1232,10 @@ int can_txdone(FAR struct can_dev_s *dev);
 
 #ifdef CONFIG_CAN_TXREADY
 int can_txready(FAR struct can_dev_s *dev);
+#endif
+
+#ifdef CONFIG_CAN_BUSOFF_AUTORECOVERY
+int can_start_autorecovery(FAR struct can_dev_s *dev);
 #endif
 
 #if defined(__cplusplus)
