@@ -52,6 +52,7 @@ struct irq_info_s
   xcpt_t handler;    /* Address of the interrupt handler */
   FAR void *arg;     /* The argument provided to the interrupt handler. */
 #ifdef CONFIG_SCHED_IRQMONITOR
+  bool monitor;      /* Whether to collect timing statistics */
   clock_t start;     /* Time interrupt attached */
   clock_t time;      /* Maximum execution time on this IRQ */
   atomic_t count;    /* Number of interrupts on this IRQ */

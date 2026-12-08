@@ -185,11 +185,13 @@ const struct mountpt_operations g_littlefs_operations =
   littlefs_write,         /* write */
   littlefs_seek,          /* seek */
   littlefs_ioctl,         /* ioctl */
-  NULL,                   /* mmap */
   littlefs_truncate,      /* truncate */
   NULL,                   /* poll */
   NULL,                   /* readv */
   NULL,                   /* writev */
+#ifdef CONFIG_FS_FILEMAP
+  NULL,                   /* mmap */
+#endif
 
   littlefs_sync,          /* sync */
   littlefs_dup,           /* dup */
@@ -2095,7 +2097,7 @@ static int littlefs_stat(FAR struct inode *mountpt, FAR const char *relpath,
     }
 
   relpath = littlefs_convert_path(relpath);
-  ret = lfs_stat(&fs->lfs, relpath, &info);
+  ret = littlefs_convert_result(lfs_stat(&fs->lfs, relpath, &info));
   if (ret < 0)
     {
       goto errout;
@@ -2125,8 +2127,6 @@ static int littlefs_stat(FAR struct inode *mountpt, FAR const char *relpath,
   buf->st_ctim.tv_sec  = attr.at_ctim / 1000000000ull;
   buf->st_ctim.tv_nsec = attr.at_ctim % 1000000000ull;
   buf->st_blksize      = fs->cfg.block_size;
-  buf->st_blocks       = (buf->st_size + buf->st_blksize - 1) /
-                         buf->st_blksize;
 
   if (info.type == LFS_TYPE_REG)
     {
@@ -2138,6 +2138,8 @@ static int littlefs_stat(FAR struct inode *mountpt, FAR const char *relpath,
       buf->st_mode |= S_IFDIR;
       buf->st_size = 0;
     }
+
+  buf->st_blocks = (buf->st_size + buf->st_blksize - 1) / buf->st_blksize;
 
 errout:
   nxmutex_unlock(&fs->lock);

@@ -2385,7 +2385,8 @@ static int fat_putlfname(FAR struct fat_mountpt_s *fs,
    * index for the entire cluster. We need to add that offset
    */
 
-  startsector = fat_cluster2sector(fs, dirinfo->dir.fd_currcluster);
+  startsector = dirinfo->dir.fd_currcluster == 0 ? fs->fs_rootbase :
+                fat_cluster2sector(fs, dirinfo->dir.fd_currcluster);
   dirinfo->dir.fd_index += (dirinfo->dir.fd_currsector - startsector) *
                            DIRSEC_NDIRS(fs);
 
@@ -2859,6 +2860,10 @@ int fat_allocatedirentry(FAR struct fat_mountpt_s *fs,
         {
           return cluster;
         }
+      else if (cluster == 0)
+        {
+          return -ENOSPC;
+        }
 
       /* Flush out any cached data in fs_buffer.. we are going to use
        * it to initialize the new directory cluster.
@@ -2924,7 +2929,8 @@ int fat_freedirentry(FAR struct fat_mountpt_s *fs, struct fat_dirseq_s *seq)
    * cluster.
    */
 
-  startsector        = fat_cluster2sector(fs, dir.fd_currcluster);
+  startsector        = dir.fd_currcluster == 0 ? fs->fs_rootbase :
+                       fat_cluster2sector(fs, dir.fd_currcluster);
   dir.fd_index      += (dir.fd_currsector - startsector) * DIRSEC_NDIRS(fs);
 
   /* Free all of the directory entries used for the sequence of long file

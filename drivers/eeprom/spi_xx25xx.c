@@ -941,6 +941,7 @@ static off_t ee25xx_seek(FAR struct file *filep, off_t offset, int whence)
         newpos = filep->f_pos + offset;
         if (newpos < 0 || newpos > eedev->size)
           {
+            nxmutex_unlock(&eedev->lock);
             return -EINVAL;
           }
         break;
@@ -949,6 +950,7 @@ static off_t ee25xx_seek(FAR struct file *filep, off_t offset, int whence)
         newpos = offset;
         if (newpos < 0 || newpos > eedev->size)
           {
+            nxmutex_unlock(&eedev->lock);
             return -EINVAL;
           }
         break;
@@ -957,6 +959,7 @@ static off_t ee25xx_seek(FAR struct file *filep, off_t offset, int whence)
         newpos = eedev->size + offset;
         if (newpos < 0 || newpos > eedev->size)
           {
+            nxmutex_unlock(&eedev->lock);
             return -EINVAL;
           }
         break;
@@ -1209,7 +1212,7 @@ static ssize_t ee25xx_write(FAR struct ee25xx_dev_s *eedev, off_t offset,
 
   if (offset >= eedev->size)
     {
-      return 0;
+      return -EFBIG;
     }
 
   /* Clamp nbytes to avoid crossing the end of the memory */

@@ -75,6 +75,7 @@ static void **g_backtrace_code_regions;
  *
  ****************************************************************************/
 
+nosanitize_address
 static bool in_code_region(unsigned long pc)
 {
   int i = 0;
@@ -205,6 +206,7 @@ static int backtrace_branch(unsigned long top, unsigned long sp,
  *
  ****************************************************************************/
 
+nosanitize_address
 void up_backtrace_init_code_regions(void **regions)
 {
   g_backtrace_code_regions = regions;
@@ -266,12 +268,12 @@ int up_backtrace(struct tcb_s *tcb,
 
       if (up_interrupt_context())
         {
-          unsigned long top =
 #if CONFIG_ARCH_INTERRUPTSTACK > 7
-            up_get_intstackbase(this_cpu()) + INTSTACK_SIZE;
+          unsigned long top = up_get_intstackbase(this_cpu()) +
+                              INTSTACK_SIZE;
 #else
-            (unsigned long)rtcb->stack_base_ptr +
-                           rtcb->adj_stack_size;
+          unsigned long top = (unsigned long)rtcb->stack_base_ptr +
+                              rtcb->adj_stack_size;
 #endif
           ret = backtrace_branch(top, sp, buffer, size, &skip);
           if (ret < size)

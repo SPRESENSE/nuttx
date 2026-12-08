@@ -164,9 +164,16 @@ real_start:
 
     add    x24, x24, #(CONFIG_IDLETHREAD_STACKSIZE)
 
-    /* Initialize percpu reg tpidr_el1 */
+#ifdef CONFIG_ARCH_SHADOW_STACK
+    sub    x24, x24, #(IDLETHREAD_SHADOW)  /* Adjust stack top */
+    mov    x18, x24                        /* Shadow grows up */
+#endif
+
+    /* Initialize percpu reg */
 
     msr    tpidr_el1, xzr
+    msr    tpidr_el0, xzr
+    msr    tpidrro_el0, xzr
     ldr    x25, =arm64_boot_secondary_c_routine
     bl     __reset_prep_c
 
@@ -192,9 +199,16 @@ primary_core:
     ldr    x24, =(g_cpu_idlestackalloc + CONFIG_IDLETHREAD_STACKSIZE)
 #endif /* CONFIG_SMP */
 
-    /* Initialize percpu reg tpidr_el1 */
+#ifdef CONFIG_ARCH_SHADOW_STACK
+    sub    x24, x24, #(IDLETHREAD_SHADOW)  /* Adjust stack top */
+    mov    x18, x24                        /* Shadow grows up */
+#endif
+
+    /* Initialize percpu reg */
 
     msr    tpidr_el1, xzr
+    msr    tpidr_el0, xzr
+    msr    tpidrro_el0, xzr
     ldr    x25, =arm64_boot_primary_c_routine
 
     /* Prepare for calling C code */

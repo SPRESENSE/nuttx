@@ -145,7 +145,7 @@ DEFINE_PER_CPU_BSS(FAR struct tcb_s *, g_running_tasks);
 #  undef g_pendingtasks
 DEFINE_PER_CPU_BSS_BMP(dq_queue_t, g_pendingtasks);
 #  define g_pendingtasks this_cpu_var_bmp(g_pendingtasks)
-#endif 
+#endif
 
 /* This is the list of all tasks that are blocked waiting for a signal */
 
@@ -300,7 +300,7 @@ static void tasklist_initialize(void)
 
   /* TSTATE_WAIT_SEM */
 
-  tlist[TSTATE_WAIT_SEM].list = (FAR void *)offsetof(sem_t, waitlist);
+  tlist[TSTATE_WAIT_SEM].list = (FAR dq_queue_t *)offsetof(sem_t, waitlist);
   tlist[TSTATE_WAIT_SEM].attr = TLIST_ATTR_PRIORITIZED |
                                 TLIST_ATTR_OFFSET;
 
@@ -324,14 +324,14 @@ static void tasklist_initialize(void)
   /* TSTATE_WAIT_MQNOTEMPTY */
 
   tlist[TSTATE_WAIT_MQNOTEMPTY].list =
-    (FAR void *)offsetof(struct mqueue_inode_s, cmn.waitfornotempty);
+    (FAR dq_queue_t *)offsetof(struct mqueue_inode_s, cmn.waitfornotempty);
   tlist[TSTATE_WAIT_MQNOTEMPTY].attr = TLIST_ATTR_PRIORITIZED |
                                        TLIST_ATTR_OFFSET;
 
   /* TSTATE_WAIT_MQNOTFULL */
 
   tlist[TSTATE_WAIT_MQNOTFULL].list =
-    (FAR void *)offsetof(struct mqueue_inode_s, cmn.waitfornotfull);
+    (FAR dq_queue_t *)offsetof(struct mqueue_inode_s, cmn.waitfornotfull);
   tlist[TSTATE_WAIT_MQNOTFULL].attr = TLIST_ATTR_PRIORITIZED |
                                       TLIST_ATTR_OFFSET;
 #endif
@@ -492,8 +492,8 @@ static void idle_group_initialize(void)
       nxtask_joininit(tcb);
 
 #ifdef CONFIG_SMP
-      /* Create a stack for all CPU IDLE threads (except CPU0 which already
-       * has a stack).
+      /* Create a stack for all CPU IDLE threads except CPU0, which already
+       * has a stack.
        */
 
       if (i > 0)
@@ -662,7 +662,7 @@ void nx_start(void)
     }
 #endif
 
-  g_pidhash = kmm_zalloc(sizeof(*g_pidhash) * i);
+  g_pidhash = kmm_zalloc(sizeof(*g_pidhash) * (size_t)i);
   DEBUGASSERT(g_pidhash);
 
   g_npidhash = i;

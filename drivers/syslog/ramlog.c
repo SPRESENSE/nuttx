@@ -42,6 +42,7 @@
 #include <ctype.h>
 #include <sys/boardctl.h>
 
+#include <nuttx/nuttx.h>
 #include <nuttx/arch.h>
 #include <nuttx/init.h>
 #include <nuttx/kmalloc.h>
@@ -77,14 +78,15 @@ struct ramlog_ratelimit_s
 
 struct ramlog_header_s
 {
-  uint32_t          rl_magic;    /* The rl_magic number for ramlog buffer init */
+  atomic_t          rl_magic;    /* The rl_magic number for ramlog buffer init */
   volatile uint32_t rl_head;     /* The head index (where data is added,natural growth) */
+  spinlock_t        rl_lock;     /* The lock for ramlog */
   char              rl_buffer[]; /* Circular RAM buffer */
 };
 
 struct ramlog_user_s
 {
-  struct list_node  rl_node;       /* The list_node of reader */
+  dq_entry_t        rl_entry;      /* The dq entry of reader */
   volatile uint32_t rl_tail;       /* The tail index (where data is removed) */
   uint32_t          rl_threashold; /* The threshold of the reader to read log */
 #ifndef CONFIG_RAMLOG_NONBLOCKING
@@ -109,8 +111,11 @@ struct ramlog_dev_s
   FAR struct ramlog_header_s *rl_header;
 
   uint32_t                   rl_bufsize;   /* Size of the circular buffer */
-  struct list_node           rl_list;      /* The list of ramlog_user_s */
+  dq_queue_t                 rl_queue;     /* The dq of ramlog_user_s */
   struct ramlog_ratelimit_s  rl_ratelimit; /* The ratelimit for ramlog */
+#if CONFIG_RAMLOG_POLLTIMEOUT_MS > 0
+  struct wdog_s              rl_wdog;      /* The wdog for poll timeout */
+#endif
 };
 
 /****************************************************************************
@@ -123,6 +128,9 @@ struct ramlog_dev_s
 static void    ramlog_readnotify(FAR struct ramlog_dev_s *priv);
 #endif
 static void    ramlog_pollnotify(FAR struct ramlog_dev_s *priv);
+#if CONFIG_RAMLOG_POLLTIMEOUT_MS > 0
+static void    ramlog_timeout_handler(wdparm_t arg);
+#endif
 
 /* Character driver methods */
 
@@ -149,7 +157,6 @@ static const struct file_operations g_ramlogfops =
   ramlog_file_write, /* write */
   NULL,              /* seek */
   ramlog_file_ioctl, /* ioctl */
-  NULL,              /* mmap */
   NULL,              /* truncate */
   ramlog_file_poll   /* poll */
 };
@@ -171,18 +178,86 @@ static uint32_t g_sysbuffer[CONFIG_RAMLOG_BUFSIZE / 4];
  * could be called before the driver initialization logic executes.
  */
 
-static struct ramlog_dev_s g_sysdev =
+static DEFINE_PER_CPU_BMP(struct ramlog_dev_s, g_sysdev) =
 {
   (FAR struct ramlog_header_s *)g_sysbuffer,            /* rl_buffer */
   sizeof(g_sysbuffer) - sizeof(struct ramlog_header_s), /* rl_bufsize */
-  LIST_INITIAL_VALUE(g_sysdev.rl_list)                  /* rl_list */
 };
+#define g_sysdev this_cpu_var_bmp(g_sysdev)
 
 #endif
 
 /****************************************************************************
  * Private Functions
  ****************************************************************************/
+
+#if CONFIG_RAMLOG_POLLTIMEOUT_MS > 0
+static inline_function
+void ramlog_timeout_reset(FAR struct ramlog_dev_s * dev)
+{
+  /* We need locked to ensure the wdog status and dq status aligned. */
+
+  irqstate_t flags = spin_lock_irqsave(&dev->rl_header->rl_lock);
+
+  if (dq_empty(&dev->rl_queue))
+    {
+      wd_cancel(&dev->rl_wdog);
+    }
+  else
+    {
+      wd_start(&dev->rl_wdog, MSEC2TICK(CONFIG_RAMLOG_POLLTIMEOUT_MS),
+               ramlog_timeout_handler, (wdparm_t)dev);
+    }
+
+  spin_unlock_irqrestore(&dev->rl_header->rl_lock, flags);
+}
+
+static void ramlog_timeout_handler(wdparm_t arg)
+{
+  FAR struct ramlog_dev_s *dev = (FAR struct ramlog_dev_s *)arg;
+
+  ramlog_pollnotify(dev);
+  ramlog_timeout_reset(dev);
+}
+#else
+#  define ramlog_timeout_reset(dev)
+#endif
+
+/****************************************************************************
+ * Name: ramlog_header_init
+ *
+ * Description:
+ *   Initialize the header of circular buffer.
+ *
+ * Input Parameters:
+ *   driver - The channel of note driver
+ *
+ * Returned Value:
+ *   None.
+ *
+ ****************************************************************************/
+
+static inline_function void ramlog_header_init(FAR struct ramlog_dev_s *dev)
+{
+  uint32_t magic;
+  irqstate_t flags;
+
+  while ((magic = atomic_read_acquire(&dev->rl_header->rl_magic)) !=
+         RAMLOG_MAGIC_READY)
+    {
+      flags = up_irq_save();
+      while (magic != RAMLOG_MAGIC_INIT &&
+             atomic_cmpxchg_relaxed(&dev->rl_header->rl_magic, &magic,
+                                    RAMLOG_MAGIC_INIT))
+        {
+          dev->rl_header->rl_head = 0;
+          spin_lock_init(&dev->rl_header->rl_lock);
+          atomic_set_release(&dev->rl_header->rl_magic, RAMLOG_MAGIC_READY);
+        }
+
+      up_irq_restore(flags);
+    }
+}
 
 /****************************************************************************
  * Name: ramlog_ratelimit
@@ -262,12 +337,17 @@ static uint32_t ramlog_bufferused(FAR struct ramlog_dev_s *priv,
 #ifndef CONFIG_RAMLOG_NONBLOCKING
 static void ramlog_readnotify(FAR struct ramlog_dev_s *priv)
 {
-  FAR struct ramlog_user_s *upriv;
+  FAR dq_entry_t *entry;
 
   /* Notify all waiting readers that they can read from the FIFO */
 
-  list_for_every_entry(&priv->rl_list, upriv, struct ramlog_user_s, rl_node)
+  dq_for_every(&priv->rl_queue, entry)
     {
+      FAR struct ramlog_user_s *upriv =
+        container_of(entry, struct ramlog_user_s, rl_entry);
+
+      upriv->rl_tail = 0;
+
       for (; ; )
         {
           int semcount = 0;
@@ -290,12 +370,15 @@ static void ramlog_readnotify(FAR struct ramlog_dev_s *priv)
 
 static void ramlog_pollnotify(FAR struct ramlog_dev_s *priv)
 {
-  FAR struct ramlog_user_s *upriv;
+  FAR dq_entry_t *entry;
 
   /* This function may be called from an interrupt handler */
 
-  list_for_every_entry(&priv->rl_list, upriv, struct ramlog_user_s, rl_node)
+  dq_for_every(&priv->rl_queue, entry)
     {
+      FAR struct ramlog_user_s *upriv =
+        container_of(entry, struct ramlog_user_s, rl_entry);
+
       if (ramlog_bufferused(priv, upriv) >= upriv->rl_threashold)
         {
           /* Notify all poll/select waiters that they can read from
@@ -313,11 +396,15 @@ static void ramlog_pollnotify(FAR struct ramlog_dev_s *priv)
 
 static void ramlog_bufferflush(FAR struct ramlog_dev_s *priv)
 {
-  FAR struct ramlog_user_s *upriv;
+  FAR dq_entry_t *entry;
 
   priv->rl_header->rl_head = 0;
-  list_for_every_entry(&priv->rl_list, upriv, struct ramlog_user_s, rl_node)
+
+  dq_for_every(&priv->rl_queue, entry)
     {
+      FAR struct ramlog_user_s *upriv =
+        container_of(entry, struct ramlog_user_s, rl_entry);
+
       upriv->rl_tail = 0;
     }
 }
@@ -362,23 +449,31 @@ static void ramlog_copybuf(FAR struct ramlog_dev_s *priv,
 static ssize_t ramlog_addbuf(FAR struct ramlog_dev_s *priv,
                              FAR const char *buffer, size_t len)
 {
-#ifdef CONFIG_RAMLOG_SYSLOG
   FAR struct ramlog_header_s *header = priv->rl_header;
-#endif
   size_t buflen = len;
   irqstate_t flags;
 
+  /* Initialize the ramlog header if it has not been initialized yet. */
+
+#ifdef CONFIG_RAMLOG_SYSLOG
+  if (priv == &g_sysdev)
+    {
+      ramlog_header_init(priv);
+    }
+#endif
+
   /* Disable interrupts (in case we are NOT called from interrupt handler).
    *
-   * Not enter_critical_section(): it consults the current task, and on
-   * some ports this channel takes syslog output before the task lists
-   * exist.  Masking interrupts protects the buffer just as well while
-   * there is only one thread of control.
+   * Not the spinlock: spin_lock_irqsave_nopreempt() locks the scheduler,
+   * which consults the current task, and on some ports this channel
+   * takes syslog output before the task lists exist.  Masking interrupts
+   * protects the buffer just as well while there is only one thread of
+   * control.
    */
 
   if (OSINIT_TASK_READY())
     {
-      flags = enter_critical_section();
+      flags = spin_lock_irqsave_nopreempt(&header->rl_lock);
     }
   else
     {
@@ -389,7 +484,7 @@ static ssize_t ramlog_addbuf(FAR struct ramlog_dev_s *priv,
     {
       if (OSINIT_TASK_READY())
         {
-          leave_critical_section(flags);
+          spin_unlock_irqrestore_nopreempt(&header->rl_lock, flags);
         }
       else
         {
@@ -398,14 +493,6 @@ static ssize_t ramlog_addbuf(FAR struct ramlog_dev_s *priv,
 
       return len;
     }
-
-#ifdef CONFIG_RAMLOG_SYSLOG
-  if (header->rl_magic != RAMLOG_MAGIC_READY && priv == &g_sysdev)
-    {
-      memset(header, 0, sizeof(g_sysbuffer));
-      header->rl_magic = RAMLOG_MAGIC_READY;
-    }
-#endif
 
   if (buflen > priv->rl_bufsize)
     {
@@ -423,13 +510,6 @@ static ssize_t ramlog_addbuf(FAR struct ramlog_dev_s *priv,
 
   if (len > 0 && OSINIT_OS_READY())
     {
-      /* Lock the scheduler do NOT switch out */
-
-      if (!up_interrupt_context())
-        {
-          sched_lock();
-        }
-
 #ifndef CONFIG_RAMLOG_NONBLOCKING
       /* Are there threads waiting for read data? */
 
@@ -438,13 +518,6 @@ static ssize_t ramlog_addbuf(FAR struct ramlog_dev_s *priv,
       /* Notify all poll/select waiters that they can read from the FIFO */
 
       ramlog_pollnotify(priv);
-
-      /* Unlock the scheduler */
-
-      if (!up_interrupt_context())
-        {
-          sched_unlock();
-        }
     }
 
   /* We always have to return the number of bytes requested and NOT the
@@ -454,13 +527,14 @@ static ssize_t ramlog_addbuf(FAR struct ramlog_dev_s *priv,
 
   if (OSINIT_TASK_READY())
     {
-      leave_critical_section(flags);
+      spin_unlock_irqrestore_nopreempt(&header->rl_lock, flags);
     }
   else
     {
       irq_restore(flags);
     }
 
+  ramlog_timeout_reset(priv);
   return len;
 }
 
@@ -483,7 +557,7 @@ static ssize_t ramlog_file_read(FAR struct file *filep, FAR char *buffer,
 
   /* Get exclusive access to the rl_tail index */
 
-  flags = enter_critical_section();
+  flags = spin_lock_irqsave(&header->rl_lock);
 
   /* Loop until something is read */
 
@@ -535,6 +609,7 @@ static ssize_t ramlog_file_read(FAR struct file *filep, FAR char *buffer,
            * but will be re-enabled while we are waiting.
            */
 
+          spin_unlock_irqrestore(&header->rl_lock, flags);
           ret = nxsem_wait(&upriv->rl_waitsem);
 
           /* Did we successfully get the rl_waitsem? */
@@ -548,6 +623,10 @@ static ssize_t ramlog_file_read(FAR struct file *filep, FAR char *buffer,
                */
 
               return ret;
+            }
+          else
+            {
+              flags = spin_lock_irqsave(&header->rl_lock);
             }
 #endif /* CONFIG_RAMLOG_NONBLOCKING */
         }
@@ -588,7 +667,7 @@ static ssize_t ramlog_file_read(FAR struct file *filep, FAR char *buffer,
         }
     }
 
-  leave_critical_section(flags);
+  spin_unlock_irqrestore(&header->rl_lock, flags);
 
   /* Return the number of characters actually read */
 
@@ -618,10 +697,11 @@ static int ramlog_file_ioctl(FAR struct file *filep, int cmd,
   FAR struct inode *inode = filep->f_inode;
   FAR struct ramlog_dev_s *priv = inode->i_private;
   FAR struct ramlog_user_s *upriv = filep->f_priv;
+  FAR struct ramlog_header_s *header = priv->rl_header;
   irqstate_t flags;
   int ret = 0;
 
-  flags = enter_critical_section();
+  flags = spin_lock_irqsave(&header->rl_lock);
 
   switch (cmd)
     {
@@ -641,7 +721,7 @@ static int ramlog_file_ioctl(FAR struct file *filep, int cmd,
             *(FAR unsigned int *)arg = priv->rl_bufsize;
           }
         break;
-      case BIOC_FLUSH:
+      case SYSLOGIOC_CLEAR:
         ramlog_bufferflush(priv);
         break;
 
@@ -682,7 +762,7 @@ static int ramlog_file_ioctl(FAR struct file *filep, int cmd,
         break;
     }
 
-  leave_critical_section(flags);
+  spin_unlock_irqrestore(&header->rl_lock, flags);
   return ret;
 }
 
@@ -696,12 +776,13 @@ static int ramlog_file_poll(FAR struct file *filep, FAR struct pollfd_s *fds,
   FAR struct inode *inode = filep->f_inode;
   FAR struct ramlog_dev_s *priv = inode->i_private;
   FAR struct ramlog_user_s *upriv = filep->f_priv;
+  FAR struct ramlog_header_s *header = priv->rl_header;
   pollevent_t eventset = POLLOUT;
   irqstate_t flags;
 
   /* Get exclusive access to the poll structures */
 
-  flags = enter_critical_section();
+  flags = spin_lock_irqsave(&header->rl_lock);
 
   /* Are we setting up the poll?  Or tearing it down? */
 
@@ -726,6 +807,7 @@ static int ramlog_file_poll(FAR struct file *filep, FAR struct pollfd_s *fds,
           eventset |= POLLIN;
         }
 
+      spin_unlock_irqrestore(&header->rl_lock, flags);
       poll_notify(&fds, 1, eventset);
     }
   else if (fds->priv)
@@ -738,9 +820,14 @@ static int ramlog_file_poll(FAR struct file *filep, FAR struct pollfd_s *fds,
 
       *slot     = NULL;
       fds->priv = NULL;
+      spin_unlock_irqrestore(&header->rl_lock, flags);
+    }
+  else
+    {
+      spin_unlock_irqrestore(&header->rl_lock, flags);
     }
 
-  leave_critical_section(flags);
+  ramlog_timeout_reset(priv);
   return 0;
 }
 
@@ -769,11 +856,11 @@ static int ramlog_file_open(FAR struct file *filep)
   nxsem_init(&upriv->rl_waitsem, 0, 0);
 #endif
 
-  flags = enter_critical_section();
-  list_add_tail(&priv->rl_list, &upriv->rl_node);
+  flags = spin_lock_irqsave(&header->rl_lock);
+  dq_addlast(&upriv->rl_entry, &priv->rl_queue);
   upriv->rl_tail = header->rl_head > priv->rl_bufsize ?
                    header->rl_head - priv->rl_bufsize : 0;
-  leave_critical_section(flags);
+  spin_unlock_irqrestore(&header->rl_lock, flags);
 
   filep->f_priv = upriv;
   return 0;
@@ -785,14 +872,17 @@ static int ramlog_file_open(FAR struct file *filep)
 
 static int ramlog_file_close(FAR struct file *filep)
 {
+  FAR struct inode *inode = filep->f_inode;
+  FAR struct ramlog_dev_s *priv = inode->i_private;
   FAR struct ramlog_user_s *upriv = filep->f_priv;
+  FAR struct ramlog_header_s *header = priv->rl_header;
   irqstate_t flags;
 
   /* Get exclusive access to the rl_tail index */
 
-  flags = enter_critical_section();
-  list_delete(&upriv->rl_node);
-  leave_critical_section(flags);
+  flags = spin_lock_irqsave(&header->rl_lock);
+  dq_rem(&upriv->rl_entry, &priv->rl_queue);
+  spin_unlock_irqrestore(&header->rl_lock, flags);
 
 #ifndef CONFIG_RAMLOG_NONBLOCKING
   nxsem_destroy(&upriv->rl_waitsem);
@@ -829,9 +919,12 @@ int ramlog_register(FAR const char *devpath, FAR char *buffer, size_t buflen)
     {
       /* Initialize the non-zero values in the RAM logging device structure */
 
-      list_initialize(&priv->rl_list);
       priv->rl_bufsize = buflen - sizeof(struct ramlog_header_s);
       priv->rl_header = (FAR struct ramlog_header_s *)buffer;
+
+      /* Initialize the ramlog header if it has not been initialized yet. */
+
+      ramlog_header_init(priv);
 
       /* Register the character driver */
 

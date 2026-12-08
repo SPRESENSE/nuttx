@@ -205,6 +205,14 @@ static pid_t arm64_fork_direct(bool vfork, struct tcb_s *parent,
   newsp  = context->sp + offset;
   newfp  = arm64_fork_reloc(parent, context->fp, context->sp, offset);
 
+#ifdef CONFIG_ARCH_SHADOW_STACK
+  DEBUGASSERT(context->regs[REG_X18] >= parent->shadow_base_ptr);
+  DEBUGASSERT(context->regs[REG_X18] <= parent->shadow_top_ptr);
+  stackutil = context->regs[REG_X18] - parent->shadow_base_ptr;
+  memcpy((void *)child->shadow_base_ptr, (void *)parent->shadow_base_ptr,
+         stackutil);
+#endif
+
   /* Update the stack pointer, frame pointer, and volatile registers.  When
    * the child TCB was initialized, all of the values were set to zero.
    * up_initial_state() altered a few values, but the return value in R0
@@ -222,28 +230,32 @@ static pid_t arm64_fork_direct(bool vfork, struct tcb_s *parent,
   child->xcp.regs             = (void *)(newsp - XCPTCONTEXT_SIZE);
 
   child->xcp.regs[REG_X0]     = 0;
-  child->xcp.regs[REG_X8]     = context->regs[FORK_REG_X8];
-  child->xcp.regs[REG_X9]     = context->regs[FORK_REG_X9];
-  child->xcp.regs[REG_X10]    = context->regs[FORK_REG_X10];
-  child->xcp.regs[REG_X11]    = context->regs[FORK_REG_X11];
-  child->xcp.regs[REG_X12]    = context->regs[FORK_REG_X12];
-  child->xcp.regs[REG_X13]    = context->regs[FORK_REG_X13];
-  child->xcp.regs[REG_X14]    = context->regs[FORK_REG_X14];
-  child->xcp.regs[REG_X15]    = context->regs[FORK_REG_X15];
-  child->xcp.regs[REG_X16]    = context->regs[FORK_REG_X16];
-  child->xcp.regs[REG_X17]    = context->regs[FORK_REG_X17];
-  child->xcp.regs[REG_X18]    = context->regs[FORK_REG_X18];
-  child->xcp.regs[REG_X19]    = context->regs[FORK_REG_X19];
-  child->xcp.regs[REG_X20]    = context->regs[FORK_REG_X20];
-  child->xcp.regs[REG_X21]    = context->regs[FORK_REG_X21];
-  child->xcp.regs[REG_X22]    = context->regs[FORK_REG_X22];
-  child->xcp.regs[REG_X23]    = context->regs[FORK_REG_X23];
-  child->xcp.regs[REG_X24]    = context->regs[FORK_REG_X24];
-  child->xcp.regs[REG_X25]    = context->regs[FORK_REG_X25];
-  child->xcp.regs[REG_X26]    = context->regs[FORK_REG_X26];
-  child->xcp.regs[REG_X27]    = context->regs[FORK_REG_X27];
-  child->xcp.regs[REG_X28]    = context->regs[FORK_REG_X28];
+  child->xcp.regs[REG_X8]     = context->regs[REG_X8];
+  child->xcp.regs[REG_X9]     = context->regs[REG_X9];
+  child->xcp.regs[REG_X10]    = context->regs[REG_X10];
+  child->xcp.regs[REG_X11]    = context->regs[REG_X11];
+  child->xcp.regs[REG_X12]    = context->regs[REG_X12];
+  child->xcp.regs[REG_X13]    = context->regs[REG_X13];
+  child->xcp.regs[REG_X14]    = context->regs[REG_X14];
+  child->xcp.regs[REG_X15]    = context->regs[REG_X15];
+  child->xcp.regs[REG_X16]    = context->regs[REG_X16];
+  child->xcp.regs[REG_X17]    = context->regs[REG_X17];
+  child->xcp.regs[REG_X18]    = context->regs[REG_X18];
+  child->xcp.regs[REG_X19]    = context->regs[REG_X19];
+  child->xcp.regs[REG_X20]    = context->regs[REG_X20];
+  child->xcp.regs[REG_X21]    = context->regs[REG_X21];
+  child->xcp.regs[REG_X22]    = context->regs[REG_X22];
+  child->xcp.regs[REG_X23]    = context->regs[REG_X23];
+  child->xcp.regs[REG_X24]    = context->regs[REG_X24];
+  child->xcp.regs[REG_X25]    = context->regs[REG_X25];
+  child->xcp.regs[REG_X26]    = context->regs[REG_X26];
+  child->xcp.regs[REG_X27]    = context->regs[REG_X27];
+  child->xcp.regs[REG_X28]    = context->regs[REG_X28];
   child->xcp.regs[REG_FP]     = newfp;
+
+#ifdef CONFIG_ARCH_SHADOW_STACK
+  child->xcp.regs[REG_X18]    = child->shadow_base_ptr + stackutil;
+#endif
 
 #if CONFIG_ARCH_ARM64_EXCEPTION_LEVEL == 3
   child->xcp.regs[REG_SPSR]   = SPSR_MODE_EL3H;

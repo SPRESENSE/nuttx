@@ -29,6 +29,7 @@
 #include <nuttx/debug.h>
 #include <nuttx/arch.h>
 #include <nuttx/irq.h>
+#include <nuttx/irq_monitor.h>
 #include <nuttx/mm/mm.h>
 #include <nuttx/random.h>
 #include <nuttx/sched_note.h>
@@ -70,30 +71,37 @@
 #    define DEC_NESTLEVEL(ndx)
 #  endif
 
+#  define IRQ_MONITOR_ENABLED(ndx) \
+    ((ndx) >= 0 && (ndx) < NUSER_IRQS && g_irqvector[ndx].monitor)
+
 #  define CALL_VECTOR(ndx, vector, irq, context, arg) \
      do \
        { \
-         clock_t start; \
-         clock_t elapsed; \
-         INC_NESTLEVEL(); \
-         start = perf_gettime(); \
-         vector(irq, context, arg); \
-         elapsed = perf_gettime() - start; \
-         if (ndx < NUSER_IRQS) \
+         if (IRQ_MONITOR_ENABLED(ndx)) \
            { \
+             clock_t start; \
+             clock_t elapsed; \
+             INC_NESTLEVEL(); \
+             start = perf_gettime(); \
+             vector(irq, context, arg); \
+             elapsed = perf_gettime() - start; \
              atomic_add(&g_irqvector[ndx].count, 1); \
              if (elapsed > g_irqvector[ndx].time) \
                { \
                  g_irqvector[ndx].time = elapsed; \
                } \
+             if (CONFIG_SCHED_CRITMONITOR_MAXTIME_IRQ > 0 && \
+                 elapsed > CONFIG_SCHED_CRITMONITOR_MAXTIME_IRQ) \
+               { \
+                 CRITMONITOR_PANIC("IRQ %d(%p), execute time too long %ju\n", \
+                                   irq, vector, (uintmax_t)elapsed); \
+               } \
+             DEC_NESTLEVEL(ndx); \
            } \
-         if (CONFIG_SCHED_CRITMONITOR_MAXTIME_IRQ > 0 && \
-             elapsed > CONFIG_SCHED_CRITMONITOR_MAXTIME_IRQ) \
+         else \
            { \
-             CRITMONITOR_PANIC("IRQ %d(%p), execute time too long %ju\n", \
-                               irq, vector, (uintmax_t)elapsed); \
+             vector(irq, context, arg); \
            } \
-         DEC_NESTLEVEL(ndx); \
        } \
      while (0)
 #else
@@ -192,3 +200,131 @@ void irq_dispatch(int irq, FAR void *context)
               CONFIG_STACKCHECK_MARGIN) == 0);
 #endif
 }
+
+/****************************************************************************
+ * Name: irq_monitor_enable / irq_monitor_disable
+ *
+ * Description:
+ *   Dynamically enable/disable IRQ timing statistics for a specific IRQ.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_SCHED_IRQMONITOR
+void irq_monitor_enable(int irq)
+{
+  int ndx = IRQ_TO_NDX(irq);
+
+  if (ndx >= 0 && ndx < NUSER_IRQS)
+    {
+      g_irqvector[ndx].monitor = true;
+    }
+}
+
+void irq_monitor_disable(int irq)
+{
+  int ndx = IRQ_TO_NDX(irq);
+
+  if (ndx >= 0 && ndx < NUSER_IRQS)
+    {
+      g_irqvector[ndx].monitor = false;
+    }
+}
+
+/****************************************************************************
+ * Name: irq_monitor_enable_all / irq_monitor_disable_all
+ *
+ * Description:
+ *   Global enable/disable of IRQ statistics collection for all IRQs.
+ *   When disabled, no IRQ timing statistics, frequency information, or
+ *   counters are updated for any IRQ.
+ *
+ * Input Parameters:
+ *   None
+ *
+ ****************************************************************************/
+
+void irq_monitor_enable_all(void)
+{
+  int i;
+
+  for (i = 0; i < NUSER_IRQS; i++)
+    {
+      g_irqvector[i].monitor = true;
+    }
+}
+
+void irq_monitor_disable_all(void)
+{
+  int i;
+
+  for (i = 0; i < NUSER_IRQS; i++)
+    {
+      g_irqvector[i].monitor = false;
+    }
+}
+
+/****************************************************************************
+ * Name: irq_monitor_get_freq
+ *
+ * Description:
+ *   Query the interrupt frequency (rate) for a specific IRQ.
+ *   Optionally reset the counters to restart the measurement window.
+ *
+ * Input Parameters:
+ *   irq      - The IRQ number to query
+ *   reset    - If true, reset counters after reading
+ *   freq     - Pointer to store the integer part of frequency
+ *              (interrupts/sec). Must not be NULL.
+ *   fracfreq - Pointer to store the fractional part (*1000) of
+ *              frequency. Can be NULL if not needed.
+ *
+ * Returned Value:
+ *   OK on success, -EINVAL on bad IRQ or NULL freq.
+ *
+ ****************************************************************************/
+
+int irq_monitor_get_freq(int irq, bool reset, FAR unsigned long *freq,
+                         FAR unsigned long *fracfreq)
+{
+  int ndx = IRQ_TO_NDX(irq);
+  clock_t elapsed;
+  unsigned long long intcount;
+
+  if (freq == NULL || ndx < 0 || ndx >= NUSER_IRQS)
+    {
+      return -EINVAL;
+    }
+
+  /* Calculate elapsed perf ticks since last reset */
+
+  elapsed = perf_gettime() - g_irqvector[ndx].start;
+  elapsed = elapsed ? elapsed : 1;
+
+  /* freq = count * perf_getfreq() / elapsed
+   * Use 64-bit arithmetic to avoid overflow.
+   */
+
+  intcount = (uint32_t)atomic_read(&g_irqvector[ndx].count) *
+             (unsigned long long)perf_getfreq();
+  *freq    = intcount / elapsed;
+
+  if (fracfreq != NULL)
+    {
+      *fracfreq = (intcount - *freq * elapsed) * 1000 / elapsed;
+    }
+
+  /* Optionally restart the measurement window */
+
+  if (reset)
+    {
+      g_irqvector[ndx].start = perf_gettime();
+      g_irqvector[ndx].time  = 0;
+      atomic_set(&g_irqvector[ndx].count, 0);
+#ifdef CONFIG_ARCH_IRQPRIO
+      atomic_set(&g_irqvector[ndx].nests, 0);
+#endif
+    }
+
+  return OK;
+}
+#endif

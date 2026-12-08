@@ -26,6 +26,7 @@
 
 #include <nuttx/config.h>
 
+#include <sys/param.h>
 #include <sys/stat.h>
 #include <stdio.h>
 #include <fcntl.h>
@@ -37,6 +38,7 @@
 #include <nuttx/kmalloc.h>
 #include <nuttx/fs/fs.h>
 #include <nuttx/fs/procfs.h>
+#include <nuttx/irq_monitor.h>
 
 #include "irq/irq.h"
 
@@ -77,6 +79,14 @@
 #  define IRQ_LINELEN 58
 #endif
 
+/* This is the number of entries in the interrupt vector table */
+
+#ifdef CONFIG_ARCH_MINIMAL_VECTORTABLE
+#  define TAB_SIZE CONFIG_ARCH_NUSER_INTERRUPTS
+#else
+#  define TAB_SIZE NR_IRQS
+#endif
+
 /****************************************************************************
  * Private Types
  ****************************************************************************/
@@ -89,7 +99,8 @@ struct irq_file_s
   FAR char *buffer;           /* User provided buffer */
   size_t remaining;           /* Number of available characters in buffer */
   size_t ncopied;             /* Number of characters in buffer */
-  off_t offset;               /* Current file offset */
+  size_t linepos;             /* Next character of line[] to output */
+  size_t linelen;             /* Number of characters in line[] */
   char line[IRQ_LINELEN];     /* Pre-allocated buffer for formatted lines */
 };
 
@@ -97,9 +108,9 @@ struct irq_file_s
  * Private Function Prototypes
  ****************************************************************************/
 
-/* irq_foreach() callback function */
+/* Per-IRQ output function used by irq_read() */
 
-static int     irq_callback(int irq, FAR struct irq_info_s *info,
+static int     irq_callback(int ndx, FAR struct irq_info_s *info,
                  FAR void *arg);
 
 /* File system methods */
@@ -111,7 +122,6 @@ static ssize_t irq_read(FAR struct file *filep, FAR char *buffer,
                  size_t buflen);
 static int     irq_dup(FAR const struct file *oldp,
                  FAR struct file *newp);
-static int     irq_stat(FAR const char *relpath, FAR struct stat *buf);
 
 /****************************************************************************
  * Public Data
@@ -131,13 +141,6 @@ const struct procfs_operations g_irq_operations =
   NULL,           /* poll */
 
   irq_dup,        /* dup */
-
-  NULL,           /* opendir */
-  NULL,           /* closedir */
-  NULL,           /* readdir */
-  NULL,           /* rewinddir */
-
-  irq_stat        /* stat */
 };
 
 /****************************************************************************
@@ -145,98 +148,63 @@ const struct procfs_operations g_irq_operations =
  ****************************************************************************/
 
 /****************************************************************************
+ * Name: irq_flush
+ ****************************************************************************/
+
+static void irq_flush(FAR struct irq_file_s *irqfile)
+{
+  size_t copysize;
+
+  copysize = MIN(irqfile->linelen - irqfile->linepos, irqfile->remaining);
+  memcpy(irqfile->buffer, &irqfile->line[irqfile->linepos], copysize);
+
+  irqfile->linepos   += copysize;
+  irqfile->ncopied   += copysize;
+  irqfile->buffer    += copysize;
+  irqfile->remaining -= copysize;
+}
+
+/****************************************************************************
  * Name: irq_callback
  ****************************************************************************/
 
-static int irq_callback(int irq, FAR struct irq_info_s *info,
+static int irq_callback(int ndx, FAR struct irq_info_s *info,
                         FAR void *arg)
 {
   FAR struct irq_file_s *irqfile = (FAR struct irq_file_s *)arg;
   struct irq_info_s copy;
   struct timespec delta;
   irqstate_t flags;
-  clock_t elapsed;
-  clock_t now;
   size_t linesize;
-  size_t copysize;
-  unsigned long intpart;
-  unsigned long fracpart;
+  unsigned long intpart = 0;
+  unsigned long fracpart = 0;
   unsigned long count;
-  uint64_t intcount;
 
   DEBUGASSERT(irqfile != NULL);
 
-  /* Take a snapshot and reset the counts */
+  /* Take a snapshot */
 
   flags = enter_critical_section();
   memcpy(&copy, info, sizeof(struct irq_info_s));
-  now         = clock_systime_ticks();
-  info->start = now;
-  info->time  = 0;
-  info->count = 0;
-#ifdef CONFIG_ARCH_IRQPRIO
-  info->nests = 0;
-#endif
   leave_critical_section(flags);
 
-  /* Don't bother if count == 0.
-   *
-   * REVISIT:  There is a logic problem with skipping if the count is zero.
-   * Normally this is a good thing because it makes the output concise.
-   * However, it can be a problem under certain conditions:
-   *
-   * It may take multiple passes through the IRQ table to enumerate the
-   * interrupts if the number of interrupts reported is large or if the size
-   * of the user buffer is small.  If a count is zero it will be skipped on
-   * the first time through but if it becomes non-zero on the second time
-   * through, the output will be corrupted.  Similarly if the count is non-
-   * zero the first time through and zero the second.
-   *
-   * A proper fix would require keep better track of where we left off
-   * between passes.  Current that position is remembered only by the
-   * byte offset into the pseudo-file, f_pos.
-   */
+  /* Don't bother if count == 0 */
 
-  if (atomic_read(&copy.count) == 0)
+  count = (uint32_t)atomic_read(&copy.count);
+  if (count == 0)
     {
       return 0;
     }
 
-  /* Calculate the interrupt rate from the interrupt count and the elapsed
-   * time.
-   *
-   * REVISIT: If these counts have not been samples and reset in a long time
-   * then the following will likely overflow.
-   */
+  /* Get the interrupt frequency and reset the counters */
 
-  elapsed = now - copy.start;
+  irq_monitor_get_freq(NDX_TO_IRQ(ndx), true, &intpart, &fracpart);
   perf_convert(copy.time, &delta);
-
-  /* elapsed = <current-time> - <start-time>, units=clock ticks
-   * rate    = <interrupt-count> * TICKS_PER_SEC / elapsed
-   */
-
-  elapsed  = elapsed ? elapsed : 1;
-  intcount = (uint32_t)atomic_read(&copy.count) * (uint64_t)TICK_PER_SEC;
-  intpart  = intcount / elapsed;
-  intcount = intcount - intpart * elapsed;
-  fracpart = intcount * 1000 / elapsed;
-
-  /* Make sure that the count is representable with snprintf format */
-
-  if (atomic_read(&copy.count) > ULONG_MAX)
-    {
-      count = ULONG_MAX;
-    }
-  else
-    {
-      count = (uint32_t)atomic_read(&copy.count);
-    }
 
   /* Output information about this interrupt */
 
   linesize = procfs_snprintf(irqfile->line, IRQ_LINELEN, IRQ_FMT,
-                             (unsigned int)irq,
+                             (unsigned int)NDX_TO_IRQ(ndx),
                              (unsigned long)((uintptr_t)copy.handler),
                              (unsigned long)((uintptr_t)copy.arg),
                              count, intpart, fracpart,
@@ -247,25 +215,15 @@ static int irq_callback(int irq, FAR struct irq_info_s *info,
 #endif
                              );
 
-  copysize  = procfs_memcpy(irqfile->line, linesize, irqfile->buffer,
-                            irqfile->remaining, &irqfile->offset);
-
-  irqfile->ncopied   += copysize;
-  irqfile->buffer    += copysize;
-  irqfile->remaining -= copysize;
+  irqfile->linepos = 0;
+  irqfile->linelen = linesize;
+  irq_flush(irqfile);
 
   /* Return a non-zero value to stop the traversal if the user-provided
    * buffer is full.
    */
 
-  if (irqfile->remaining > 0)
-    {
-      return 0;
-    }
-  else
-    {
-      return 1;
-    }
+  return irqfile->remaining > 0 ? 0 : 1;
 }
 
 /****************************************************************************
@@ -332,42 +290,63 @@ static ssize_t irq_read(FAR struct file *filep, FAR char *buffer,
                         size_t buflen)
 {
   FAR struct irq_file_s *irqfile;
-  size_t linesize;
-  size_t copysize;
+  int ndx;
+  int ret;
 
-  finfo("buffer=%p buflen=%d\n", buffer, (int)buflen);
+  finfo("buffer=%p buflen=%zu\n", buffer, buflen);
 
   /* Recover our private data from the struct file instance */
 
   irqfile = (FAR struct irq_file_s *)filep->f_priv;
   DEBUGASSERT(irqfile);
 
-  /* Save the file offset and the user buffer information */
-
-  irqfile->offset    = filep->f_pos;
+  irqfile->ncopied   = 0;
   irqfile->buffer    = buffer;
   irqfile->remaining = buflen;
 
-  /* The first line to output is the header */
-
-  linesize = snprintf(irqfile->line, IRQ_LINELEN, HDR_FMT);
-
-  copysize = procfs_memcpy(irqfile->line, linesize, irqfile->buffer,
-                           irqfile->remaining, &irqfile->offset);
-
-  irqfile->ncopied    = copysize;
-  irqfile->buffer    += copysize;
-  irqfile->remaining -= copysize;
-
-  /* Now traverse the list of attached interrupts, generating output for
-   * each.
+  /* f_pos is 0 before the header has been formatted, and then the index of
+   * the next IRQ to report plus one.  A line that did not fit into the
+   * previous read() is completed first.
    */
 
-  irq_foreach(irq_callback, (FAR void *)irqfile);
+  if (filep->f_pos < 0 || filep->f_pos > TAB_SIZE + 1)
+    {
+      return 0;
+    }
 
-  /* Update the file position */
+  if (filep->f_pos == 0)
+    {
+      irqfile->linepos = 0;
+      irqfile->linelen = snprintf(irqfile->line, IRQ_LINELEN, HDR_FMT);
+      filep->f_pos     = 1;
+    }
 
-  filep->f_pos += irqfile->ncopied;
+  irq_flush(irqfile);
+  if (irqfile->remaining == 0)
+    {
+      return irqfile->ncopied;
+    }
+
+  /* Iterate directly over the IRQ vector table starting from the last
+   * position.  This replaces irq_foreach() to allow resuming from a
+   * specific IRQ index across multiple read() calls.
+   */
+
+  for (ndx = filep->f_pos - 1; ndx < TAB_SIZE; ndx++)
+    {
+      if (g_irqvector[ndx].handler != NULL &&
+          g_irqvector[ndx].handler != irq_unexpected_isr)
+        {
+          ret = irq_callback(ndx, &g_irqvector[ndx], irqfile);
+          if (ret != 0)
+            {
+              ndx++;
+              break;
+            }
+        }
+    }
+
+  filep->f_pos = ndx + 1;
   return irqfile->ncopied;
 }
 
@@ -407,22 +386,6 @@ static int irq_dup(FAR const struct file *oldp, FAR struct file *newp)
   /* Save the new attributes in the new file structure */
 
   newp->f_priv = (FAR void *)newattr;
-  return OK;
-}
-
-/****************************************************************************
- * Name: irq_stat
- *
- * Description: Return information about a file or directory
- *
- ****************************************************************************/
-
-static int irq_stat(const char *relpath, struct stat *buf)
-{
-  /* "irqs" is the name for a read-only file */
-
-  memset(buf, 0, sizeof(struct stat));
-  buf->st_mode = S_IFREG | S_IROTH | S_IRGRP | S_IRUSR;
   return OK;
 }
 

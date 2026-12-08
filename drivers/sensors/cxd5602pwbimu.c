@@ -291,7 +291,6 @@ static const struct file_operations g_cxd5602pwbimufops =
   NULL,                 /* write */
   NULL,                 /* seek */
   cxd5602pwbimu_ioctl,  /* ioctl */
-  NULL,                 /* mmap */
   NULL,                 /* truncate */
   cxd5602pwbimu_poll    /* poll */
 };
