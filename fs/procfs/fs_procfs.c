@@ -66,6 +66,9 @@ extern const struct procfs_operations g_critmon_operations;
 extern const struct procfs_operations g_fdt_operations;
 extern const struct procfs_operations g_iobinfo_operations;
 extern const struct procfs_operations g_irq_operations;
+#if defined(CONFIG_LIBC_BACKTRACE_DEPTH) && CONFIG_LIBC_BACKTRACE_DEPTH > 0
+extern const struct procfs_operations g_backtrace_operations;
+#endif
 extern const struct procfs_operations g_meminfo_operations;
 extern const struct procfs_operations g_memdump_operations;
 extern const struct procfs_operations g_mempool_operations;
@@ -110,6 +113,10 @@ static const struct procfs_entry_s g_procfs_entries[] =
   { "[0-9]*",       &g_proc_operations,     PROCFS_DIR_TYPE,    0    },
 #endif
 
+#if defined(CONFIG_LIBC_BACKTRACE_DEPTH) && CONFIG_LIBC_BACKTRACE_DEPTH > 0
+  { "backtrace",    &g_backtrace_operations, PROCFS_FILE_TYPE,  0666 },
+#endif
+
 #if defined(CONFIG_CLK) && !defined(CONFIG_FS_PROCFS_EXCLUDE_CLK)
   { "clk",          &g_clk_operations,      PROCFS_FILE_TYPE,   0444 },
 #endif
@@ -124,7 +131,7 @@ static const struct procfs_entry_s g_procfs_entries[] =
 #endif
 
 #ifdef CONFIG_SCHED_CRITMONITOR
-  { "critmon",      &g_critmon_operations,  PROCFS_FILE_TYPE,   0444 },
+  { "critmon",      &g_critmon_operations,  PROCFS_FILE_TYPE,   0666 },
 #endif
 
 #if defined(CONFIG_DEVICE_TREE) && !defined(CONFIG_FS_PROCFS_EXCLUDE_FDT)
@@ -476,6 +483,13 @@ static int procfs_open(FAR struct file *filep, FAR const char *relpath,
               attr = filep->f_priv;
               attr->procfsentry = &g_procfs_entries[x];
               attr->ino = inode_hash(INODE_HASH_INIT, relpath);
+              attr->relpath = fs_heap_strdup(relpath);
+              if (attr->relpath == NULL)
+                {
+                  procfs_close(filep);
+                  ret = -ENOMEM;
+                }
+
               break;
             }
         }
@@ -491,12 +505,17 @@ static int procfs_open(FAR struct file *filep, FAR const char *relpath,
 static int procfs_close(FAR struct file *filep)
 {
   FAR struct procfs_file_s *attr;
+  FAR char *relpath;
   int ret = OK;
 
   /* Recover our private data from the struct file instance */
 
   attr = (FAR struct procfs_file_s *)filep->f_priv;
   DEBUGASSERT(attr);
+
+  /* The handler frees attr, so save relpath first */
+
+  relpath = attr->relpath;
 
   /* Release the file attributes structure */
 
@@ -509,6 +528,7 @@ static int procfs_close(FAR struct file *filep)
       fs_heap_free(attr);
     }
 
+  fs_heap_free(relpath);
   filep->f_priv = NULL;
   return ret;
 }
@@ -633,18 +653,45 @@ static int procfs_mmap(FAR struct file *filep,
 
 static int procfs_dup(FAR const struct file *oldp, FAR struct file *newp)
 {
-  FAR struct procfs_file_s *oldattr;
+  FAR struct procfs_file_s *handler;
+  int ret;
 
   finfo("Dup %p->%p\n", oldp, newp);
 
   /* Recover our private data from the old struct file instance */
 
-  oldattr = (FAR struct procfs_file_s *)oldp->f_priv;
-  DEBUGASSERT(oldattr);
+  handler = (FAR struct procfs_file_s *)oldp->f_priv;
+  DEBUGASSERT(handler);
 
-  /* Allow lower-level handler do the dup to get it's extra data */
+  if (handler->procfsentry->ops->open)
+    {
+      ret = handler->procfsentry->ops->open(newp, handler->relpath,
+                  oldp->f_oflags, handler->procfsentry->mode);
+      if (ret == OK)
+        {
+          FAR struct procfs_file_s *newhandler;
 
-  return oldattr->procfsentry->ops->dup(oldp, newp);
+          newhandler = (FAR struct procfs_file_s *)newp->f_priv;
+
+          DEBUGASSERT(newhandler);
+          newhandler->procfsentry = handler->procfsentry;
+          newhandler->ino = handler->ino;
+          newhandler->relpath = fs_heap_strdup(handler->relpath);
+          if (newhandler->relpath == NULL)
+            {
+              procfs_close(newp);
+              return -ENOMEM;
+            }
+
+          return ret;
+        }
+      else
+        {
+          return ret;
+        }
+    }
+
+  return -ENOSYS;
 }
 
 /****************************************************************************

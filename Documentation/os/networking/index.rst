@@ -63,6 +63,7 @@ Network Support
   sixlowpan.rst
   socketcan.rst
   pkt.rst
+  igmp_raw.rst
   ipfilter.rst
   nat.rst
   bridge.rst
@@ -70,6 +71,7 @@ Network Support
   netdriver.rst
   netpoll.rst
   note.rst
+  syslog.rst
   mdio.rst
   phylib.rst
   phylib_vendor_porting.rst

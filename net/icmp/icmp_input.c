@@ -182,6 +182,16 @@ static int icmp_delivery_callback(FAR struct icmp_conn_s *conn,
   FAR struct icmp_deliver_s *info = arg;
   FAR struct net_driver_s   *dev  = info->dev;
   FAR struct icmp_hdr_s     *icmp = IPBUF(info->iphdrlen);
+  uint16_t                   len  = dev->d_len;
+
+#ifdef CONFIG_NET_IGMP_SOCKET
+  /* Raw IPPROTO_IGMP sockets do not receive ICMP packets */
+
+  if (conn->proto != IPPROTO_ICMP)
+    {
+      return 0;
+    }
+#endif
 
   if (icmp_filter(conn->filter, icmp->type) &&
       (icmp->type != ICMP_ECHO_REPLY || conn->id != icmp->id ||
@@ -197,6 +207,12 @@ static int icmp_delivery_callback(FAR struct icmp_conn_s *conn,
       icmp_datahandler(dev, conn, info->iphdrlen);
     }
 
+  /* A receiver that was waiting marks the packet as consumed by setting
+   * d_len to zero.  Restore the length, so that the next socket and the
+   * ICMP protocol still get the whole packet.
+   */
+
+  dev->d_len = len;
   return 0;
 }
 
@@ -227,6 +243,46 @@ static bool icmp_deliver(FAR struct net_driver_s *dev, uint16_t iphdrlen)
 
   return info.delivered;
 }
+
+#ifdef CONFIG_NET_IGMP_SOCKET
+/****************************************************************************
+ * Name: icmp_igmp_callback
+ *
+ * Description:
+ *   Copy an IGMP packet to one raw IPPROTO_IGMP socket.
+ *
+ * Input Parameters:
+ *   conn - A pointer to the connection structure.
+ *   arg - The context information
+ *
+ ****************************************************************************/
+
+static int icmp_igmp_callback(FAR struct icmp_conn_s *conn, FAR void *arg)
+{
+  FAR struct icmp_deliver_s *info = arg;
+  FAR struct net_driver_s   *dev  = info->dev;
+  uint16_t                   len  = dev->d_len;
+
+  if (conn->proto != IPPROTO_IGMP)
+    {
+      return 0;
+    }
+
+  info->delivered = true;
+  if (devif_conn_event(dev, ICMP_NEWDATA, conn->sconn.s_list) ==
+      ICMP_NEWDATA)
+    {
+      icmp_datahandler(dev, conn, info->iphdrlen);
+    }
+
+  /* A receiver that was waiting marks the packet as consumed.  Restore the
+   * length for the next socket and for the IGMP protocol.
+   */
+
+  dev->d_len = len;
+  return 0;
+}
+#endif
 #endif
 
 /****************************************************************************
@@ -265,6 +321,39 @@ static uint32_t icmp_timestamp(void)
 /****************************************************************************
  * Public Functions
  ****************************************************************************/
+
+/****************************************************************************
+ * Name: icmp_igmp_deliver
+ *
+ * Description:
+ *   Copy a received IGMP packet, with its IP header, to every raw
+ *   IPPROTO_IGMP socket.  The packet in the device buffer is not changed.
+ *
+ * Input Parameters:
+ *   dev - The device driver structure containing the received IGMP
+ *         packet
+ *
+ * Returned Value:
+ *   None
+ *
+ * Assumptions:
+ *   The network is locked.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_NET_IGMP_SOCKET
+void icmp_igmp_deliver(FAR struct net_driver_s *dev)
+{
+  FAR struct ipv4_hdr_s *ipv4 = IPv4BUF;
+  struct icmp_deliver_s info;
+
+  info.dev       = dev;
+  info.iphdrlen  = (ipv4->vhl & IPv4_HLMASK) << 2;
+  info.delivered = false;
+
+  icmp_foreach(icmp_igmp_callback, &info);
+}
+#endif
 
 /****************************************************************************
  * Name: icmp_input

@@ -44,6 +44,10 @@
 #  include <nuttx/syslog/syslog_rpmsg.h>
 #endif
 
+#ifdef CONFIG_SYSLOG_NETDEV
+#  include <nuttx/syslog/syslog_netdev.h>
+#endif
+
 #ifdef CONFIG_SYSLOG_RTT
 #  include <nuttx/rtt.h>
 #endif
@@ -134,6 +138,25 @@ static syslog_channel_t g_rpmsg_channel =
 };
 #endif
 
+#ifdef CONFIG_SYSLOG_NETDEV
+static const struct syslog_channel_ops_s g_netdev_channel_ops =
+{
+  syslog_netdev_putc,
+  syslog_netdev_putc,
+  syslog_netdev_flush,
+  syslog_netdev_write,
+  syslog_netdev_write
+};
+
+static syslog_channel_t g_netdev_channel =
+{
+  &g_netdev_channel_ops
+#  ifdef CONFIG_SYSLOG_IOCTL
+  , "netdev"
+#  endif
+};
+#endif
+
 #ifdef CONFIG_SYSLOG_RTT
 static const struct syslog_channel_ops_s g_rtt_channel_ops =
 {
@@ -199,11 +222,12 @@ static syslog_channel_t g_default_channel =
 };
 
 #  ifdef CONFIG_SYSLOG_DEFAULT_PANIC_ONLY
-static struct notifier_block g_default_channel_nb =
+static DEFINE_PER_CPU_BMP(struct notifier_block, g_default_channel_nb) =
 {
   .notifier_call = syslog_default_panic_notifier,
-  .priority      = INT_MAX - 100,
+  .priority      = INT_MIN,
 };
+#    define g_default_channel_nb this_cpu_var_bmp(g_default_channel_nb)
 #  endif
 #endif
 
@@ -229,6 +253,12 @@ static struct notifier_block g_default_channel_nb =
 #  define SYSLOG_RPMSG_AVAILABLE 0
 #endif
 
+#ifdef CONFIG_SYSLOG_NETDEV
+#  define SYSLOG_NETDEV_AVAILABLE 1
+#else
+#  define SYSLOG_NETDEV_AVAILABLE 0
+#endif
+
 #ifdef CONFIG_SYSLOG_RTT
 #  define SYSLOG_RTT_AVAILABLE 1
 #else
@@ -238,6 +268,7 @@ static struct notifier_block g_default_channel_nb =
 #define SYSLOG_NCHANNELS (SYSLOG_DEFAULT_AVAILABLE + \
                           RAMLOG_SYSLOG_AVAILABLE + \
                           SYSLOG_RPMSG_AVAILABLE + \
+                          SYSLOG_NETDEV_AVAILABLE + \
                           SYSLOG_RTT_AVAILABLE)
 
 #if SYSLOG_NCHANNELS > CONFIG_SYSLOG_MAX_CHANNELS
@@ -262,6 +293,9 @@ const syslog_channels_t g_syslog_channel =
 #ifdef CONFIG_SYSLOG_RPMSG
   &g_rpmsg_channel,
 #endif
+#ifdef CONFIG_SYSLOG_NETDEV
+  &g_netdev_channel,
+#endif
 #ifdef CONFIG_SYSLOG_RTT
   &g_rtt_channel,
 #endif
@@ -279,9 +313,14 @@ const syslog_channels_t g_syslog_channel =
  ****************************************************************************/
 #ifdef CONFIG_SYSLOG_DEFAULT_PANIC_ONLY
 static int syslog_default_panic_notifier(FAR struct notifier_block *nb,
-                                         unsigned long event, FAR void *data)
+                                         unsigned long event,
+                                         FAR void *data)
 {
-  g_default_channel.sc_state &= ~SYSLOG_CHANNEL_DISABLE;
+  if (event == PANIC_KERNEL_FINAL)
+    {
+      g_default_channel.sc_state &= ~SYSLOG_CHANNEL_DISABLE;
+    }
+
   return OK;
 }
 #endif

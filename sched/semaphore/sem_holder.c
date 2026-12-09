@@ -635,9 +635,13 @@ void nxsem_add_holder_tcb(FAR struct tcb_s *htcb, FAR sem_t *sem)
    * thread, then do not add the holder.
    * If there are never holders of the semaphore, the priority
    * inheritance is effectively disabled.
+   *
+   * Also not for a thread that ends: its nxsem_release_all() can be done
+   * already, and a record added after it would stay after the TCB.
    */
 
-  if (!is_idle_task(htcb) && prioinherit == SEM_PRIO_INHERIT)
+  if (!is_idle_task(htcb) && prioinherit == SEM_PRIO_INHERIT &&
+      (atomic_read(&htcb->shared_flags) & TCB_FLAG_EXIT_PROCESSING) == 0)
     {
       /* Find or allocate a container for this new holder */
 
@@ -881,6 +885,34 @@ void nxsem_restore_baseprio(FAR struct tcb_s *stcb, FAR sem_t *sem)
  *
  ****************************************************************************/
 
+static int nxsem_cancelholderprio(FAR struct semholder_s *pholder,
+                                  FAR sem_t *sem, FAR void *arg)
+{
+  FAR struct tcb_s *htcb = pholder->htcb;
+
+  /* For a mutex, free the holder entry only if no waiters remain (in which
+   * case nxsem_wait_irq() clears NXSEM_MBLOCKING_BIT and unlock will take
+   * the fast path).  If other waiters remain blocked on the mutex, keep the
+   * holder entry so nxsem_restore_priority() preserves the boost from the
+   * highest remaining waiter.
+   */
+
+  if (NXSEM_IS_MUTEX(sem))
+    {
+      if (dq_empty(SEM_WAITLIST(sem)))
+        {
+          nxsem_freeholder(sem, pholder);
+        }
+    }
+  else if (pholder->counts <= 0)
+    {
+      nxsem_freeholder(sem, pholder);
+    }
+
+  nxsem_restore_priority(htcb);
+  return 0;
+}
+
 void nxsem_canceled(FAR struct tcb_s *stcb, FAR sem_t *sem)
 {
   /* Check our assumptions */
@@ -891,7 +923,7 @@ void nxsem_canceled(FAR struct tcb_s *stcb, FAR sem_t *sem)
 
   /* Adjust the priority of every holder as necessary */
 
-  nxsem_foreachholder(sem, nxsem_restoreholderprio, stcb);
+  nxsem_foreachholder(sem, nxsem_cancelholderprio, stcb);
 }
 
 /****************************************************************************

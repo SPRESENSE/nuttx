@@ -324,6 +324,9 @@ mm_initialize_heap(FAR const struct mm_heap_config_s *config)
    */
 
   nxmutex_init(&heap->mm_lock);
+#ifdef CONFIG_BUILD_KERNEL
+  nxmutex_init(&heap->mm_brklock);
+#endif
 
 #if defined(CONFIG_FS_PROCFS) && !defined(CONFIG_FS_PROCFS_EXCLUDE_MEMINFO)
 #  if defined(CONFIG_BUILD_FLAT) || defined(__KERNEL__)
@@ -417,16 +420,11 @@ mm_initialize_pool(FAR const struct mm_heap_config_s *config,
   if (def.poolsize != NULL && def.npools != 0)
     {
       heap->mm_mpool = mempool_multiple_init(config->name,
-                                            def.poolsize,
-                                            def.npools,
+                                            &def,
                                             mempool_memalign,
                                             mempool_malloc_size,
                                             mempool_free,
-                                            heap,
-                                            def.chunksize,
-                                            def.init_chunksize,
-                                            def.expandsize,
-                                            def.dict_expendsize);
+                                            heap);
     }
 
   return heap;
@@ -475,4 +473,7 @@ void mm_uninitialize(FAR struct mm_heap_s *heap)
   procfs_unregister_meminfo(&heap->mm_procfs);
 #endif
   nxmutex_destroy(&heap->mm_lock);
+#ifdef CONFIG_BUILD_KERNEL
+  nxmutex_destroy(&heap->mm_brklock);
+#endif
 }

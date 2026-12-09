@@ -54,6 +54,15 @@
 #define icmp_callback_free(dev, conn, cb) \
   devif_conn_callback_free((dev), (cb), &(conn)->sconn.s_list, &(conn)->sconn.s_listtail)
 
+/* Raw IPPROTO_IGMP sockets use the IPPROTO_ICMP socket code */
+
+#ifdef CONFIG_NET_IGMP_SOCKET
+#  define ICMP_IS_IGMP_SOCKET(psock) \
+     ((psock)->s_type == SOCK_RAW && (psock)->s_proto == IPPROTO_IGMP)
+#else
+#  define ICMP_IS_IGMP_SOCKET(psock) false
+#endif
+
 /****************************************************************************
  * Public types
  ****************************************************************************/
@@ -87,6 +96,9 @@ struct icmp_conn_s
 
   uint16_t id;                 /* ICMP ECHO request ID */
   uint8_t  crefs;              /* Reference counts on this instance */
+#ifdef CONFIG_NET_IGMP_SOCKET
+  uint8_t  proto;              /* IPPROTO_ICMP or IPPROTO_IGMP */
+#endif
 
   /* The device that the ICMP request was sent on */
 
@@ -158,6 +170,29 @@ extern const struct sock_intf_s g_icmp_sockif;
  ****************************************************************************/
 
 void icmp_input(FAR struct net_driver_s *dev);
+
+/****************************************************************************
+ * Name: icmp_igmp_deliver
+ *
+ * Description:
+ *   Copy a received IGMP packet, with its IP header, to every raw
+ *   IPPROTO_IGMP socket.  The packet in the device buffer is not changed.
+ *
+ * Input Parameters:
+ *   dev - The device driver structure containing the received IGMP
+ *         packet
+ *
+ * Returned Value:
+ *   None
+ *
+ * Assumptions:
+ *   The network is locked.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_NET_IGMP_SOCKET
+void icmp_igmp_deliver(FAR struct net_driver_s *dev);
+#endif
 
 /****************************************************************************
  * Name: icmp_alloc

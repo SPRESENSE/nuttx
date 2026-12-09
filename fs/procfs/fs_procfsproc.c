@@ -230,8 +230,6 @@ static ssize_t proc_read(FAR struct file *filep, FAR char *buffer,
                  size_t buflen);
 static ssize_t proc_write(FAR struct file *filep, FAR const char *buffer,
                  size_t buflen);
-static int     proc_dup(FAR const struct file *oldp,
-                 FAR struct file *newp);
 
 static int     proc_opendir(const char *relpath,
                  FAR struct fs_dirent_s **dir);
@@ -262,8 +260,6 @@ const struct procfs_operations g_proc_operations =
   proc_read,          /* read */
   proc_write,         /* write */
   NULL,               /* poll */
-
-  proc_dup,           /* dup */
 
   proc_opendir,       /* opendir */
   proc_closedir,      /* closedir */
@@ -826,10 +822,6 @@ static ssize_t proc_critmon(FAR struct proc_file_s *procfile,
       maxtime.tv_nsec = 0;
     }
 
-  /* Reset the maximum */
-
-  tcb->preemp_max = 0;
-
   /* Generate output for maximum time pre-emption disabled */
 
   linesize = procfs_snprintf(procfile->line, STATUS_LINELEN, "%jd.%09ld %p,",
@@ -862,10 +854,6 @@ static ssize_t proc_critmon(FAR struct proc_file_s *procfile,
       maxtime.tv_nsec = 0;
     }
 
-  /* Reset the maximum */
-
-  tcb->irqdis_max = 0;
-
   /* Generate output for maximum time in a critical section */
 
   linesize = procfs_snprintf(procfile->line, STATUS_LINELEN, "%jd.%09ld %p,",
@@ -897,10 +885,6 @@ static ssize_t proc_critmon(FAR struct proc_file_s *procfile,
       maxtime.tv_sec = 0;
       maxtime.tv_nsec = 0;
     }
-
-  /* Reset the maximum */
-
-  tcb->busywait_max = 0;
 
   /* Generate output for max busywait time */
 
@@ -960,9 +944,6 @@ static ssize_t proc_critmon(FAR struct proc_file_s *procfile,
       maxtime.tv_nsec = 0;
     }
 
-  /* Reset the maximum */
-
-  tcb->run_max = 0;
   perf_convert(tcb->run_time, &runtime);
 
   /* Output the maximum time the thread has run and
@@ -1361,8 +1342,8 @@ static ssize_t proc_groupfd(FAR struct proc_file_s *procfile, int count,
 {
   FAR struct tcb_s *tcb;
   FAR char *path;
-#if CONFIG_FS_BACKTRACE > 0
-  FAR void *backtrace[CONFIG_FS_BACKTRACE];
+#ifdef CONFIG_FS_BACKTRACE
+  FAR void *bt;
 #endif
   irqstate_t flags;
   size_t remaining;
@@ -1383,7 +1364,7 @@ static ssize_t proc_groupfd(FAR struct proc_file_s *procfile, int count,
   linesize   = procfs_snprintf(procfile->line, STATUS_LINELEN,
                                "\n%-3s %-7s %-4s %-9s %-14s %s\n",
                                "FD", "OFLAGS", "TYPE", "POS", "PATH",
-#if CONFIG_FS_BACKTRACE > 0
+#ifdef CONFIG_FS_BACKTRACE
                                "BACKTRACE"
 #else
                                ""
@@ -1427,10 +1408,10 @@ static ssize_t proc_groupfd(FAR struct proc_file_s *procfile, int count,
         }
 
       ret = fdlist_get2(&tcb->group->tg_fdlist, i, &filep, &fdp);
-#if CONFIG_FS_BACKTRACE > 0
+#ifdef CONFIG_FS_BACKTRACE
       if (ret >= 0)
         {
-          memcpy(backtrace, fdp->f_backtrace, sizeof(backtrace));
+          bt = fdp->f_backtrace;
         }
 #endif
 
@@ -1452,10 +1433,18 @@ static ssize_t proc_groupfd(FAR struct proc_file_s *procfile, int count,
                                    (long)filep->f_pos, path);
       if (linesize < STATUS_LINELEN)
         {
-#if CONFIG_FS_BACKTRACE > 0
-          linesize += backtrace_format(procfile->line + linesize,
-                                       STATUS_LINELEN - linesize,
-                                       backtrace, CONFIG_FS_BACKTRACE);
+#ifdef CONFIG_FS_BACKTRACE
+          FAR void **backtrace;
+          int size;
+
+          backtrace = backtrace_get(bt, &size);
+          if (backtrace != NULL)
+            {
+              linesize += backtrace_format(procfile->line + linesize,
+                                           STATUS_LINELEN - linesize,
+                                           backtrace, size);
+            }
+
 #endif
           procfile->line[linesize - 1] = '\n';
         }
@@ -1917,45 +1906,6 @@ static ssize_t proc_write(FAR struct file *filep, FAR const char *buffer,
     }
 
   return ret;
-}
-
-/****************************************************************************
- * Name: proc_dup
- *
- * Description:
- *   Duplicate open file data in the new file structure.
- *
- ****************************************************************************/
-
-static int proc_dup(FAR const struct file *oldp, FAR struct file *newp)
-{
-  FAR struct proc_file_s *oldfile;
-  FAR struct proc_file_s *newfile;
-
-  finfo("Dup %p->%p\n", oldp, newp);
-
-  /* Recover our private data from the old struct file instance */
-
-  oldfile = (FAR struct proc_file_s *)oldp->f_priv;
-  DEBUGASSERT(oldfile != NULL);
-
-  /* Allocate a new container to hold the task and node selection */
-
-  newfile = fs_heap_malloc(sizeof(struct proc_file_s));
-  if (newfile == NULL)
-    {
-      ferr("ERROR: Failed to allocate file container\n");
-      return -ENOMEM;
-    }
-
-  /* The copy the file information from the old container to the new */
-
-  memcpy(newfile, oldfile, sizeof(struct proc_file_s));
-
-  /* Save the new container in the new file structure */
-
-  newp->f_priv = (FAR void *)newfile;
-  return OK;
 }
 
 /****************************************************************************

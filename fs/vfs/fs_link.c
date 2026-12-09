@@ -158,6 +158,12 @@ int link(FAR const char *path1, FAR const char *path2)
                 {
                   goto errout_with_newinode;
                 }
+
+              /* The inode_find() of path2 took its own reference on the
+               * mount point, apart from the one target holds.
+               */
+
+              inode_release(newinode);
             }
           else
             {
@@ -201,10 +207,33 @@ int link(FAR const char *path1, FAR const char *path2)
           goto errout_with_newinode;
         }
 
+      /* mq_unlink() and sem_unlink(), not the removal of a hard link, free
+       * a message queue and a named semaphore.
+       */
+
+      if (INODE_IS_MQUEUE(target) || INODE_IS_NAMEDSEM(target))
+        {
+          ret = -EPERM;
+          goto errout_with_newinode;
+        }
+
       /* Create an inode in the pseudo-filesystem at this path. */
 
       inode_lock();
-      ret = inode_reserve(path2, 0777, &newinode);
+
+      /* The last name of the target may have gone after inode_find().  Its
+       * unlink operation then runs: no new name may refer to it.
+       */
+
+      if (target->i_parent == NULL && !INODE_IS_PSEUDODIR(target) &&
+          !INODE_HAS_LINKS(target))
+        {
+          ret = -ENOENT;
+        }
+      else
+        {
+          ret = inode_reserve(path2, 0777, &newinode);
+        }
 
       if (ret >= 0)
         {

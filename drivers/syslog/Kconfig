@@ -149,6 +149,23 @@ config RAMLOG_POLLTIMEOUT_MS
 		Default 0 to disable this feature, positive value (ms) to make ramlog trigger a
 		wdog to enable idle timeout notify poll waiter.
 
+config RAMLOG_PRESERVE_SIZE
+	int "Bytes to preserve in buffer (changeable via ioctl)"
+	default -1
+	---help---
+		Controls the buffer preservation behavior when the circular buffer
+		is full. The value determines how much old data to keep:
+		  -1: Overwrite mode (default). New data overwrites oldest data.
+		   0: No-overwrite mode. New data is discarded when buffer is full.
+		  >0: Preserve mode. Protects up to this many bytes of existing
+		      data; new data is discarded when it would encroach on the
+		      protected region. When buffer has less data than this
+		      value, all existing data is protected.
+		In non-overwrite modes (0 and above), clear-on-read is automatically
+		enabled: any reader consuming data advances the tail pointer, so
+		other readers whose read position falls behind tail will be clamped
+		on next read. This frees buffer space for new log data.
+		This default can be changed at runtime via SYSLOGIOC_SETPRESERVE ioctl.
 endif
 
 config SYSLOG_BUFFER
@@ -450,6 +467,36 @@ config RAMLOG_BUFSIZE
 	---help---
 		Size of the console RAM log.  Default: 1024
 
+config RAMLOG_DUMP_ON_PANIC
+	bool "Dump RAMLOG on panic"
+	default n
+	depends on ARCH_LOWPUTC
+	---help---
+		When enabled, the system will automatically dump the RAMLOG
+		content to serial output when a panic occurs. This helps
+		developers debug crash issues by providing the log history
+		before the crash.
+
+config RAMLOG_DUMP_ON_PANIC_SIZE
+	int "Maximum bytes to dump on panic"
+	default 0
+	depends on RAMLOG_DUMP_ON_PANIC
+	---help---
+		Maximum number of bytes to dump from RAMLOG on panic.
+		Set to 0 to dump all available log data.
+		When set to a positive value, only the most recent N bytes
+		will be dumped.
+
+config RAMLOG_DUMP_ON_PANIC_CPUID
+	int "The RAMLOG dump CPU ID"
+	default -1
+	depends on RAMLOG_DUMP_ON_PANIC && BMP
+	---help---
+		Specify which CPU is responsible for dumping RAMLOG on
+		panic in BMP mode. Set to a valid CPU ID (e.g., 0) so
+		only the designated CPU dumps RAMLOG; other CPUs skip it.
+		Set to -1 (default) to allow any CPU to dump RAMLOG.
+
 endif # RAMLOG_SYSLOG
 
 if SYSLOG_DEFAULT
@@ -460,10 +507,10 @@ config SYSLOG_DEFAULT_PANIC_ONLY
 	depends on SYSLOG_IOCTL
 	---help---
 		If enabled, a panic notifier will be registered to
-		re-enable the default SYSLOG channel when panic() is
-		called. This is useful when the default channel is
+		re-enable the default SYSLOG channel at PANIC_KERNEL_FINAL
+		stage. This is useful when the default channel is
 		disabled at runtime (e.g. by DFX via SYSLOGIOC_SETFILTER),
-		ensuring serial output is restored during a panic.
+		ensuring serial output is restored for coredump.
 
 endif # SYSLOG_DEFAULT
 
@@ -573,6 +620,54 @@ config SYSLOG_FILE_SIZE_LIMIT
 		be rotated.
 
 endif # SYSLOG_FILE
+
+config SYSLOG_ITM
+	bool "Log to ITM"
+	default n
+	depends on CORESIGHT_ITM
+	---help---
+		Use ITM as a SYSLOG output device.
+
+config SYSLOG_NETDEV
+	bool "SYSLOG to netdev"
+	depends on NETDEVICES && NET_NETPOLL
+	default n
+	---help---
+		Use the netdev as a SYSLOG output device
+
+if SYSLOG_NETDEV
+
+config SYSLOG_NETDEV_INTF
+	string "Netdev SYSLOG interface"
+	default "eth0"
+	---help---
+		Network interface used for SYSLOG.
+
+config SYSLOG_NETDEV_IPADDR
+	hex "Netdev SYSLOG destination IP address"
+	default 0xffffffff
+	---help---
+		Address where netdev sends SYSLOG output.
+		Default: broadcast IP address.
+
+config SYSLOG_NETDEV_MAC
+	string "Netdev SYSLOG destination MAC"
+	default "ff:ff:ff:ff:ff:ff"
+	---help---
+		MAC address where netdev sends SYSLOG output.
+		Default: broadcast MAC address.
+
+config SYSLOG_NETDEV_PORT
+	int "Netdev SYSLOG port"
+	default 6666
+	---help---
+		UDP port for SYSLOG output.
+
+config SYSLOG_NETDEV_WORK_DELAY
+	int "Netdev SYSLOG work delay(ms)"
+	default 100
+
+endif # SYSLOG_NETDEV
 
 config CONSOLE_SYSLOG
 	bool "Use SYSLOG for /dev/console"

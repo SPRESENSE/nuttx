@@ -161,9 +161,10 @@ static int file_vopen(FAR struct file *filep, FAR const char *path,
           created = ret >= 0;
 #endif
         }
-#endif
 
       if (ret < 0)
+#endif
+
         {
           /* "O_CREAT is not set and the named file does not exist.  Or, a
            * directory component in pathname does not exist or is a dangling
@@ -590,6 +591,17 @@ int open(FAR const char *path, int oflags, ...)
   va_start(ap, oflags);
   fd = nx_vopen(nxsched_get_fdlist_from_tcb(this_task()), path, oflags, ap);
   va_end(ap);
+
+  /* If a cancellation is pending, close the file before leaving the
+   * cancellation point.  open() must not leak a file descriptor when it
+   * is canceled after the file has been opened.
+   */
+
+  if (fd >= 0 && check_cancellation_point())
+    {
+      nx_close(fd);
+      fd = -ECANCELED;
+    }
 
   /* Set the errno value if any errors were reported by nx_open() */
 

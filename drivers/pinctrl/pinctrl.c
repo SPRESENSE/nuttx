@@ -84,8 +84,6 @@ static int     pinctrl_procfs_open(FAR struct file *filep,
 static int     pinctrl_procfs_close(FAR struct file *filep);
 static ssize_t pinctrl_procfs_read(FAR struct file *filep,
                                    FAR char *buffer, size_t buflen);
-static int     pinctrl_procfs_dup(FAR const struct file *oldp,
-                                  FAR struct file *newp);
 static int     pinctrl_procfs_stat(FAR const char *relpath,
                                    FAR struct stat *buf);
 static void    pinctrl_procfs_add(FAR struct pinctrl_dev_s *dev, int minor);
@@ -121,8 +119,6 @@ static const struct procfs_operations g_pinctrl_procfs_ops =
   pinctrl_procfs_read,   /* read */
   NULL,                  /* write */
   NULL,                  /* poll */
-
-  pinctrl_procfs_dup,    /* dup */
 
   NULL,                  /* opendir */
   NULL,                  /* closedir */
@@ -423,38 +419,6 @@ static ssize_t pinctrl_procfs_read(FAR struct file *filep,
 }
 
 /****************************************************************************
- * Name: pinctrl_procfs_dup
- *
- * Description:
- *   Duplicate an open /proc/pinctrl, copying the position reached so
- *   that the new file continues where the old one had got to.
- *
- * Input Parameters:
- *   oldp - The open file being duplicated
- *   newp - The file structure to attach the duplicate to
- *
- * Returned Value:
- *   Zero on success, or a negated errno on failure.
- *
- ****************************************************************************/
-
-static int pinctrl_procfs_dup(FAR const struct file *oldp,
-                              FAR struct file *newp)
-{
-  FAR struct procfs_file_s *priv;
-
-  priv = kmm_zalloc(sizeof(struct procfs_file_s));
-  if (priv == NULL)
-    {
-      return -ENOMEM;
-    }
-
-  memcpy(priv, oldp->f_priv, sizeof(struct procfs_file_s));
-  newp->f_priv = priv;
-  return OK;
-}
-
-/****************************************************************************
  * Name: pinctrl_procfs_stat
  *
  * Description:
@@ -645,69 +609,69 @@ static int pinctrl_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
 
   switch (cmd)
     {
-     /* Command:     PINCTRLC_SETFUNCTION
-      * Description: Set the mux function of the pinctrl pin
-      * Argument:    A pointer to an instance of struct pinctrl_param_s
-      */
+      /* Command:     PINCTRLC_SETFUNCTION
+       * Description: Set the mux function of the pinctrl pin
+       * Argument:    A pointer to an instance of struct pinctrl_param_s
+       */
 
       case PINCTRLC_SETFUNCTION:
         {
           param = (FAR struct pinctrl_param_s *)((uintptr_t)arg);
           ret = PINCTRL_SETFUNCTION(dev, param->pin, param->para.function);
         }
-      break;
+        break;
 
-     /* Command:     PINCTRLC_SETSTRENGTH
-      * Description: Set the driver strength of the pinctrl pin
-      * Argument:    A pointer to an instance of struct pinctrl_param_s
-      */
+      /* Command:     PINCTRLC_SETSTRENGTH
+       * Description: Set the driver strength of the pinctrl pin
+       * Argument:    A pointer to an instance of struct pinctrl_param_s
+       */
 
       case PINCTRLC_SETSTRENGTH:
         {
           param = (FAR struct pinctrl_param_s *)((uintptr_t)arg);
           ret = PINCTRL_SETSTRENGTH(dev, param->pin, param->para.strength);
         }
-      break;
+        break;
 
-     /* Command:     PINCTRLC_SETDRIVER
-      * Description: Set the driver type of the pinctrl pin
-      * Argument:    A pointer to an instance of struct pinctrl_param_s
-      */
+      /* Command:     PINCTRLC_SETDRIVER
+       * Description: Set the driver type of the pinctrl pin
+       * Argument:    A pointer to an instance of struct pinctrl_param_s
+       */
 
       case PINCTRLC_SETDRIVER:
         {
           param = (FAR struct pinctrl_param_s *)((uintptr_t)arg);
           ret = PINCTRL_SETDRIVER(dev, param->pin, param->para.type);
         }
-      break;
+        break;
 
-     /* Command:     PINCTRLC_SETSLEWRATE
-      * Description: Set slewrate of the pinctrl pin
-      * Argument:    A pointer to an instance of struct pinctrl_param_s
-      */
+      /* Command:     PINCTRLC_SETSLEWRATE
+       * Description: Set slewrate of the pinctrl pin
+       * Argument:    A pointer to an instance of struct pinctrl_param_s
+       */
 
       case PINCTRLC_SETSLEWRATE:
         {
           param = (FAR struct pinctrl_param_s *)((uintptr_t)arg);
           ret = PINCTRL_SETSLEWRATE(dev, param->pin, param->para.slewrate);
         }
-      break;
+        break;
 
-     /* Command:     PINCTRLC_SELECTGPIO
-      * Description: Select gpio function of pinctrl pin
-      * Argument:    The uint32_t pinctrl number
-      */
+      /* Command:     PINCTRLC_SELECTGPIO
+       * Description: Select gpio function of pinctrl pin
+       * Argument:    The uint32_t pinctrl number
+       */
 
       case PINCTRLC_SELECTGPIO:
         {
           ret = PINCTRL_SELECTGPIO(dev, arg);
         }
-      break;
+        break;
 
-     /* Command:     PINCTRLC_GETPAD
-      * Description: Describe the current configuration of one pad
-      * Argument:    A pointer to an instance of struct pinctrl_getpad_s
-      */
+      /* Command:     PINCTRLC_GETPAD
+       * Description: Describe the current configuration of one pad
+       * Argument:    A pointer to an instance of struct pinctrl_getpad_s
+       */
 
       case PINCTRLC_GETPAD:
         {
@@ -723,7 +687,7 @@ static int pinctrl_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
           memset(&getpad->info, 0, sizeof(getpad->info));
           ret = dev->ops->get_pad(dev, getpad->pin, &getpad->info);
         }
-      break;
+        break;
 
       /* Unrecognized command */
 

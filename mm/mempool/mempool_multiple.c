@@ -217,23 +217,25 @@ mempool_multiple_free_chunk(FAR struct mempool_multiple_s *mpool,
     }
   else
     {
-      nxrmutex_lock(&mpool->lock);
-      sq_for_every(&mpool->chunk_queue, entry)
+      if (nxrmutex_lock(&mpool->lock) >= 0)
         {
-          chunk = (FAR struct mpool_chunk_s *)entry;
-          if (ptr >= chunk->start && ptr < chunk->next)
+          sq_for_every(&mpool->chunk_queue, entry)
             {
-              if (--chunk->used == 0u)
+              chunk = (FAR struct mpool_chunk_s *)entry;
+              if (ptr >= chunk->start && ptr < chunk->next)
                 {
-                  sq_rem(&chunk->entry, &mpool->chunk_queue);
-                  mpool->free(mpool->arg, chunk->start);
+                  if (--chunk->used == 0u)
+                    {
+                      sq_rem(&chunk->entry, &mpool->chunk_queue);
+                      mpool->free(mpool->arg, chunk->start);
+                    }
+
+                  break;
                 }
-
-              break;
             }
-        }
 
-      nxrmutex_unlock(&mpool->lock);
+          nxrmutex_unlock(&mpool->lock);
+        }
     }
 }
 
@@ -241,39 +243,42 @@ static FAR void *mempool_multiple_alloc_callback(FAR struct mempool_s *pool,
                                                  size_t size)
 {
   FAR struct mempool_multiple_s *mpool = pool->priv;
-  FAR void *ret;
+  FAR void *ret = NULL;
   size_t row;
   size_t col;
 
-  nxrmutex_lock(&mpool->lock);
-  ret = mempool_multiple_alloc_chunk(mpool, mpool->expandsize,
-                                     mpool->minpoolsize + size);
-  if (ret != NULL)
+  if (nxrmutex_lock(&mpool->lock) >= 0)
     {
-      row = mpool->dict_used >> mpool->dict_col_num_log2;
-
-      /* There is no new pointer address to store the dictionaries */
-
-      DEBUGASSERT(mpool->dict_row_num > row);
-
-      col = mpool->dict_used - (row << mpool->dict_col_num_log2);
-
-      if (mpool->dict[row] == NULL)
+      ret = mempool_multiple_alloc_chunk(mpool, mpool->expandsize,
+                                        mpool->minpoolsize + size);
+      if (ret != NULL)
         {
-          mpool->dict[row] =
-            mempool_multiple_alloc_chunk(mpool, sizeof(uintptr_t),
-                                         (1u << mpool->dict_col_num_log2)
-                                         * sizeof(struct mpool_dict_s));
+          row = mpool->dict_used >> mpool->dict_col_num_log2;
+
+          /* There is no new pointer address to store the dictionaries */
+
+          DEBUGASSERT(mpool->dict_row_num > row);
+
+          col = mpool->dict_used - (row << mpool->dict_col_num_log2);
+
+          if (mpool->dict[row] == NULL)
+            {
+              mpool->dict[row] =
+                mempool_multiple_alloc_chunk(mpool, sizeof(uintptr_t),
+                                            (1u << mpool->dict_col_num_log2)
+                                            * sizeof(struct mpool_dict_s));
+            }
+
+          mpool->dict[row][col].pool = pool;
+          mpool->dict[row][col].addr = ret;
+          mpool->dict[row][col].size = mpool->minpoolsize + size;
+          *(FAR size_t *)ret = mpool->dict_used++;
+          ret = (FAR char *)ret + mpool->minpoolsize;
         }
 
-      mpool->dict[row][col].pool = pool;
-      mpool->dict[row][col].addr = ret;
-      mpool->dict[row][col].size = mpool->minpoolsize + size;
-      *(FAR size_t *)ret = mpool->dict_used++;
-      ret = (FAR char *)ret + mpool->minpoolsize;
+      nxrmutex_unlock(&mpool->lock);
     }
 
-  nxrmutex_unlock(&mpool->lock);
   return ret;
 }
 
@@ -380,15 +385,11 @@ static void mempool_multiple_check(FAR struct mempool_s *pool,
  *
  * Input Parameters:
  *   name            - The name of memory pool.
- *   poolsize        - The block size array for pools in multiples pool.
- *   npools          - How many pools in multiples pool.
+ *   config          - The mempool config info.
  *   alloc           - The alloc memory function for multiples pool.
  *   alloc_size      - Get the address size of the alloc function.
  *   free            - The free memory function for multiples pool.
  *   arg             - The alloc & free memory functions used arg.
- *   chunksize       - The multiples pool chunk size.
- *   expandsize      - The expand memory for all pools in multiples pool.
- *   dict_expendsize - The expand size for multiple dictionaries.
  * Returned Value:
  *   Return an initialized multiple pool pointer on success,
  *   otherwise NULL is returned.
@@ -397,12 +398,10 @@ static void mempool_multiple_check(FAR struct mempool_s *pool,
 
 FAR struct mempool_multiple_s *
 mempool_multiple_init(FAR const char *name,
-                      FAR const size_t *poolsize, size_t npools,
+                      FAR const struct mm_pool_config_s *config,
                       mempool_multiple_alloc_t alloc,
                       mempool_multiple_alloc_size_t allocsize,
-                      mempool_multiple_free_t free, FAR void *arg,
-                      size_t chunksize, size_t init_chunksize,
-                      size_t expandsize, size_t dict_expendsize)
+                      mempool_multiple_free_t free, FAR void *arg)
 {
   FAR struct mempool_multiple_s *mpool = NULL;
   FAR struct mempool_s *pools;
@@ -411,25 +410,25 @@ mempool_multiple_init(FAR const char *name,
   size_t mempoolsize;
   size_t i;
 
-  if (!(expandsize & (expandsize - 1u)))
+  if (!(config->expandsize & (config->expandsize - 1u)))
     {
-      maxpoolszie = poolsize[0];
-      minpoolsize = poolsize[0];
-      for (i = 0; i < npools; i++)
+      maxpoolszie = config->poolsize[0];
+      minpoolsize = config->poolsize[0];
+      for (i = 0; i < config->npools; i++)
         {
-          if (maxpoolszie < poolsize[i])
+          if (maxpoolszie < config->poolsize[i])
             {
-              maxpoolszie = poolsize[i];
+              maxpoolszie = config->poolsize[i];
             }
 
-          if (minpoolsize > poolsize[i])
+          if (minpoolsize > config->poolsize[i])
             {
-              minpoolsize = poolsize[i];
+              minpoolsize = config->poolsize[i];
             }
         }
 
       mempoolsize = sizeof(struct mempool_multiple_s) +
-                    npools * sizeof(struct mempool_s);
+                    config->npools * sizeof(struct mempool_s);
       mpool = alloc(arg, sizeof(uintptr_t), mempoolsize);
       if (mpool)
         {
@@ -439,22 +438,22 @@ mempool_multiple_init(FAR const char *name,
                   ((uintptr_t)mpool + sizeof(struct mempool_multiple_s));
 
           mpool->alloc_size = allocsize;
-          mpool->expandsize = expandsize;
-          mpool->chunksize = chunksize;
-          mpool->init_chunksize = init_chunksize;
+          mpool->expandsize = config->expandsize;
+          mpool->chunksize = config->chunksize;
+          mpool->init_chunksize = config->init_chunksize;
           mpool->alloc = alloc;
           mpool->free = free;
           mpool->arg = arg;
           mpool->alloced = allocsize(arg, mpool);
           sq_init(&mpool->chunk_queue);
           mpool->pools = pools;
-          mpool->npools = npools;
+          mpool->npools = config->npools;
           mpool->minpoolsize = minpoolsize;
 
-          for (i = 0; i < npools; i++)
+          for (i = 0; i < config->npools; i++)
             {
-              pools[i].blocksize = poolsize[i];
-              pools[i].expandsize = expandsize - mpool->minpoolsize;
+              pools[i].blocksize = config->poolsize[i];
+              pools[i].expandsize = config->expandsize - mpool->minpoolsize;
               pools[i].priv = mpool;
               pools[i].name = name;
               pools[i].alloc = mempool_multiple_alloc_callback;
@@ -467,9 +466,10 @@ mempool_multiple_init(FAR const char *name,
 #endif
               if (mempool_init(pools + i) >= 0)
                 {
-                  if (i + 1u != npools)
+                  if (i + 1u != config->npools)
                     {
-                      size_t delta = poolsize[i + 1u] - poolsize[i];
+                      size_t delta = config->poolsize[i + 1u] -
+                                     config->poolsize[i];
 
                       if (i == 0u)
                         {
@@ -496,10 +496,10 @@ mempool_multiple_init(FAR const char *name,
 
           if (mpool)
             {
-              mpool->dict_col_num_log2 = fls(dict_expendsize /
+              mpool->dict_col_num_log2 = fls(config->dict_expendsize /
                                             sizeof(struct mpool_dict_s));
 
-              mpool->dict_row_num = dict_expendsize /
+              mpool->dict_row_num = config->dict_expendsize /
                                     sizeof(FAR struct mpool_dict_s *);
               mpool->dict =
                   mempool_multiple_alloc_chunk(
@@ -781,35 +781,39 @@ mempool_multiple_mallinfo(FAR struct mempool_multiple_s *mpool)
   memset(&info, 0, sizeof(struct mallinfo));
   if (mpool != NULL)
     {
-      nxrmutex_lock(&mpool->lock);
-      info.arena = mpool->alloced;
-
-      if (mpool->chunksize >= mpool->expandsize)
+      if (nxrmutex_lock(&mpool->lock) >= 0)
         {
-          FAR struct mpool_chunk_s *chunk;
+          info.arena = mpool->alloced;
 
-          chunk = (FAR struct mpool_chunk_s *)sq_peek(&mpool->chunk_queue);
-          info.fordblks += (uintptr_t)chunk->end - (uintptr_t)chunk->next;
-        }
-
-      nxrmutex_unlock(&mpool->lock);
-
-      for (i = 0; i < mpool->npools; i++)
-        {
-          struct mempoolinfo_s poolinfo;
-
-          mempool_info(mpool->pools + i, &poolinfo);
-          info.fordblks += (poolinfo.ordblks + poolinfo.iordblks)
-                           * poolinfo.sizeblks;
-          info.ordblks += poolinfo.ordblks + poolinfo.iordblks;
-          info.aordblks += poolinfo.aordblks;
-          if (info.mxordblk < poolinfo.sizeblks)
+          if (mpool->chunksize >= mpool->expandsize)
             {
-              info.mxordblk = poolinfo.sizeblks;
-            }
-        }
+              FAR struct mpool_chunk_s *chunk;
 
-      info.uordblks += mpool->alloced - info.fordblks;
+              chunk = (FAR struct mpool_chunk_s *)
+                        sq_peek(&mpool->chunk_queue);
+              info.fordblks += (uintptr_t)chunk->end -
+                               (uintptr_t)chunk->next;
+            }
+
+          nxrmutex_unlock(&mpool->lock);
+
+          for (i = 0; i < mpool->npools; i++)
+            {
+              struct mempoolinfo_s poolinfo;
+
+              mempool_info(mpool->pools + i, &poolinfo);
+              info.fordblks += (poolinfo.ordblks + poolinfo.iordblks)
+                              * poolinfo.sizeblks;
+              info.ordblks += poolinfo.ordblks + poolinfo.iordblks;
+              info.aordblks += poolinfo.aordblks;
+              if (info.mxordblk < poolinfo.sizeblks)
+                {
+                  info.mxordblk = poolinfo.sizeblks;
+                }
+            }
+
+          info.uordblks += mpool->alloced - info.fordblks;
+        }
     }
 
   return info;

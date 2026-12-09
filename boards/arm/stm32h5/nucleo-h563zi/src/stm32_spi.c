@@ -40,6 +40,10 @@
 
 #include "nucleo-h563zi.h"
 
+#ifdef CONFIG_BOARD_STM32_EEPRMA1
+#  include "stm32_eeprma1.h"
+#endif
+
 /****************************************************************************
  * Public Data
  ****************************************************************************/
@@ -67,11 +71,12 @@ struct spi_dev_s *g_spi1;
 void stm32_spiregister(void)
 {
 #ifdef CONFIG_STM32_SPI1
-      int ret = spi_register(g_spi1, 1);
-      if (ret < 0)
-        {
-          spierr("ERROR: FAILED to register driver of SPI port 1\n");
-        }
+  int ret = spi_register(g_spi1, 1);
+
+  if (ret < 0)
+    {
+      spierr("ERROR: FAILED to register driver of SPI port 1\n");
+    }
 #endif
 }
 #endif
@@ -145,7 +150,11 @@ void stm32_spi1select(struct spi_dev_s *dev, uint32_t devid,
   spiinfo("devid: %08X CS: %s\n", (int)devid,
           selected ? "assert" : "de-assert");
 
+#ifdef CONFIG_BOARD_STM32_EEPRMA1
+  board_eeprma1_select(devid, selected);
+#else
   stm32_gpiowrite(GPIO_SPI1_NSS, !selected);
+#endif
 }
 
 uint8_t stm32_spi1status(struct spi_dev_s *dev, uint32_t devid)

@@ -1,5 +1,5 @@
 /****************************************************************************
- * sched/mqueue/mq_recover.c
+ * boards/arm/stm32f1/nucleo-f103rb/src/stm32_spi.c
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -26,64 +26,39 @@
 
 #include <nuttx/config.h>
 
-#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
 
-#include <nuttx/mqueue.h>
-#include <nuttx/sched.h>
+#include <nuttx/spi/spi.h>
 
-#include "mqueue/mqueue.h"
+#include "stm32_spi.h"
+
+#ifdef CONFIG_BOARD_STM32_EEPRMA1
+#  include "stm32_eeprma1.h"
+#endif
 
 /****************************************************************************
  * Public Functions
  ****************************************************************************/
 
 /****************************************************************************
- * Name: nxmq_recover
+ * Name: stm32_spiNselect and stm32_spiNstatus
  *
  * Description:
- *   This function is called when a task is deleted via task_deleted or
- *   via pthread_cancel. I checks if the task was waiting for a message
- *   queue event and adjusts counts appropriately.
- *
- * Input Parameters:
- *   tcb - The TCB of the terminated task or thread
- *
- * Returned Value:
- *   None.
- *
- * Assumptions:
- *   This function is called from task deletion logic in a safe context.
+ *   Chip select and status of the devices on each SPI bus.
  *
  ****************************************************************************/
 
-void nxmq_recover(FAR struct tcb_s *tcb)
+#ifdef CONFIG_STM32_SPI1
+void stm32_spi1select(struct spi_dev_s *dev, uint32_t devid, bool selected)
 {
-  FAR struct mqueue_inode_s *msgq;
-
-  /* If were were waiting for a timed message queue event, then the
-   * timer was canceled and deleted in nxtask_recover() before this
-   * function was called.
-   */
-
-  /* Was the task waiting for a message queue to become non-empty? */
-
-  msgq = tcb->waitobj;
-
-  if (tcb->task_state == TSTATE_WAIT_MQNOTEMPTY)
-    {
-      /* Decrement the count of waiters */
-
-      DEBUGASSERT(msgq && msgq->cmn.nwaitnotempty > 0);
-      msgq->cmn.nwaitnotempty--;
-    }
-
-  /* Was the task waiting for a message queue to become non-full? */
-
-  else if (tcb->task_state == TSTATE_WAIT_MQNOTFULL)
-    {
-      /* Decrement the count of waiters */
-
-      DEBUGASSERT(msgq && msgq->cmn.nwaitnotfull > 0);
-      msgq->cmn.nwaitnotfull--;
-    }
+#ifdef CONFIG_BOARD_STM32_EEPRMA1
+  board_eeprma1_select(devid, selected);
+#endif
 }
+
+uint8_t stm32_spi1status(struct spi_dev_s *dev, uint32_t devid)
+{
+  return 0;
+}
+#endif

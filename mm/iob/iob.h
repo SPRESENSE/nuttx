@@ -41,16 +41,6 @@
  * Pre-processor Definitions
  ****************************************************************************/
 
-#if defined(CONFIG_DEBUG_FEATURES) && defined(CONFIG_IOB_DEBUG)
-#  define ioberr                 _err
-#  define iobwarn                _warn
-#  define iobinfo                _info
-#else
-#  define ioberr                 _none
-#  define iobwarn                _none
-#  define iobinfo                _none
-#endif /* CONFIG_DEBUG_FEATURES && CONFIG_IOB_DEBUG */
-
 /****************************************************************************
  * Public Data
  ****************************************************************************/
