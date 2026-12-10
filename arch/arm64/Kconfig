@@ -289,10 +289,8 @@ config ARM64_HAVE_EL3
 	bool
 	default n
 	---help---
-		Some ARM aarch64 Cortex-family processors only supports
-		EL0~El2(eg. Cortex-R82). For these Processors, the code
-		running at EL3 is not necessary and system register for EL3
-		is not accessible
+		Build support for EL3 system registers and entry from EL3,
+		including handoff to a kernel configured to run at a lower EL.
 
 config ARCH_HAVE_CLUSTER_PMU
 	bool
@@ -310,7 +308,8 @@ config ARCH_CLUSTER_PMU
 config ARCH_ARM64_EXCEPTION_LEVEL
 	int "Exception level to operate"
 	default 1
-	range 1 3
+	range 1 2 if !ARM64_HAVE_EL3
+	range 1 3 if ARM64_HAVE_EL3
 	---help---
 		Default exception level is EL1 for the NuttX OS. However,
 		if NuttX works as the primary bootloader, this may be set

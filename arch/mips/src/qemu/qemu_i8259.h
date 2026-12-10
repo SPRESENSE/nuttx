@@ -1,5 +1,5 @@
 /****************************************************************************
- * include/nuttx/note/notectl_driver.h
+ * arch/mips/src/qemu/qemu_i8259.h
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -20,8 +20,8 @@
  *
  ****************************************************************************/
 
-#ifndef __INCLUDE_NUTTX_NOTE_NOTECTL_DRIVER_H
-#define __INCLUDE_NUTTX_NOTE_NOTECTL_DRIVER_H
+#ifndef __ARCH_MIPS_SRC_QEMU_QEMU_I8259_H
+#define __ARCH_MIPS_SRC_QEMU_QEMU_I8259_H
 
 /****************************************************************************
  * Included Files
@@ -29,43 +29,29 @@
 
 #include <nuttx/config.h>
 
-#ifdef CONFIG_SCHED_INSTRUMENTATION
-
-/****************************************************************************
- * Pre-processor Definitions
- ****************************************************************************/
-
-/****************************************************************************
- * Public Types
- ****************************************************************************/
-
 /****************************************************************************
  * Public Function Prototypes
  ****************************************************************************/
 
-#if defined(__KERNEL__) || defined(CONFIG_BUILD_FLAT)
+/* Program both cascaded PICs into 8086 mode with every ISA line masked
+ * except the master cascade path to the slave.
+ */
 
-/****************************************************************************
- * Name: notectl_register
- *
- * Description:
- *   Register a driver at /dev/notectl that can be used by an application to
- *   control the note filter.
- *
- * Input Parameters:
- *   None.
- *
- * Returned Value:
- *   Zero on succress. A negated errno value is returned on a failure.
- *
- ****************************************************************************/
+void qemu_i8259_initialize(void);
 
-#ifdef CONFIG_DRIVERS_NOTECTL
-int notectl_register(void);
-#endif
+/* Unmask / mask one ISA line (0-15) at its PIC. */
 
-#endif /* defined(__KERNEL__) || defined(CONFIG_BUILD_FLAT) */
+void qemu_i8259_enable(int isairq);
+void qemu_i8259_disable(int isairq);
 
-#endif /* CONFIG_SCHED_INSTRUMENTATION */
+/* Acknowledge and return the highest-priority pending ISA line (0-15),
+ * or -1 if spurious.
+ */
 
-#endif /* __INCLUDE_NUTTX_NOTE_NOTECTL_DRIVER_H */
+int qemu_i8259_poll(void);
+
+/* Issue end-of-interrupt for one ISA line (both PICs for a slave line). */
+
+void qemu_i8259_eoi(int isairq);
+
+#endif /* __ARCH_MIPS_SRC_QEMU_QEMU_I8259_H */

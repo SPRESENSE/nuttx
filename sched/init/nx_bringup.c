@@ -43,6 +43,7 @@
 #include <nuttx/kthread.h>
 #include <nuttx/userspace.h>
 #include <nuttx/binfmt/binfmt.h>
+#include <nuttx/lib/lib.h>
 
 #ifdef CONFIG_LEGACY_PAGING
 #  include "paging/paging.h"
@@ -347,6 +348,9 @@ static inline void nx_start_application(void)
   posix_spawnattr_init(&attr);
   attr.priority  = CONFIG_INIT_PRIORITY;
   attr.stacksize = CONFIG_INIT_STACKSIZE;
+#ifdef CONFIG_MM_TASK_HEAP
+  attr.heapsize  = CONFIG_INIT_HEAPSIZE;
+#endif
 
 #if defined(CONFIG_INIT_ENTRY)
 
@@ -528,6 +532,10 @@ void nx_bringup(void)
   setenv("LD_LIBRARY_PATH", CONFIG_LDPATH_INITIAL, 1);
 #endif
 #endif
+
+  /* Call C++ static constructors */
+
+  lib_cxx_initialize();
 
   /* Start the page fill worker kernel thread that will resolve page faults.
    * This should always be the first thread started because it may have to

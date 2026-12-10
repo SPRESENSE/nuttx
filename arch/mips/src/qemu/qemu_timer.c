@@ -1,5 +1,5 @@
 /****************************************************************************
- * include/nuttx/note/notelog_driver.h
+ * arch/mips/src/qemu/qemu_timer.c
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -20,46 +20,51 @@
  *
  ****************************************************************************/
 
-#ifndef __INCLUDE_NUTTX_NOTE_NOTELOG_DRIVER_H
-#define __INCLUDE_NUTTX_NOTE_NOTELOG_DRIVER_H
-
 /****************************************************************************
  * Included Files
  ****************************************************************************/
 
-#include <stddef.h>
+#include <nuttx/config.h>
+
+#include <assert.h>
+
+#include <nuttx/arch.h>
+#include <nuttx/timers/arch_alarm.h>
+
+#include <arch/irq.h>
+
+#include "mips_cp0timer.h"
 
 /****************************************************************************
  * Pre-processor Definitions
  ****************************************************************************/
 
+/* QEMU clocks the Malta CPU from a 320 MHz reference (cpu-refclk in
+ * hw/mips/malta.c), and CP0 Count advances once every CCRes cycles, which
+ * is 2 for the default 24Kf CPU model (target/mips/cpu-defs.c.inc).
+ */
+
+#define QEMU_COUNT_FREQ  160000000
+
 /****************************************************************************
- * Public Types
+ * Public Functions
  ****************************************************************************/
 
-#if defined(__cplusplus)
-extern "C"
+/****************************************************************************
+ * Name: up_timer_initialize
+ *
+ * Description:
+ *   Drive the system timer, periodic or tickless, from the CP0
+ *   Count/Compare timer.
+ *
+ ****************************************************************************/
+
+void up_timer_initialize(void)
 {
-#endif
+  struct oneshot_lowerhalf_s *lower;
 
-/****************************************************************************
- * Public Function Prototypes
- ****************************************************************************/
+  lower = mips_cp0timer_initialize(QEMU_IRQ_TIMER, QEMU_COUNT_FREQ);
+  DEBUGASSERT(lower != NULL);
 
-/****************************************************************************
- * Public Data
- ****************************************************************************/
-
-#ifdef CONFIG_DRIVERS_NOTELOG
-extern struct note_driver_s g_notelog_driver;
-#endif
-
-/****************************************************************************
- * Public Function Prototypes
- ****************************************************************************/
-
-#if defined(__cplusplus)
+  up_alarm_set_lowerhalf(lower);
 }
-#endif
-
-#endif /* __INCLUDE_NUTTX_NOTE_NOTELOG_DRIVER_H */

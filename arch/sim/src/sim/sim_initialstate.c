@@ -31,6 +31,9 @@
 #if defined(CONFIG_SIM_ASAN) || defined(CONFIG_MM_KASAN_SIM)
 #include <sanitizer/asan_interface.h>
 #endif
+#ifdef CONFIG_SIM_ASAN
+#  include <sanitizer/common_interface_defs.h>
+#endif
 
 #include <nuttx/arch.h>
 
@@ -44,6 +47,10 @@
 static void pre_start(void)
 {
   struct tcb_s *tcb = this_task();
+
+  /* Notify ASan that fiber switch has completed */
+
+  sim_asan_finish_switch();
 
   /* Enable signal delivery */
 
@@ -92,6 +99,13 @@ void up_initial_state(struct tcb_s *tcb)
       sim_stack_color(tcb->stack_alloc_ptr, 0);
 #endif /* CONFIG_STACK_COLORATION */
     }
+  else
+    {
+      /* Mark the stack top to zero, to avoid unwind backtrace failed */
+
+      memset((char *)tcb->stack_base_ptr + tcb->adj_stack_size -
+           XCPTCONTEXT_SIZE, 0, XCPTCONTEXT_SIZE);
+    }
 
   memset(&tcb->xcp, 0, sizeof(struct xcptcontext));
 
@@ -120,6 +134,9 @@ void up_initial_state(struct tcb_s *tcb)
   tcb->xcp.regs[JB_PC] = (xcpt_reg_t)pre_start;
 
 #if defined(CONFIG_SIM_ASAN) || defined(CONFIG_MM_KASAN_SIM)
-  __asan_unpoison_memory_region(tcb->stack_alloc_ptr, tcb->adj_stack_size);
+  __asan_unpoison_memory_region(tcb->stack_alloc_ptr,
+                                tcb->pid == IDLE_PROCESS_ID ?
+                                tcb->adj_stack_size :
+                                kmm_malloc_size(tcb->stack_alloc_ptr));
 #endif
 }

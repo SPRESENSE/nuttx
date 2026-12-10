@@ -1,5 +1,5 @@
 /****************************************************************************
- * drivers/note/noterpmsg.h
+ * boards/mips/qemu/malta/include/board.h
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -20,8 +20,8 @@
  *
  ****************************************************************************/
 
-#ifndef __DRIVERS_NOTE_NOTERPMSG_H
-#define __DRIVERS_NOTE_NOTERPMSG_H
+#ifndef __BOARDS_MIPS_QEMU_MALTA_INCLUDE_BOARD_H
+#define __BOARDS_MIPS_QEMU_MALTA_INCLUDE_BOARD_H
 
 /****************************************************************************
  * Included Files
@@ -30,29 +30,36 @@
 #include <nuttx/config.h>
 
 /****************************************************************************
- * Pre-processor definitions
+ * Pre-processor Definitions
  ****************************************************************************/
 
-#define NOTERPMSG_EPT_NAME           "rpmsg-note"
+/* LED index values.  QEMU Malta exposes no software-controllable LEDs, so
+ * these only satisfy the board_autoled_*() calls made by the common arch
+ * code; they map to nothing on the virtual board.
+ */
 
-/****************************************************************************
- * Public Data
- ****************************************************************************/
-
-#ifdef CONFIG_DRIVERS_NOTERPMSG
-extern struct noterpmsg_driver_s g_noterpmsg_driver;
-#endif
+#define LED_STARTED       0
+#define LED_HEAPALLOCATE  1
+#define LED_IRQSENABLED   2
+#define LED_STACKCREATED  3
+#define LED_INIRQ         4
+#define LED_SIGNAL        5
+#define LED_ASSERTION     6
+#define LED_PANIC         7
 
 /****************************************************************************
  * Public Function Prototypes
  ****************************************************************************/
 
-#ifdef CONFIG_DRIVERS_NOTERPMSG_SERVER
-int noterpmsg_server_init(void);
+#ifndef __ASSEMBLY__
+
+#if defined(__cplusplus)
+extern "C"
+{
 #endif
 
-#ifdef CONFIG_DRIVERS_NOTERPMSG
-int noterpmsg_init(void);
+#if defined(__cplusplus)
+}
 #endif
-
-#endif /* __DRIVERS_NOTE_NOTERPMSG_H */
+#endif /* __ASSEMBLY__ */
+#endif /* __BOARDS_MIPS_QEMU_MALTA_INCLUDE_BOARD_H */

@@ -274,14 +274,14 @@ int nxsched_nanosleep(FAR const struct timespec *rqtp,
 
   /* Validate the input timespec */
 
-  if (rqtp && (rqtp->tv_nsec < 0 || rqtp->tv_nsec >= 1000000000))
+  if (rqtp && !clock_timespec_validate(rqtp))
     {
       return -EINVAL;
     }
 
   /* Zero-length sleep: Yield the processor and return -EAGAIN */
 
-  if (rqtp && rqtp->tv_sec == 0 && rqtp->tv_nsec == 0)
+  if (rqtp && clock_timespec_iszero(rqtp))
     {
       sched_yield();
       return -EAGAIN;

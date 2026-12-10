@@ -102,10 +102,15 @@ void up_switch_context(struct tcb_s *tcb, struct tcb_s *rtcb)
 
       /* Then switch contexts */
 
+      sim_asan_start_switch(tcb);
       sim_fullcontextrestore(tcb->xcp.regs);
     }
   else
     {
+      /* Notify ASan that fiber switch has completed */
+
+      sim_asan_finish_switch();
+
 #ifdef CONFIG_ENABLE_ALL_SIGNALS
       /* The way that we handle signals in the simulation is kind of
        * a kludge.  This would be unsafe in a truly multi-threaded,

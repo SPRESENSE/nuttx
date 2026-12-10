@@ -174,8 +174,9 @@ static int group_inherit_chroot(FAR struct task_group_s *group,
  *   group membership.
  *
  * Input Parameters:
- *   tcb   - The tcb in need of the task group.
- *   ttype - Type of the thread that is the parent of the group
+ *   tcb      - The tcb in need of the task group.
+ *   ttype    - Type of the thread that is the parent of the group
+ *   heapsize - heap size to allocate for the group
  *
  * Returned Value:
  *   0 (OK) on success; a negated errno value on failure.
@@ -186,7 +187,8 @@ static int group_inherit_chroot(FAR struct task_group_s *group,
  *
  ****************************************************************************/
 
-int group_allocate(FAR struct tcb_s *tcb, uint8_t ttype)
+int group_allocate(FAR struct tcb_s *tcb, uint8_t ttype, size_t heapsize,
+                   FAR struct mm_heap_s *share)
 {
   FAR struct task_group_s *group;
   int ret;
@@ -218,6 +220,31 @@ int group_allocate(FAR struct tcb_s *tcb, uint8_t ttype)
     {
       return -ENOMEM;
     }
+
+#ifdef CONFIG_MM_TASK_HEAP
+  if (ttype == TCB_FLAG_TTYPE_TASK)
+    {
+      if (share != NULL)
+        {
+          /* The child runs in the memory image of the parent: share its
+           * heap and release it when the last group using it ends.
+           */
+
+          group->tg_heap = share;
+          group_heap_share(share);
+        }
+      else
+        {
+          ret = group_heap_initialize(&group->tg_heap,
+                                      CONFIG_MM_TASK_HEAP_DEFAULT_ALIGN,
+                                      heapsize);
+          if (ret < 0)
+            {
+              goto errout_with_group;
+            }
+        }
+    }
+#endif
 
 #if defined(CONFIG_MM_KERNEL_HEAP)
   /* If this group is being created for a privileged thread, then all
@@ -333,6 +360,16 @@ errout_with_group:
 
   if (group != &g_kthread_group)
     {
+#ifdef CONFIG_MM_TASK_HEAP
+      /* Drop this group's reference to its heap. */
+
+      if (group->tg_heap != NULL &&
+          group_heap_release(group->tg_heap))
+        {
+          group_heap_uninitialize(group->tg_heap);
+        }
+#endif
+
       kmm_free(group);
     }
 

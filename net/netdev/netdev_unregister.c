@@ -37,6 +37,8 @@
 #include <net/ethernet.h>
 #include <nuttx/net/netdev.h>
 
+#include "devif/devif.h"
+#include "igmp/igmp.h"
 #include "mld/mld.h"
 #include "utils/utils.h"
 #include "netdev/netdev.h"
@@ -118,6 +120,16 @@ int netdev_unregister(FAR struct net_driver_s *dev)
 
   if (dev)
     {
+      /* Notify clients that the network has been taken down, so that they
+       * give up whatever they hold on this device.  This has to come first
+       * of all:  a callback released once the device is off the device list
+       * is no longer unlinked from d_devcb, which is the list this very
+       * notification walks, and the lock both it and those releases take is
+       * destroyed further down.
+       */
+
+      devif_dev_event(dev, NETDEV_DOWN);
+
       netdev_list_lock();
 
       /* Find the device in the list of known network devices */
@@ -154,6 +166,15 @@ int netdev_unregister(FAR struct net_driver_s *dev)
 #endif
 
       netdev_list_unlock();
+
+#ifdef CONFIG_NET_IGMP
+      if ((dev->d_flags & IFF_MULTICAST) != 0)
+        {
+          /* Free the IGMP groups that netdev_register() created */
+
+          igmp_grpfree_all(dev);
+        }
+#endif
 
 #ifdef CONFIG_NET_MLD
       if ((dev->d_flags & IFF_MULTICAST) != 0)

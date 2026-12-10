@@ -135,6 +135,10 @@ const char *__ubsan_default_options(void)
 
 void host_abort(int status)
 {
+  /* Ignore SIGALRM when abort */
+
+  signal(SIGALRM, SIG_IGN);
+
 #ifndef CONFIG_COVERAGE_NONE
   /* Dump gcov data. */
 
@@ -144,6 +148,33 @@ void host_abort(int status)
   /* exit the simulation */
 
   host_uninterruptible_no_return(exit, status);
+}
+
+/****************************************************************************
+ * Name: host_reset
+ *
+ * Description:
+ *   Restart the simulation
+ *
+ * Input Parameters:
+ *   status - Exit status to set
+ ****************************************************************************/
+
+void host_reset(int status)
+{
+  /* Ignore SIGALRM during reboot */
+
+  signal(SIGALRM, SIG_IGN);
+
+#ifndef CONFIG_COVERAGE_NONE
+  /* Dump gcov data. */
+
+  host_uninterruptible_no_return(__gcov_dump);
+#endif
+
+  /* exit the simulation */
+
+  host_uninterruptible_no_return(execvp, g_argv[0], g_argv);
 }
 
 /****************************************************************************

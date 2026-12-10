@@ -28,6 +28,7 @@
 
 #include <stdint.h>
 #include <assert.h>
+#include <errno.h>
 
 #include <nuttx/arch.h>
 
@@ -86,10 +87,17 @@ void riscv_aplic_init(void)
   putreg32(tmp, RISCV_APLIC_BASE + RISCV_APLIC_MMSICFGADDRH);
 
 #ifdef CONFIG_ARCH_RV_IMSIC_PCI
-  /* Initialize PCI MSI allocator for identities above APLIC wire range */
+  /* Initialize PCI MSI allocator for identities above APLIC wire range,
+   * leaving out the IPI identity at the end.
+   */
 
+#  ifdef CONFIG_ARCH_RV_IMSIC_IPI
+  riscv_imsic_pci_init(RISCV_APLIC_IRQ_END + 1,
+                       RISCV_IMSIC_IPI_ID - RISCV_APLIC_IRQ_END - 1);
+#  else
   riscv_imsic_pci_init(RISCV_APLIC_IRQ_END + 1,
                        RISCV_NR_EXT_IRQS - RISCV_APLIC_IRQ_END - 1);
+#  endif
 #endif
 
 #else /* Direct mode */
@@ -248,3 +256,50 @@ irqstate_t up_irq_enable(void)
 
   return oldstat;
 }
+
+/****************************************************************************
+ * Name: up_prioritize_irq
+ *
+ * Description:
+ *   Interrupt priorities are not supported.  In MSI mode the IMSIC orders
+ *   interrupts by identity number and has no priority register, and in
+ *   direct mode the IPRIO field of each source is not managed yet.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_ARCH_IRQPRIO
+int up_prioritize_irq(int irq, int priority)
+{
+  UNUSED(irq);
+  UNUSED(priority);
+
+  return -ENOTSUP;
+}
+#endif
+
+/****************************************************************************
+ * Name: up_trigger_irq
+ *
+ * Description:
+ *   Trigger an APLIC wired source by writing its number to setipnum.
+ *   up_enable_irq() configures the source as edge-sensitive, so the write
+ *   sets the pending bit in both direct and MSI delivery mode (writes to an
+ *   inactive source are ignored), and the APLIC delivers the
+ *   interrupt to the hart in the source's target register.  PCI MSI
+ *   identities are not APLIC sources and are ignored.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_ARCH_HAVE_IRQTRIGGER
+void up_trigger_irq(int irq, cpu_set_t cpuset)
+{
+  int extirq = irq - RISCV_IRQ_EXT;
+
+  if (extirq > 0 && extirq <= RISCV_APLIC_NR_IRQS)
+    {
+      putreg32(extirq, RISCV_APLIC_BASE + RISCV_APLIC_SETIPNUM);
+    }
+
+  UNUSED(cpuset);
+}
+#endif

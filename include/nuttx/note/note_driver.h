@@ -135,6 +135,39 @@
 #  define NOTE_FILTER_TAGMASK_FILL(s)
 #endif
 
+/* Sometimes perf_getime is not a syscall */
+
+#ifdef CONFIG_ARCH_PERF_EVENTS_USER_ACCESS
+#  define NOTE_PERF_GETTIME  perf_gettime
+#  define NOTE_PERF_CONVERT(e, t) perf_convert(e, t)
+#elif defined(CONFIG_LIB_SYSCALL) && \
+    defined(CONFIG_SCHED_INSTRUMENTATION_SYSCALL)
+clock_t UP_REALSYM(perf_gettime)(void);
+void UP_REALSYM(perf_convert)(clock_t elapsed,
+                              FAR struct timespec *ts);
+#  define NOTE_PERF_GETTIME  UP_REALSYM(perf_gettime)
+#  define NOTE_PERF_CONVERT(e, t) UP_REALSYM(perf_convert)(e, t)
+#else
+#  define NOTE_PERF_GETTIME  perf_gettime
+#  define NOTE_PERF_CONVERT(e, t) perf_convert(e, t)
+#endif
+
+#define note_driver_event(driver, tag, event, buf, len) \
+        note_driver_event_ip(driver, tag, SCHED_NOTE_IP, event, buf, len)
+#define note_driver_vprintf(driver, tag, fmt, va) \
+        note_driver_vprintf_ip(driver, tag, SCHED_NOTE_IP, fmt, va)
+#define note_driver_printf(driver, tag, fmt, ...) \
+        note_driver_printf_ip(driver, tag, SCHED_NOTE_IP, 0, fmt, ##__VA_ARGS__)
+
+#define note_driver_begin(driver, tag) \
+        note_driver_event(driver, tag, NOTE_DUMP_BEGIN, NULL, 0)
+#define note_driver_end(driver, tag) \
+        note_driver_event(driver, tag, NOTE_DUMP_END, NULL, 0)
+#define note_driver_mark(driver, tag, buf) \
+        note_driver_event(driver, tag, NOTE_DUMP_MARK, buf, strlen(buf))
+#define note_driver_binary(driver, tag, buf, len) \
+        note_driver_event(driver, tag, NOTE_DUMP_BINARY, buf, len)
+
 /* IOCTL Commands ***********************************************************/
 
 /* NOTE_CLEAR
@@ -373,8 +406,6 @@ struct note_driver_s
  * Public Function Prototypes
  ****************************************************************************/
 
-#if defined(__KERNEL__) || defined(CONFIG_BUILD_FLAT)
-
 #ifdef CONFIG_DRIVERS_NOTE
 
 /****************************************************************************
@@ -412,117 +443,29 @@ int note_early_initialize(void);
 int note_initialize(void);
 #endif
 
-#endif /* defined(__KERNEL__) || defined(CONFIG_BUILD_FLAT) */
+#ifdef CONFIG_SCHED_INSTRUMENTATION_DUMP
+void note_driver_printf_ip(FAR struct note_driver_s *driver, uint32_t tag,
+                           uintptr_t ip, uint32_t type,
+                           FAR const char *fmt, ...) printf_like(5, 6);
 
-/****************************************************************************
- * Name: note_get_taskname
- *
- * Description:
- *   Get the task name string of the specified PID
- *
- * Input Parameters:
- *   PID - Task ID
- *   buf - A writable buffer to hold the task name
- *   len - The length of the buffer
- *
- * Returned Value:
- *   Return name if task name can be retrieved, otherwise "<noname>"
- *
- ****************************************************************************/
+void note_driver_vprintf_ip(FAR struct note_driver_s *driver, uint32_t tag,
+                            uintptr_t ip, uint32_t type,
+                            FAR const char *fmt,
+                            va_list *va) printf_like(5, 0);
 
-FAR char *note_get_taskname(pid_t pid, FAR char *buf, size_t len);
+void note_driver_event_ip(FAR struct note_driver_s *driver, uint32_t tag,
+                          uintptr_t ip, uint8_t event, FAR const void *buf,
+                          size_t len);
+#else
+#  define note_driver_printf_ip(d,t,i,p,f,a)
+#  define note_driver_vprintf_ip(d,t,i,p,f,a)
+#  define note_driver_event_ip(d,t,i,e,b,l)
+#endif
 
 /****************************************************************************
  * Name: note_driver_register
  ****************************************************************************/
 
 int note_driver_register(FAR struct note_driver_s *driver);
-
-#if defined(__KERNEL__) || defined(CONFIG_BUILD_FLAT)
-
-/****************************************************************************
- * Name: sched_note_filter_mode
- *
- * Description:
- *   Set and get note filter mode.
- *   (Same as NOTECTL_GETMODE / NOTECTL_SETMODE ioctls)
- *
- * Input Parameters:
- *   oldm - A writable pointer to struct note_filter_mode_s to get current
- *          filter mode
- *          If 0, no data is written.
- *   newm - A read-only pointer to struct note_filter_mode_s which holds the
- *          new filter mode
- *          If 0, the filter mode is not updated.
- *
- * Returned Value:
- *   None
- *
- ****************************************************************************/
-
-#ifdef CONFIG_SCHED_INSTRUMENTATION_FILTER
-void sched_note_filter_mode(FAR struct note_filter_named_mode_s *oldm,
-                            FAR struct note_filter_named_mode_s *newm);
-#endif
-
-/****************************************************************************
- * Name: sched_note_filter_syscall
- *
- * Description:
- *   Set and get syscall filter setting
- *   (Same as NOTECTL_GETSYSCALLFILTER / NOTECTL_SETSYSCALLFILTER ioctls)
- *
- * Input Parameters:
- *   oldf - A writable pointer to struct note_filter_syscall_s to get
- *          current syscall filter setting
- *          If 0, no data is written.
- *   newf - A read-only pointer to struct note_filter_syscall_s of the
- *          new syscall filter setting
- *          If 0, the setting is not updated.
- *
- * Returned Value:
- *   None
- *
- ****************************************************************************/
-
-#if defined(CONFIG_SCHED_INSTRUMENTATION_FILTER) && \
-    defined(CONFIG_SCHED_INSTRUMENTATION_SYSCALL)
-void sched_note_filter_syscall(FAR struct note_filter_named_syscall_s *oldf,
-                               FAR struct note_filter_named_syscall_s *newf);
-#endif
-
-/****************************************************************************
- * Name: sched_note_filter_irq
- *
- * Description:
- *   Set and get IRQ filter setting
- *   (Same as NOTECTL_GETIRQFILTER / NOTECTL_SETIRQFILTER ioctls)
- *
- * Input Parameters:
- *   oldf - A writable pointer to struct note_filter_irq_s to get
- *          current IRQ filter setting
- *          If 0, no data is written.
- *   newf - A read-only pointer to struct note_filter_irq_s of the new
- *          IRQ filter setting
- *          If 0, the setting is not updated.
- *
- * Returned Value:
- *   None
- *
- ****************************************************************************/
-
-#if defined(CONFIG_SCHED_INSTRUMENTATION_FILTER) && \
-    defined(CONFIG_SCHED_INSTRUMENTATION_IRQHANDLER)
-void sched_note_filter_irq(FAR struct note_filter_named_irq_s *oldf,
-                           FAR struct note_filter_named_irq_s *newf);
-#endif
-
-#if defined(CONFIG_SCHED_INSTRUMENTATION_FILTER) && \
-    defined(CONFIG_SCHED_INSTRUMENTATION_DUMP)
-void sched_note_filter_tag(FAR struct note_filter_named_tag_s *oldf,
-                           FAR struct note_filter_named_tag_s *newf);
-#endif
-
-#endif /* defined(__KERNEL__) || defined(CONFIG_BUILD_FLAT) */
 
 #endif /* __INCLUDE_NUTTX_NOTE_NOTE_DRIVER_H */

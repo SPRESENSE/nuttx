@@ -215,6 +215,7 @@ FAR struct tcb_s *nxtask_setup_fork(start_t retaddr, bool vfork)
 {
   FAR struct tcb_s *ptcb = this_task();
   FAR struct tcb_s *parent;
+  FAR struct mm_heap_s *share = NULL;
   FAR struct tcb_s *child;
   FAR char **argv;
   size_t stack_size;
@@ -271,7 +272,20 @@ FAR struct tcb_s *nxtask_setup_fork(start_t retaddr, bool vfork)
 
   /* Allocate a new task group with the same privileges as the parent */
 
-  ret = group_allocate(child, ttype);
+#ifdef CONFIG_MM_TASK_HEAP
+  /* The child runs in the memory image of the parent -- either it joins
+   * the parent's address environment (vfork()) or there is no address
+   * environment to duplicate (flat build) -- so it uses the heap of the
+   * parent.  The heap goes away when the last group using it ends.
+   */
+
+  if (parent->group != NULL)
+    {
+      share = parent->group->tg_heap;
+    }
+#endif
+
+  ret = group_allocate(child, ttype, 0, share);
   if (ret < 0)
     {
       goto errout_with_tcb;

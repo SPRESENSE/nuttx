@@ -30,6 +30,7 @@
 #include <nuttx/config.h>
 
 #include <sys/timex.h>
+#include <sys/time.h>
 #include <sys/types.h>
 #include <stdint.h>
 #include <time.h>
@@ -475,8 +476,49 @@ static inline_function
 bool clock_timespec_validate(FAR const struct timespec *ts)
 {
   DEBUGASSERT(ts);
-  return ts->tv_sec >= 0 && ts->tv_nsec >= 0 &&
-         ts->tv_nsec < NSEC_PER_SEC;
+  return ts->tv_sec >= 0 && (unsigned long)ts->tv_nsec < NSEC_PER_SEC;
+}
+
+/****************************************************************************
+ * Name: clock_timeval_validate
+ *
+ * Description:
+ *   Validate that a timeval has legal values.
+ *
+ * Input Parameters:
+ *   tv - Pointer to the timeval to validate.
+ *
+ * Returned Value:
+ *   true if the timeval is valid, false otherwise.
+ *
+ ****************************************************************************/
+
+static inline_function
+bool clock_timeval_validate(FAR const struct timeval *tv)
+{
+  DEBUGASSERT(tv);
+  return tv->tv_sec >= 0 && (unsigned long)tv->tv_usec < USEC_PER_SEC;
+}
+
+/****************************************************************************
+ * Name: clock_timespec_iszero
+ *
+ * Description:
+ *   Check whether a timespec is zero.
+ *
+ * Input Parameters:
+ *   ts - The timespec to check.
+ *
+ * Returned Value:
+ *   true if both fields are zero, false otherwise.
+ *
+ ****************************************************************************/
+
+static inline_function
+bool clock_timespec_iszero(FAR const struct timespec *ts)
+{
+  DEBUGASSERT(ts);
+  return ts->tv_sec == 0 && ts->tv_nsec == 0;
 }
 
 /****************************************************************************

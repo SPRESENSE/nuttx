@@ -34,6 +34,8 @@
 
 #include <nuttx/debug.h>
 
+#include <nuttx/clock.h>
+
 #include <nuttx/fs/fs.h>
 #include <nuttx/irq.h>
 #include <nuttx/poll.h>
@@ -571,12 +573,8 @@ int timerfd_settime(int fd, int flags,
       goto errout;
     }
 
-  if (new_value->it_value.tv_nsec < 0 ||
-      new_value->it_value.tv_nsec >= NSEC_PER_SEC ||
-      new_value->it_interval.tv_nsec < 0 ||
-      new_value->it_interval.tv_nsec >= NSEC_PER_SEC ||
-      new_value->it_value.tv_sec < 0 ||
-      new_value->it_interval.tv_sec < 0)
+  if (!clock_timespec_validate(&new_value->it_value) ||
+      !clock_timespec_validate(&new_value->it_interval))
     {
       ret = -EINVAL;
       goto errout;
@@ -635,7 +633,8 @@ int timerfd_settime(int fd, int flags,
    * re-armed
    */
 
-  if (new_value->it_value.tv_sec <= 0 && new_value->it_value.tv_nsec <= 0)
+  if (clock_timespec_iszero(&new_value->it_value) ||
+      (new_value->it_interval.tv_sec >= TICK2SEC(WDOG_MAX_DELAY)))
     {
       goto errout_with_csection;
     }

@@ -330,6 +330,18 @@ void group_drop(FAR struct task_group_s *group)
       kmm_free(group->tg_sigfds);
 #endif
 
+#ifdef CONFIG_MM_TASK_HEAP
+      /* Release this group's reference to its heap; the last group using
+       * it frees it.
+       */
+
+      if (group->tg_heap != NULL &&
+          group_heap_release(group->tg_heap))
+        {
+          group_heap_uninitialize(group->tg_heap);
+        }
+#endif
+
       /* Release the group container itself */
 
       kmm_free(group);

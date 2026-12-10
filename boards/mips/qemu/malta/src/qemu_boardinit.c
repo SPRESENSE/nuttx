@@ -1,5 +1,5 @@
 /****************************************************************************
- * include/nuttx/note/notesnap_driver.h
+ * boards/mips/qemu/malta/src/qemu_boardinit.c
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -20,38 +20,56 @@
  *
  ****************************************************************************/
 
-#ifndef __INCLUDE_NUTTX_NOTESNAP_DRIVER_H
-#define __INCLUDE_NUTTX_NOTESNAP_DRIVER_H
-
 /****************************************************************************
  * Included Files
  ****************************************************************************/
 
-#include <nuttx/streams.h>
+#include <nuttx/config.h>
+
+#include <nuttx/debug.h>
+
+#include <nuttx/board.h>
+#include <nuttx/fs/fs.h>
 
 /****************************************************************************
- * Public Function Prototypes
+ * Public Functions
  ****************************************************************************/
-
-#ifdef CONFIG_DRIVERS_NOTESNAP
 
 /****************************************************************************
- * Name: notesnap_register
+ * Name: board_late_initialize
+ *
+ * Description:
+ *   If CONFIG_BOARD_LATE_INITIALIZE is selected, then an additional
+ *   initialization call will be performed in the boot-up sequence to a
+ *   function called board_late_initialize().  board_late_initialize() will
+ *   be called just before the initial application is started.
+ *
  ****************************************************************************/
 
-int notesnap_register(void);
+void board_late_initialize(void)
+{
+  int ret;
 
-/****************************************************************************
- * Name: notesnap_dump_with_stream
- ****************************************************************************/
+  /* A file system that fails to mount is reported but does not stop the
+   * start-up.
+   */
 
-void notesnap_dump_with_stream(FAR struct lib_outstream_s *stream);
-
-/****************************************************************************
- * Name: notesnap_dump
- ****************************************************************************/
-
-void notesnap_dump(void);
-
+#ifdef CONFIG_FS_PROCFS
+  ret = nx_mount(NULL, "/proc", "procfs", 0, NULL);
+  if (ret < 0)
+    {
+      _err("ERROR: Failed to mount procfs at /proc: %d\n", ret);
+    }
 #endif
-#endif /* __INCLUDE_NUTTX_NOTESNAP_DRIVER_H */
+
+#ifdef CONFIG_FS_TMPFS
+  ret = nx_mount(NULL, CONFIG_LIBC_TMPDIR, "tmpfs", 0, NULL);
+  if (ret < 0)
+    {
+      _err("ERROR: Failed to mount tmpfs at %s: %d\n",
+           CONFIG_LIBC_TMPDIR, ret);
+    }
+#endif
+
+  UNUSED(ret);
+}

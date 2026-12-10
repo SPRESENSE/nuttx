@@ -35,8 +35,11 @@
 #  include <sys/types.h>
 #  include <stdbool.h>
 #  include <stdint.h>
-#  if defined(CONFIG_SIM_NETDEV_TAP)
+#  ifdef CONFIG_SIM_NETDEV_TAP
 #    include <netinet/in.h>
+#  endif
+#  ifdef CONFIG_SIM_ASAN
+#    include <sanitizer/common_interface_defs.h>
 #  endif
 #endif
 
@@ -119,7 +122,8 @@
       }                                                         \
     while (0)
 
-#define sim_fullcontextrestore(restoreregs)                     \
+#ifdef CONFIG_SIM_ASAN
+#  define sim_fullcontextrestore(restoreregs)                   \
     do                                                          \
       {                                                         \
         xcpt_reg_t *env = restoreregs;                          \
@@ -131,6 +135,36 @@
         longjmp(env, 1);                                        \
       }                                                         \
     while (0)
+
+#  define sim_asan_start_switch(tcb)                            \
+    do                                                          \
+      {                                                         \
+        void *__fake;                                           \
+        __sanitizer_start_switch_fiber(&__fake,                 \
+                                       (tcb)->stack_base_ptr,   \
+                                       (tcb)->adj_stack_size);  \
+      }                                                         \
+    while (0)
+
+#  define sim_asan_finish_switch()                              \
+    __sanitizer_finish_switch_fiber(NULL, NULL, NULL)
+#else
+#  define sim_fullcontextrestore(restoreregs)                   \
+    do                                                          \
+      {                                                         \
+        xcpt_reg_t *env = restoreregs;                          \
+        uint32_t *flags = (uint32_t *)&env[JB_FLAG];            \
+                                                                \
+        up_irq_restore(((uint64_t)flags[1] << 32) | flags[0]);  \
+                                                                \
+        host_errno_set(env[JB_ERRNO]);                          \
+        longjmp(env, 1);                                        \
+      }                                                         \
+    while (0)
+
+#  define sim_asan_start_switch(tcb)
+#  define sim_asan_finish_switch()
+#endif
 
 #define host_uninterruptible(func, ...)                         \
     ({                                                          \
@@ -223,6 +257,7 @@ void host_irqinitialize(void);
 /* sim_hostmisc.c ***********************************************************/
 
 void host_abort(int status);
+void host_reset(int status);
 int  host_backtrace(void** array, int size);
 int  host_system(char *buf, size_t len, const char *fmt, ...);
 

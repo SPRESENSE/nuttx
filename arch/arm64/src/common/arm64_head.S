@@ -233,57 +233,54 @@ switch_el:
 #ifdef CONFIG_ARM64_HAVE_EL3
     PRINT(switch_el3, "- Boot from EL3\r\n")
 
+#  if CONFIG_ARCH_ARM64_EXCEPTION_LEVEL == 3
     /* EL3 init */
 
-    bl    arm64_boot_el3_init
+    bl    arm64_boot_elx_init
 
-#if CONFIG_ARCH_ARM64_EXCEPTION_LEVEL == 3
     msr   SPSel, #1
 
     /* Set SP_EL3 (with SPSel = 1) */
 
     mov   sp, x24
-    b     el3_boot
-#endif
-
-    /* Get next EL */
-
-    adr   x0, switch_el
-    bl    arm64_boot_el3_get_next_el
+    b     jump_to_c_entry
+#  else
+    adr   x0, 2f
+    bl    arm64_boot_elx_downgrade
     eret
+#  endif
 #endif
 2:
     PRINT(switch_el2, "- Boot from EL2\r\n")
 
+#if CONFIG_ARCH_ARM64_EXCEPTION_LEVEL == 2
     /* EL2 init */
 
-    bl    arm64_boot_el2_init
+    bl    arm64_boot_elx_init
 
-    /* Move to EL1 with all exceptions masked */
-
-    mov_imm    x0, (SPSR_DAIF_MASK | SPSR_MODE_EL1T)
-    msr   spsr_el2, x0
-
+    msr   spsel, #1
+    mov   sp, x24
+    b     jump_to_c_entry
+#else
     adr   x0, 1f
-    msr   elr_el2, x0
+    bl    arm64_boot_elx_downgrade
     eret
+#endif
 
 1:
     PRINT(switch_el1, "- Boot from EL1\r\n")
 
     /* EL1 init */
 
-    bl    arm64_boot_el1_init
+    bl    arm64_boot_elx_init
 
     /* set SP_ELx and Enable SError interrupts */
 
     msr   SPSel, #1
     msr   DAIFClr, #(DAIFCLR_ABT_BIT)
 
-el3_boot:
-    isb
-
 jump_to_c_entry:
+    isb
     PRINT(jump_to_c_entry, "- Boot to C runtime for OS Initialize\r\n")
     ret x25
 
@@ -310,12 +307,12 @@ __reset_prep_c:
 
     ldr   w0, =(SCTLR_EL3_RES1 | SCTLR_SA_BIT)
     msr   sctlr_el3, x0
-#endif
 
     /* Set SP_EL1 */
 
     msr   sp_el1, x24
     b     out
+#endif
 2:
     /* Disable alignment fault checking */
 
