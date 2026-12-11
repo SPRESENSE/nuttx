@@ -442,7 +442,21 @@ int mempool_init(FAR struct mempool_s *pool)
           sq_init(&pool->equeue);
           pool->nalloc = 0;
 
-          if (pool->interruptsize >= blocksize)
+          /* Without an alloc callback the pool has no memory for its
+           * interrupt reserve, for its initial blocks when there is no
+           * initialbase, or to expand with.
+           */
+
+          if (pool->alloc == NULL &&
+              (pool->interruptsize >= blocksize ||
+               (pool->initialbase == NULL &&
+                pool->initialsize >= blocksize + MEMPOOL_HEADER_SIZE) ||
+               pool->expandsize >= blocksize + MEMPOOL_HEADER_SIZE))
+            {
+              ret = -EINVAL;
+            }
+
+          if (ret >= 0 && pool->interruptsize >= blocksize)
             {
               size_t ninterrupt = pool->interruptsize / blocksize;
               size_t size = ninterrupt * blocksize;
@@ -714,6 +728,11 @@ void mempool_release(FAR struct mempool_s *pool, FAR void *blk)
 
   pool->nalloc--;
 
+  /* The fill memset below is instrumented, so clear any poison a nested
+   * pool may have left inside this block first, mirroring the alloc path.
+   */
+
+  blk = kasan_unpoison(blk, pool->blocksize);
 #ifdef CONFIG_MM_FILL_ALLOCATIONS
   memset(blk, MM_FREE_MAGIC, pool->blocksize);
 #endif

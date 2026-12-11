@@ -182,10 +182,12 @@
 
 enum note_type_e
 {
+  NOTE_ALL,
   NOTE_START,
   NOTE_STOP,
   NOTE_SUSPEND,
   NOTE_RESUME,
+  NOTE_TASKNAME,
   NOTE_CPU_START,
   NOTE_CPU_STARTED,
   NOTE_CPU_PAUSE,
@@ -213,7 +215,6 @@ enum note_type_e
   NOTE_HEAP_ALLOC,
   NOTE_HEAP_FREE,
   NOTE_DUMP_PRINTF,
-
   NOTE_DUMP_BEGIN,
   NOTE_DUMP_END,
   NOTE_DUMP_MARK,
@@ -380,8 +381,10 @@ struct note_syscall_enter_s
 {
   struct note_common_s nsc_cmn;         /* Common note parameters */
   uint8_t nsc_nr;                       /* System call number */
+#ifdef CONFIG_SCHED_INSTRUMENTATION_FILTER_SYSCALL_ARGS
   uint8_t nsc_argc;                     /* Number of system call arguments */
   uintptr_t nsc_args[MAX_SYSCALL_ARGS]; /* System call arguments */
+#endif
 };
 
 struct note_syscall_leave_s
@@ -497,11 +500,13 @@ void sched_note_start(FAR struct tcb_s *tcb);
 void sched_note_stop(FAR struct tcb_s *tcb);
 void sched_note_suspend(FAR struct tcb_s *tcb);
 void sched_note_resume(FAR struct tcb_s *tcb);
+void sched_note_taskname(void);
 #else
 #  define sched_note_stop(t)
 #  define sched_note_start(t)
 #  define sched_note_suspend(t)
 #  define sched_note_resume(t)
+#  define sched_note_taskname()
 #endif
 
 #if defined(CONFIG_SMP) && \
@@ -542,11 +547,9 @@ void sched_note_csection_leave(FAR struct tcb_s *tcb);
 
 #if defined(CONFIG_SCHED_INSTRUMENTATION_SPINLOCKS) && \
     defined(CONFIG_DRIVERS_NOTE)
-void sched_note_spinlock(FAR struct tcb_s *tcb,
-                         FAR volatile spinlock_t *spinlock,
-                         int type);
+void sched_note_spinlock(FAR volatile spinlock_t *spinlock, int type);
 #else
-#  define sched_note_spinlock(tcb, spinlock, type)
+#  define sched_note_spinlock(spinlock, type)
 #endif
 
 #if defined(CONFIG_SCHED_INSTRUMENTATION_SYSCALL) && \
