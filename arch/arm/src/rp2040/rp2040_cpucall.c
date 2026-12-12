@@ -1,5 +1,5 @@
 /****************************************************************************
- * arch/arm/src/sam34/sam4cm_smpcall.c
+ * arch/arm/src/rp2040/rp2040_cpucall.c
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -38,7 +38,7 @@
 
 #include "sched/sched.h"
 #include "arm_internal.h"
-#include "hardware/sam4cm_ipc.h"
+#include "hardware/rp2040_sio.h"
 
 #ifdef CONFIG_SMP
 
@@ -47,47 +47,83 @@
  ****************************************************************************/
 
 #if 0
-#  define DPRINTF(fmt, args...) _err(fmt, ##args)
+#define DPRINTF(fmt, args...) llinfo(fmt, ##args)
 #else
-#  define DPRINTF(fmt, args...) do {} while (0)
+#define DPRINTF(fmt, args...) do {} while (0)
 #endif
 
 /****************************************************************************
- * Private Data
+ * Name: rp2040_handle_irqreq
+ *
+ * Description:
+ *   If an irq handling request is found on cpu, call up_enable_irq() or
+ *   up_disable_irq().
+ *
+ * Input Parameters:
+ *   irqreq - The IRQ number to be handled (>0 : enable / <0 : disable)
+ *
  ****************************************************************************/
+
+static void rp2040_handle_irqreq(int irqreq)
+{
+  DEBUGASSERT(this_cpu() == 0);
+
+  if (irqreq > 0)
+    {
+      up_enable_irq(irqreq);
+    }
+  else
+    {
+      up_disable_irq(-irqreq);
+    }
+}
 
 /****************************************************************************
  * Public Functions
  ****************************************************************************/
 
 /****************************************************************************
- * Name: sam4cm_smp_call_handler
+ * Name: rp2040_cpu_call_handler
  *
  * Description:
- *   This is the handler for SMP_CALL.
+ *   This is the handler for CPU_CALL.
  *
  ****************************************************************************/
 
-int sam4cm_smp_call_handler(int irq, void *c, void *arg)
+int rp2040_cpu_call_handler(int irq, void *c, void *arg)
 {
   int cpu = this_cpu();
+  int irqreq;
+  uint32_t stat;
 
-  nxsched_smp_call_handler(irq, c, arg);
+  nxsched_cpu_call_handler(irq, c, arg);
 
-  /* Clear : Pause IRQ */
-
-  /* IPC Interrupt Clear Command Register (write-only) */
-
-  if (1 == cpu)
+  stat = getreg32(RP2040_SIO_FIFO_ST);
+  if (stat & (RP2040_SIO_FIFO_ST_ROE | RP2040_SIO_FIFO_ST_WOF))
     {
-      DPRINTF("CPU0 -> CPU1\n");
-      putreg32(0x1, SAM_IPC1_ICCR);
+      /* Clear sticky flag */
+
+      putreg32(0, RP2040_SIO_FIFO_ST);
     }
-  else
+
+  if (!(stat & RP2040_SIO_FIFO_ST_VLD))
     {
-      DPRINTF("CPU1 -> CPU0\n");
-      putreg32(0x1, SAM_IPC0_ICCR);
+      /* No data received */
+
+      return OK;
     }
+
+  irqreq = getreg32(RP2040_SIO_FIFO_RD);
+
+  if (irqreq != 0)
+    {
+      /* Handle IRQ enable/disable request */
+
+      rp2040_handle_irqreq(irqreq);
+      return OK;
+    }
+
+  DPRINTF("cpu%d will be paused\n", cpu);
 
   nxsched_process_delivered(cpu);
 
@@ -115,24 +151,19 @@ int sam4cm_smp_call_handler(int irq, void *c, void *arg)
 
 int up_send_smp_sched(int cpu)
 {
-  /* Execute Pause IRQ to CPU(cpu) */
+  /* Generate IRQ for CPU(cpu) */
 
-  /* Set IPC Interrupt (IRQ0) (write-only) */
+  while (!(getreg32(RP2040_SIO_FIFO_ST) & RP2040_SIO_FIFO_ST_RDY))
+    {
+    }
 
-  if (cpu == 1)
-    {
-      putreg32(0x1, SAM_IPC1_ISCR);
-    }
-  else
-    {
-      putreg32(0x1, SAM_IPC0_ISCR);
-    }
+  putreg32(0, RP2040_SIO_FIFO_WR);
 
   return OK;
 }
 
 /****************************************************************************
- * Name: up_send_smp_call
+ * Name: up_send_cpu_call
  *
  * Description:
  *   Send smp call to target cpu.
@@ -145,7 +176,7 @@ int up_send_smp_sched(int cpu)
  *
  ****************************************************************************/
 
-void up_send_smp_call(cpu_set_t cpuset)
+void up_send_cpu_call(cpu_set_t cpuset)
 {
   int cpu;
 
@@ -154,6 +185,32 @@ void up_send_smp_call(cpu_set_t cpuset)
       cpu = ffs(cpuset) - 1;
       up_send_smp_sched(cpu);
     }
+}
+
+/****************************************************************************
+ * Name: rp2040_send_irqreq()
+ *
+ * Description:
+ *   Send up_enable_irq() / up_disable_irq() request to the Core #0
+ *
+ *   This function is called from up_enable_irq() or up_disable_irq()
+ *   to be handled on specified CPU. Locking protocol in the sequence is
+ *   the same as up_pause_cpu() plus up_resume_cpu().
+ *
+ * Input Parameters:
+ *   irqreq - The IRQ number to be handled (>0 : enable / <0 : disable)
+ *
+ ****************************************************************************/
+
+void rp2040_send_irqreq(int irqreq)
+{
+  /* Send IRQ number to Core #0 */
+
+  while (!(getreg32(RP2040_SIO_FIFO_ST) & RP2040_SIO_FIFO_ST_RDY))
+    {
+    }
+
+  putreg32(irqreq, RP2040_SIO_FIFO_WR);
 }
 
 #endif /* CONFIG_SMP */

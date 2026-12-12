@@ -28,6 +28,7 @@
  ****************************************************************************/
 
 #include <sys/types.h>
+#include <sys/videoio.h>
 #include <stdbool.h>
 
 /****************************************************************************
@@ -120,19 +121,28 @@
 #define IMGSENSOR_FMT_MAX                  (2)
 #define IMGSENSOR_FMT_MAIN                 (0)
 #define IMGSENSOR_FMT_SUB                  (1)
-#define IMGSENSOR_PIX_FMT_UYVY             (0)
-#define IMGSENSOR_PIX_FMT_RGB565           (1)
-#define IMGSENSOR_PIX_FMT_JPEG             (2)
-#define IMGSENSOR_PIX_FMT_JPEG_WITH_SUBIMG (3)
-#define IMGSENSOR_PIX_FMT_SUBIMG_UYVY      (4)
-#define IMGSENSOR_PIX_FMT_SUBIMG_RGB565    (5)
-#define IMGSENSOR_PIX_FMT_YUYV             (6)
-#define IMGSENSOR_PIX_FMT_YUV420P          (7)
-#define IMGSENSOR_PIX_FMT_NV12             (8)
-#define IMGSENSOR_PIX_FMT_RGB565X          (9)
-#define IMGSENSOR_PIX_FMT_ENTROPY          (10)
-#define IMGSENSOR_PIX_FMT_Z16              (11)
-#define IMGSENSOR_PIX_FMT_SRGGB10P         (12)
+
+/* Pixel formats are V4L2 fourcc codes */
+
+#define IMGSENSOR_PIX_FMT_UYVY             V4L2_PIX_FMT_UYVY
+#define IMGSENSOR_PIX_FMT_RGB565           V4L2_PIX_FMT_RGB565
+#define IMGSENSOR_PIX_FMT_JPEG             V4L2_PIX_FMT_JPEG
+#define IMGSENSOR_PIX_FMT_JPEG_WITH_SUBIMG V4L2_PIX_FMT_JPEG_WITH_SUBIMG
+#define IMGSENSOR_PIX_FMT_SUBIMG_UYVY      V4L2_PIX_FMT_SUBIMG_UYVY
+#define IMGSENSOR_PIX_FMT_SUBIMG_RGB565    V4L2_PIX_FMT_SUBIMG_RGB565
+#define IMGSENSOR_PIX_FMT_YUYV             V4L2_PIX_FMT_YUYV
+#define IMGSENSOR_PIX_FMT_YUV420P          V4L2_PIX_FMT_YUV420
+#define IMGSENSOR_PIX_FMT_NV12             V4L2_PIX_FMT_NV12
+#define IMGSENSOR_PIX_FMT_RGB565X          V4L2_PIX_FMT_RGB565X
+#define IMGSENSOR_PIX_FMT_ENTROPY          V4L2_PIX_FMT_ENTROPY
+#define IMGSENSOR_PIX_FMT_Z16              V4L2_PIX_FMT_Z16
+#define IMGSENSOR_PIX_FMT_SRGGB10P         V4L2_PIX_FMT_SRGGB10P
+
+/* imgsensor_mipi_csi_cfg_t.line_sync: source of the receiver line timing */
+
+#define IMGSENSOR_LINE_SYNC_NONE   0 /* Receiver regenerates it (nominal) */
+#define IMGSENSOR_LINE_SYNC_LS     1 /* Sensor's LS/LE short packets      */
+#define IMGSENSOR_LINE_SYNC_VIDEO  2 /* Start of each video long packet   */
 
 /* Method access helper macros */
 
@@ -162,6 +172,11 @@
   ((s)->ops->get_value ? (s)->ops->get_value(s, i, l, v) : -ENOTTY)
 #define IMGSENSOR_SET_VALUE(s, i, l, v) \
   ((s)->ops->set_value ? (s)->ops->set_value(s, i, l, v) : -ENOTTY)
+#ifdef CONFIG_VIDEO_MIPI_CSI
+#define IMGSENSOR_GET_MIPI_CSI_CONFIG(s, m, i, c) \
+  ((s)->ops->get_mipi_csi_config ? \
+   (s)->ops->get_mipi_csi_config(s, m, i, c) : -ENOTTY)
+#endif
 
 /****************************************************************************
  * Public Types
@@ -279,6 +294,27 @@ typedef enum imgsensor_stream_type_e
   IMGSENSOR_STREAM_TYPE_STILL = 1,
 } imgsensor_stream_type_t;
 
+#ifdef CONFIG_VIDEO_MIPI_CSI
+
+/* Optional MIPI CSI-2 bus configuration of a sensor mode.
+ * Timing is in CSI-2 output line periods of
+ * line_length_pck / vt_pix_clk_hz seconds.
+ */
+
+typedef struct imgsensor_mipi_csi_cfg_s
+{
+  uint32_t link_mbps_per_lane; /* HS line rate per data lane, Mbps    */
+  uint32_t line_length_pck;    /* Line period in vt_pix_clk cycles (0 = n/a) */
+  uint32_t frame_length_lines; /* Frame period in line periods (0 = n/a) */
+  uint32_t vt_pix_clk_hz;      /* Clock of line_length_pck, Hz (0 = n/a) */
+  uint8_t  n_lanes;            /* MIPI CSI-2 data lane count (1..4)   */
+  uint8_t  data_type;          /* MIPI CSI-2 DT (e.g. 0x2b = RAW10)   */
+  uint8_t  pre_active_lines;   /* Line periods from FS to first image line */
+  uint8_t  line_sync;          /* IMGSENSOR_LINE_SYNC_*               */
+} imgsensor_mipi_csi_cfg_t;
+
+#endif /* CONFIG_VIDEO_MIPI_CSI */
+
 /* Structure for validate_frame_setting() and start_capture() */
 
 typedef struct imgsensor_format_s
@@ -293,6 +329,19 @@ typedef struct imgsensor_interval_s
   uint32_t numerator;
   uint32_t denominator;
 } imgsensor_interval_t;
+
+#ifdef CONFIG_VIDEO_MIPI_CSI
+
+typedef struct imgsensor_mipi_csi_mode_s
+{
+  uint32_t pixelformat;  /* V4L2 fourcc delivered by the receiver; the
+                          * wire format is cfg.data_type */
+  uint16_t width;
+  uint16_t height;
+  imgsensor_interval_t interval;
+} imgsensor_mipi_csi_mode_t;
+
+#endif /* CONFIG_VIDEO_MIPI_CSI */
 
 /* Structure for get_supported_value() */
 
@@ -394,6 +443,17 @@ struct imgsensor_ops_s
   CODE int  (*set_value)(FAR struct imgsensor_s *sensor,
                          uint32_t id, uint32_t size,
                          imgsensor_value_t value);
+#ifdef CONFIG_VIDEO_MIPI_CSI
+  /* Optional: CSI-2 link parameters of a sensor mode, queried by the data
+   * driver.  mode is an entry of sensor->mipi_csi_modes; interval NULL
+   * means mode->interval.
+   */
+
+  CODE int  (*get_mipi_csi_config)(FAR struct imgsensor_s *sensor,
+                                   FAR const imgsensor_mipi_csi_mode_t *mode,
+                                   FAR const imgsensor_interval_t *interval,
+                                   FAR imgsensor_mipi_csi_cfg_t *config);
+#endif
 };
 
 /* Image sensor private data.  This structure only defines the initial fields
@@ -410,6 +470,10 @@ struct imgsensor_s
   FAR const struct v4l2_frmsizeenum *frmsizes;
   size_t frmintervals_num;
   FAR const struct v4l2_frmivalenum *frmintervals;
+#ifdef CONFIG_VIDEO_MIPI_CSI
+  size_t mipi_csi_modes_num;
+  FAR const imgsensor_mipi_csi_mode_t *mipi_csi_modes;
+#endif
 };
 
 #ifdef __cplusplus
