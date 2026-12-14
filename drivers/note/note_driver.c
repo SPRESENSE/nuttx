@@ -41,6 +41,7 @@
 #endif
 #include <nuttx/sched_note.h>
 #include <nuttx/spinlock.h>
+#include <nuttx/streams.h>
 
 #include "note_driver.h"
 #include "sched/sched.h"
@@ -55,8 +56,8 @@
 #  error "Maximum channel number exceeds. "
 #endif
 
-#define note_add(drv, note, notelen)                                         \
-  ((drv)->ops->add(drv, note, notelen))
+#define note_add(drv, note, notelen, noswitches)                             \
+  ((drv)->ops->add(drv, note, notelen, noswitches))
 #define note_start(drv, tcb)                                                 \
   ((drv)->ops->start && ((drv)->ops->start(drv, tcb), true))
 #define note_stop(drv, tcb)                                                  \
@@ -69,14 +70,6 @@
   ((drv)->ops->cpu_start && ((drv)->ops->cpu_start(drv, tcb, cpu), true))
 #define note_cpu_started(drv, tcb)                                           \
   ((drv)->ops->cpu_started && ((drv)->ops->cpu_started(drv, tcb), true))
-#define note_cpu_pause(drv, tcb, cpu)                                        \
-  ((drv)->ops->cpu_pause && ((drv)->ops->cpu_pause(drv, tcb, cpu), true))
-#define note_cpu_paused(drv, tcb)                                            \
-  ((drv)->ops->cpu_paused && ((drv)->ops->cpu_paused(drv, tcb), true))
-#define note_cpu_resume(drv, tcb, cpu)                                       \
-  ((drv)->ops->cpu_resume && ((drv)->ops->cpu_resume(drv, tcb, cpu), true))
-#define note_cpu_resumed(drv, tcb)                                           \
-  ((drv)->ops->cpu_resumed && ((drv)->ops->cpu_resumed(drv, tcb), true))
 #define note_preemption(drv, tcb, locked)                                    \
   ((drv)->ops->preemption && ((drv)->ops->preemption(drv, tcb, locked), true))
 #define note_csection(drv, tcb, enter)                                       \
@@ -602,7 +595,7 @@ static void sched_note_one_taskname(const char *name, pid_t pid)
           note.nsa_cmn.nc_pid = pid;
         }
 
-      note_add(*driver, &note, length);
+      note_add(*driver, &note, length, false);
     }
 }
 #endif
@@ -690,7 +683,7 @@ void sched_note_add(FAR const void *data, size_t len)
 
           /* Add the note to circular buffer */
 
-          note_add(*driver, note, notelen);
+          note_add(*driver, note, notelen, false);
         }
 
       /* The note data from note rpmsg is aligned. When parsing
@@ -784,7 +777,7 @@ void sched_note_start(FAR struct tcb_s *tcb)
 
       /* Add the note to circular buffer */
 
-      note_add(*driver, &note, length);
+      note_add(*driver, &note, length, false);
     }
 }
 
@@ -822,7 +815,7 @@ void sched_note_stop(FAR struct tcb_s *tcb)
 
       /* Add the note to circular buffer */
 
-      note_add(*driver, &note, note.nsp_cmn.nc_length);
+      note_add(*driver, &note, note.nsp_cmn.nc_length, false);
     }
 }
 
@@ -837,7 +830,11 @@ void sched_note_taskname(void)
       ti = (FAR struct note_taskname_info_s *)
             &g_note_taskname.buffer[n];
 
-      sched_note_one_taskname(ti->name, ti->pid);
+      if (ti->pid != INVALID_PROCESS_ID)
+        {
+          sched_note_one_taskname(ti->name, ti->pid);
+        }
+
       n += ti->size;
       if (n >= CONFIG_DRIVERS_NOTE_TASKNAME_BUFSIZE)
         {
@@ -882,7 +879,7 @@ void sched_note_suspend(FAR struct tcb_s *tcb)
 
       /* Add the note to circular buffer */
 
-      note_add(*driver, &note, note.nsu_cmn.nc_length);
+      note_add(*driver, &note, note.nsu_cmn.nc_length, true);
     }
 }
 
@@ -920,7 +917,7 @@ void sched_note_resume(FAR struct tcb_s *tcb)
 
       /* Add the note to circular buffer */
 
-      note_add(*driver, &note, note.nre_cmn.nc_length);
+      note_add(*driver, &note, note.nre_cmn.nc_length, true);
     }
 }
 
@@ -960,7 +957,7 @@ void sched_note_cpu_start(FAR struct tcb_s *tcb, int cpu)
 
       /* Add the note to circular buffer */
 
-      note_add(*driver, &note, note.ncs_cmn.nc_length);
+      note_add(*driver, &note, note.ncs_cmn.nc_length, false);
     }
 }
 
@@ -998,161 +995,7 @@ void sched_note_cpu_started(FAR struct tcb_s *tcb)
 
       /* Add the note to circular buffer */
 
-      note_add(*driver, &note, note.ncs_cmn.nc_length);
-    }
-}
-
-void sched_note_cpu_pause(FAR struct tcb_s *tcb, int cpu)
-{
-  struct note_cpu_pause_s note;
-  FAR struct note_driver_s **driver;
-  bool formatted = false;
-
-  for (driver = g_note_drivers; *driver; driver++)
-    {
-      if (!note_isenabled_type(*driver, NOTE_CPU_PAUSE))
-        {
-          continue;
-        }
-
-      if (note_cpu_pause(*driver, tcb, cpu))
-        {
-          continue;
-        }
-
-      if ((*driver)->ops->add == NULL)
-        {
-          continue;
-        }
-
-      /* Format the note */
-
-      if (!formatted)
-        {
-          formatted = true;
-          note_common(tcb, &note.ncp_cmn, sizeof(struct note_cpu_pause_s),
-                      NOTE_CPU_PAUSE);
-          note.ncp_target = (uint8_t)cpu;
-        }
-
-      /* Add the note to circular buffer */
-
-      note_add(*driver, &note, note.ncp_cmn.nc_length);
-    }
-}
-
-void sched_note_cpu_paused(FAR struct tcb_s *tcb)
-{
-  struct note_cpu_paused_s note;
-  FAR struct note_driver_s **driver;
-  bool formatted = false;
-
-  for (driver = g_note_drivers; *driver; driver++)
-    {
-      if (!note_isenabled_type(*driver, NOTE_CPU_PAUSED))
-        {
-          continue;
-        }
-
-      if (note_cpu_paused(*driver, tcb))
-        {
-          continue;
-        }
-
-      if ((*driver)->ops->add == NULL)
-        {
-          continue;
-        }
-
-      /* Format the note */
-
-      if (!formatted)
-        {
-          formatted = true;
-          note_common(tcb, &note.ncp_cmn, sizeof(struct note_cpu_paused_s),
-                      NOTE_CPU_PAUSED);
-        }
-
-      /* Add the note to circular buffer */
-
-      note_add(*driver, &note, note.ncp_cmn.nc_length);
-    }
-}
-
-void sched_note_cpu_resume(FAR struct tcb_s *tcb, int cpu)
-{
-  struct note_cpu_resume_s note;
-  FAR struct note_driver_s **driver;
-  bool formatted = false;
-
-  for (driver = g_note_drivers; *driver; driver++)
-    {
-      if (!note_isenabled_type(*driver, NOTE_CPU_RESUME))
-        {
-          continue;
-        }
-
-      if (note_cpu_resume(*driver, tcb, cpu))
-        {
-          continue;
-        }
-
-      if ((*driver)->ops->add == NULL)
-        {
-          continue;
-        }
-
-      /* Format the note */
-
-      if (!formatted)
-        {
-          formatted = true;
-          note_common(tcb, &note.ncr_cmn, sizeof(struct note_cpu_resume_s),
-                      NOTE_CPU_RESUME);
-          note.ncr_target = (uint8_t)cpu;
-        }
-
-      /* Add the note to circular buffer */
-
-      note_add(*driver, &note, note.ncr_cmn.nc_length);
-    }
-}
-
-void sched_note_cpu_resumed(FAR struct tcb_s *tcb)
-{
-  struct note_cpu_resumed_s note;
-  FAR struct note_driver_s **driver;
-  bool formatted = false;
-
-  for (driver = g_note_drivers; *driver; driver++)
-    {
-      if (!note_isenabled_type(*driver, NOTE_CPU_RESUMED))
-        {
-          continue;
-        }
-
-      if (note_cpu_resumed(*driver, tcb))
-        {
-          continue;
-        }
-
-      if ((*driver)->ops->add == NULL)
-        {
-          continue;
-        }
-
-      /* Format the note */
-
-      if (!formatted)
-        {
-          formatted = true;
-          note_common(tcb, &note.ncr_cmn, sizeof(struct note_cpu_resumed_s),
-                      NOTE_CPU_RESUMED);
-        }
-
-      /* Add the note to circular buffer */
-
-      note_add(*driver, &note, note.ncr_cmn.nc_length);
+      note_add(*driver, &note, note.ncs_cmn.nc_length, false);
     }
 }
 #endif /* CONFIG_SMP */
@@ -1196,7 +1039,7 @@ void sched_note_preemption(FAR struct tcb_s *tcb, bool locked)
 
       /* Add the note to circular buffer */
 
-      note_add(*driver, &note, note.npr_cmn.nc_length);
+      note_add(*driver, &note, note.npr_cmn.nc_length, true);
     }
 
   spin_unlock_irqrestore_notrace(&g_note_lock, flags);
@@ -1251,7 +1094,7 @@ void sched_note_csection(FAR struct tcb_s *tcb, bool enter)
 
       /* Add the note to circular buffer */
 
-      note_add(*driver, &note, note.ncs_cmn.nc_length);
+      note_add(*driver, &note, note.ncs_cmn.nc_length, true);
     }
 }
 
@@ -1320,7 +1163,7 @@ void sched_note_spinlock(FAR volatile spinlock_t *spinlock,
 
       /* Add the note to circular buffer */
 
-      note_add(*driver, &note, note.nsp_cmn.nc_length);
+      note_add(*driver, &note, note.nsp_cmn.nc_length, true);
     }
 }
 #endif
@@ -1395,7 +1238,7 @@ void sched_note_syscall_enter(int nr, int argc, ...)
 
       /* Add the note to circular buffer */
 
-      note_add(*driver, &note, length);
+      note_add(*driver, &note, length, false);
     }
 
   va_end(ap);
@@ -1440,7 +1283,7 @@ void sched_note_syscall_leave(int nr, uintptr_t result)
 
       /* Add the note to circular buffer */
 
-      note_add(*driver, &note, note.nsc_cmn.nc_length);
+      note_add(*driver, &note, note.nsc_cmn.nc_length, false);
     }
 }
 #endif
@@ -1451,7 +1294,7 @@ void sched_note_irqhandler(int irq, FAR void *handler, bool enter)
   struct note_irqhandler_s note;
   FAR struct note_driver_s **driver;
   bool formatted = false;
-  FAR struct tcb_s *tcb = running_task();
+  FAR struct tcb_s *tcb = enter ? running_task() : this_task();
 
   for (driver = g_note_drivers; *driver; driver++)
     {
@@ -1482,7 +1325,7 @@ void sched_note_irqhandler(int irq, FAR void *handler, bool enter)
 
       /* Add the note to circular buffer */
 
-      note_add(*driver, &note, note.nih_cmn.nc_length);
+      note_add(*driver, &note, note.nih_cmn.nc_length, false);
     }
 }
 
@@ -1529,7 +1372,7 @@ void sched_note_wdog(uint8_t event, FAR void *handler, FAR const void *arg)
 
       /* Add the note to circular buffer */
 
-      note_add(*driver, &note, note.nwd_cmn.nc_length);
+      note_add(*driver, &note, note.nwd_cmn.nc_length, false);
     }
 
   leave_critical_section_notrace(flags);
@@ -1594,7 +1437,7 @@ void sched_note_heap(uint8_t event, FAR void *heap, FAR void *mem,
 
       /* Add the note to circular buffer */
 
-      note_add(*driver, &note, note.nhp_cmn.nc_length);
+      note_add(*driver, &note, note.nhp_cmn.nc_length, false);
     }
 }
 
@@ -1662,7 +1505,7 @@ size_t note_driver_event_ip(FAR struct note_driver_s *driver, uint32_t tag,
 
   /* Add the note to circular buffer */
 
-  note_add(driver, note, length);
+  note_add(driver, note, length, false);
   return length - SIZEOF_NOTE_EVENT(0);
 }
 
@@ -1779,152 +1622,10 @@ void note_driver_vprintf_ip(FAR struct note_driver_s *driver, uint32_t tag,
     }
   else
     {
-      FAR const char *p = fmt;
-      bool infmt = false;
-      char c;
-
-      while ((c = *p++) != '\0')
+      next = lib_bsprintf(note->npt_data, length, fmt, *va);
+      if ((ssize_t)next < 0)
         {
-          if (c != '%' && !infmt)
-            {
-              continue;
-            }
-
-          infmt = true;
-          var = (FAR void *)&note->npt_data[next];
-
-          if (c == 'c' || c == 'd' || c == 'i' || c == 'u' ||
-              c == 'o' || c == 'x' || c == 'X')
-            {
-              if (*(p - 2) == 'j')
-                {
-                  if (next + sizeof(var->im) > length)
-                    {
-                      break;
-                    }
-
-                  var->im = va_arg(*va, intmax_t);
-                  next += sizeof(var->im);
-                }
-              else if (*(p - 2) == 'l' && *(p - 3) == 'l')
-                {
-                  if (next + sizeof(var->ll) > length)
-                    {
-                      break;
-                    }
-
-                  var->ll = va_arg(*va, long long);
-                  next += sizeof(var->ll);
-                }
-              else if (*(p - 2) == 'l')
-                {
-                  if (next + sizeof(var->l) > length)
-                    {
-                      break;
-                    }
-
-                  var->l = va_arg(*va, long);
-                  next += sizeof(var->l);
-                }
-              else if (*(p - 2) == 'z')
-                {
-                  if (next + sizeof(var->sz) > length)
-                    {
-                      break;
-                    }
-
-                  var->sz = va_arg(*va, size_t);
-                  next += sizeof(var->sz);
-                }
-              else if (*(p - 2) == 't')
-                {
-                  if (next + sizeof(var->ptr) > length)
-                    {
-                      break;
-                    }
-
-                  var->ptr = va_arg(*va, ptrdiff_t);
-                  next += sizeof(var->ptr);
-                }
-              else
-                {
-                  if (next + sizeof(var->i) > length)
-                    {
-                      break;
-                    }
-
-                  var->i = va_arg(*va, int);
-                  next += sizeof(var->i);
-                }
-
-              infmt = false;
-            }
-          else if (c == 'e' || c == 'f' || c == 'g' || c == 'a' ||
-                    c == 'A' || c == 'E' || c == 'F' || c == 'G')
-            {
-#ifdef CONFIG_HAVE_DOUBLE
-#  ifdef CONFIG_HAVE_LONG_DOUBLE
-              if (*(p - 2) == 'L')
-                {
-                  if (next + sizeof(var->ld) > length)
-                    {
-                      break;
-                    }
-
-                  var->ld = va_arg(*va, long double);
-                  next += sizeof(var->ld);
-                }
-              else
-#  endif
-                {
-                  if (next + sizeof(var->d) > length)
-                    {
-                      break;
-                    }
-
-                  var->d = va_arg(*va, double);
-                  next += sizeof(var->d);
-                }
-#endif
-
-              infmt = false;
-            }
-          else if (c == '*')
-            {
-              var->i = va_arg(*va, int);
-              next += sizeof(var->i);
-            }
-          else if (c == 's')
-            {
-              size_t len;
-
-              var->s = va_arg(*va, FAR char *);
-              if (var->s == NULL)
-                {
-                  var->s = "(null)";
-                }
-
-              len = strlen(var->s) + 1;
-              if (next + len > length)
-                {
-                  len = length - next;
-                }
-
-              strlcpy(note->npt_data + next, var->s, len);
-              next += len;
-              infmt = false;
-            }
-          else if (c == 'p')
-            {
-              if (next + sizeof(var->p) > length)
-                {
-                  break;
-                }
-
-              var->p = va_arg(*va, FAR void *);
-              next += sizeof(var->p);
-              infmt = false;
-            }
+          return;
         }
     }
 
@@ -1937,7 +1638,7 @@ void note_driver_vprintf_ip(FAR struct note_driver_s *driver, uint32_t tag,
 
   /* Add the note to circular buffer */
 
-  note_add(driver, note, length);
+  note_add(driver, note, length, false);
 }
 
 void note_driver_printf_ip(FAR struct note_driver_s *driver, uint32_t tag,
@@ -1974,7 +1675,7 @@ void sched_note_vprintf_ip(uint32_t tag, uintptr_t ip, FAR const char *fmt,
 
   for (driver = g_note_drivers; *driver; driver++)
     {
-      if (!note_isenabled_dump(*driver, tag, type))
+      if (!note_isenabled_dump(*driver, tag, NOTE_DUMP_PRINTF))
         {
           continue;
         }

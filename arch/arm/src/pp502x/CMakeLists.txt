@@ -24,9 +24,9 @@
 # branch), so it replaces the common head and vector table, and ends in the
 # common entry point without MMU.
 
-get_target_property(NUTTX_SRCS nuttx SOURCES)
-list(FILTER NUTTX_SRCS EXCLUDE REGEX "arm_head\\.S$")
-set_property(TARGET nuttx PROPERTY SOURCES ${NUTTX_SRCS})
+set_source_files_properties(
+  ${CMAKE_CURRENT_LIST_DIR}/../arm_a_r/arm_head.S TARGET_DIRECTORY arch
+  PROPERTIES HEADER_FILE_ONLY TRUE)
 
 # arm_a_r registers the default table later. Do not compile it for this chip.
 set_source_files_properties(
@@ -54,6 +54,14 @@ endif()
 
 if(CONFIG_PP502X_I2C)
   list(APPEND SRCS pp502x_i2c.c)
+endif()
+
+if(CONFIG_PP502X_PWM)
+  list(APPEND SRCS pp502x_pwm.c)
+endif()
+
+if(CONFIG_PP502X_ONESHOT)
+  list(APPEND SRCS pp502x_oneshot.c)
 endif()
 
 target_sources(arch PRIVATE ${SRCS} ../arm/arm_nommuhead.S)

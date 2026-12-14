@@ -39,11 +39,11 @@ list(
   lib_libnoflush.c
   lib_libsnoflush.c
   lib_syslogstream.c
-  lib_syslograwstream.c
   lib_hexdumpstream.c
   lib_base64outstream.c
   lib_fileinstream.c
   lib_fileoutstream.c
+  lib_libbsprintf.c
   lib_libosprintf.c
   lib_libvscanf.c
   lib_libvsprintf.c
@@ -51,6 +51,10 @@ list(
 
 if(NOT CONFIG_STREAM_OUT_BUFFER_SIZE EQUAL 0)
   list(APPEND SRCS lib_bufferedoutstream.c)
+endif()
+
+if(CONFIG_SYSLOG)
+  list(APPEND SRCS lib_syslograwstream.c)
 endif()
 
 if(CONFIG_LIBC_FLOATINGPOINT)

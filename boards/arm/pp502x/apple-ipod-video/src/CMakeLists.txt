@@ -30,6 +30,14 @@ if(CONFIG_APPLE_IPOD_VIDEO_LCD)
   list(APPEND SRCS pp502x_lcd.c)
 endif()
 
+if(CONFIG_PP502X_PWM)
+  list(APPEND SRCS pp502x_pwm.c)
+endif()
+
+if(CONFIG_AUDIO_TONE)
+  list(APPEND SRCS pp502x_tone.c)
+endif()
+
 target_sources(board PRIVATE ${SRCS})
 
 set_property(GLOBAL PROPERTY LD_SCRIPT "${NUTTX_BOARD_DIR}/scripts/ld.script")

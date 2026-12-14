@@ -88,14 +88,17 @@ static void pp502x_i2c_register(int bus)
  * Description:
  *   Called after the OS has initialized, before the init task starts.
  *   Registers the GPIO pins with the GPIO driver, the I2C bus as
- *   /dev/i2c0 and the LCD as /dev/fb0, each when its driver is enabled.
+ *   /dev/i2c0, the LCD as /dev/fb0 and the PWM as /dev/pwm0, each when its
+ *   driver is enabled. With the tone driver the PWM is registered as
+ *   /dev/tone0 instead.
  *
  ****************************************************************************/
 
 #ifdef CONFIG_BOARD_LATE_INITIALIZE
 void board_late_initialize(void)
 {
-#if defined(CONFIG_DEV_GPIO) || defined(HAVE_LCD_FB)
+#if defined(CONFIG_DEV_GPIO) || defined(HAVE_LCD_FB) || \
+    defined(CONFIG_PP502X_PWM) || defined(CONFIG_AUDIO_TONE)
   int ret;
 #endif
 
@@ -116,6 +119,20 @@ void board_late_initialize(void)
   if (ret < 0)
     {
       syslog(LOG_ERR, "Failed to register /dev/fb0: %d\n", ret);
+    }
+#endif
+
+#if defined(CONFIG_AUDIO_TONE)
+  ret = pp502x_tone_setup();
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "ERROR: pp502x_tone_setup() failed: %d\n", ret);
+    }
+#elif defined(CONFIG_PP502X_PWM)
+  ret = pp502x_pwm_setup();
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "ERROR: pp502x_pwm_setup() failed: %d\n", ret);
     }
 #endif
 }
