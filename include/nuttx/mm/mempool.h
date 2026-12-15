@@ -53,7 +53,7 @@
                                     MEMPOOL_RECORD_SIZE, \
                                     MM_ALIGN))
 #else
-#  define MEMPOOL_REALBLOCKSIZE(s) (s)
+#  define MEMPOOL_REALBLOCKSIZE(s) (ALIGN_UP((s), MM_ALIGN))
 #endif
 
 /* Static mempool definition related macros, in which:
@@ -67,12 +67,12 @@
 #define MEMPOOL_DEFINE(name, blksize, prealloc, maxalloc, dynalloc) \
   static char CONCATENATE(name, _buffer) \
   [(prealloc) * MEMPOOL_REALBLOCKSIZE(blksize) + MEMPOOL_HEADER_SIZE] \
-  aligned_data(sizeof(uintptr_t)); \
+  aligned_data(MM_ALIGN); \
   static struct mempool_s name = \
     { \
       CONCATENATE(name, _buffer), \
       MEMPOOL_REALBLOCKSIZE(blksize) * (prealloc) + MEMPOOL_HEADER_SIZE, \
-      (blksize), \
+      ALIGN_UP((blksize), MM_ALIGN), \
       0, \
       MEMPOOL_REALBLOCKSIZE(blksize) * (dynalloc) + MEMPOOL_HEADER_SIZE, \
       (maxalloc), \

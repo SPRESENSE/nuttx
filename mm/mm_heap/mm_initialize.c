@@ -125,6 +125,7 @@ void mm_addregion(FAR struct mm_heap_s *heap, FAR void *heapstart,
   FAR struct mm_freenode_s *node;
   uintptr_t heapbase;
   uintptr_t heapend;
+  bool bypass;
 #if CONFIG_MM_REGIONS > 1
   int idx;
 
@@ -135,7 +136,7 @@ void mm_addregion(FAR struct mm_heap_s *heap, FAR void *heapstart,
       return;
     }
 
-  kasan_bypass(true);
+  bypass = kasan_bypass(true);
 
   idx = heap->mm_nregions;
 
@@ -144,7 +145,7 @@ void mm_addregion(FAR struct mm_heap_s *heap, FAR void *heapstart,
   DEBUGASSERT(idx < CONFIG_MM_REGIONS);
   if (idx >= CONFIG_MM_REGIONS)
     {
-      kasan_bypass(false);
+      kasan_bypass(bypass);
       mm_unlock(heap);
       return;
     }
@@ -159,7 +160,7 @@ void mm_addregion(FAR struct mm_heap_s *heap, FAR void *heapstart,
       return;
     }
 
-  kasan_bypass(true);
+  bypass = kasan_bypass(true);
 #endif
 
 #if defined(CONFIG_MM_SMALL) && !defined(CONFIG_SMALL_MEMORY)
@@ -249,7 +250,7 @@ void mm_addregion(FAR struct mm_heap_s *heap, FAR void *heapstart,
   sched_note_heap_add(heap, heapstart, heapsize,
                       heap->mm_curused);
 
-  kasan_bypass(false);
+  kasan_bypass(bypass);
   mm_unlock(heap);
 }
 
@@ -296,6 +297,9 @@ void mm_initialize_heap(FAR const struct mm_heap_config_s *config,
       heapstart = (FAR char *)heap_adj + sizeof(struct mm_heap_s);
 
       DEBUGASSERT(MM_MIN_CHUNK >= MM_SIZEOF_ALLOCNODE);
+
+      memset(*heap, 0, sizeof(struct mm_heap_s));
+      (*heap)->mm_curused = sizeof(struct mm_heap_s);
     }
   else
     {
@@ -306,12 +310,14 @@ void mm_initialize_heap(FAR const struct mm_heap_config_s *config,
         {
           return;
         }
+
+      memset(*heap, 0, sizeof(struct mm_heap_s));
     }
 
   /* Set up global variables */
 
-  memset(*heap, 0, sizeof(struct mm_heap_s));
   (*heap)->mm_nokasan = config->nokasan;
+  (*heap)->mm_allocheap = config->allocheap;
 
 #ifdef CONFIG_MM_TASK_HEAP
   (*heap)->mm_refs = 1;
@@ -336,7 +342,6 @@ void mm_initialize_heap(FAR const struct mm_heap_config_s *config,
 
   /* Add the initial region of memory to the heap */
 
-  (*heap)->mm_curused = sizeof(struct mm_heap_s);
   mm_addregion(*heap, heapstart, heapsize);
 
 #if defined(CONFIG_FS_PROCFS) && !defined(CONFIG_FS_PROCFS_EXCLUDE_MEMINFO)
@@ -482,4 +487,9 @@ void mm_uninitialize(FAR struct mm_heap_s *heap)
 #ifdef CONFIG_BUILD_KERNEL
   nxmutex_destroy(&heap->mm_brklock);
 #endif
+
+  if (heap->mm_allocheap)
+    {
+      lib_free(heap);
+    }
 }

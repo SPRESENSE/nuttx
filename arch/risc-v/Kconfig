@@ -782,6 +782,26 @@ config ARCH_RV_ISA_ZICSR_ZIFENCEI
 		clang < 17 or GCC < 11.3.0, for which this is not possible or need
 		special treatment.
 
+config ARCH_RV_ISA_ZICFILP
+	bool
+	default n
+	---help---
+		Enable support for the RISC-V Zicfilp (Control Flow Integrity for Indirect Branches)
+		extension. This extension provides hardware support for control flow integrity
+		by implementing branch protection mechanisms. When enabled, the compiler will
+		generate code with control flow protection for indirect branches.
+
+config ARCH_RV_ISA_ZICFISS
+	bool
+	default n
+	select ARCH_HAVE_HW_SHADOWSTACK
+	---help---
+		Enable support for the RISC-V Zicfiss (Control Flow Integrity Shadow Stack)
+		extension. This extension provides hardware support for control flow integrity
+		by implementing shadow stack mechanisms to protect against return-oriented
+		programming (ROP) attacks. When enabled, the compiler will generate code
+		with shadow stack protection for function calls and returns.
+
 config ARCH_RV_EXPERIMENTAL_EXTENSIONS
 	string "LLVM RISC-V Experimental Extensions"
 	default ""
@@ -1270,6 +1290,16 @@ endif
 if ARCH_CHIP_RV32M1
 source "arch/risc-v/src/rv32m1/Kconfig"
 endif
+
+config RISCV_PMU
+	bool "RISC-V PMU driver"
+	default n
+	depends on PERF_EVENTS
+	---help---
+		Enable the RISC-V Performance Monitoring Unit driver.
+		This provides hardware performance counters (mcycle, minstret)
+		via the perf_events framework.
+
 if ARCH_CHIP_QEMU_RV
 source "arch/risc-v/src/qemu-rv/Kconfig"
 endif

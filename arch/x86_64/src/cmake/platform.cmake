@@ -24,7 +24,16 @@ nuttx_collect_extra_flags()
 
 separate_arguments(CMAKE_C_FLAG_ARGS NATIVE_COMMAND ${CMAKE_C_FLAGS})
 
-nuttx_find_toolchain_lib()
+if(CONFIG_ARCH_TOOLCHAIN_CLANG)
+  execute_process(
+    COMMAND ${CMAKE_C_COMPILER} ${CMAKE_C_FLAG_ARGS} ${NUTTX_EXTRA_FLAGS}
+            --print-libgcc-file-name -rtlib=compiler-rt
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    OUTPUT_VARIABLE extra_lib_path)
+  nuttx_add_extra_library(${extra_lib_path})
+else()
+  nuttx_find_toolchain_lib()
+endif()
 
 if(CONFIG_LIBM_TOOLCHAIN)
   nuttx_find_toolchain_lib(libm.a)
@@ -74,7 +83,8 @@ if(CONFIG_ARCH_MULTIBOOT1)
   add_custom_command(
     OUTPUT ${NUTTX_MB1}
     COMMAND
-      ${CMAKE_C_COMPILER} -m32 -no-pie -nostdlib -DNUTTX_BIN='"${NUTTX_BIN}"'
+      ${CMAKE_C_COMPILER} -m32 -no-pie -nostdlib -Wl,-m,elf_i386
+      -DNUTTX_BIN='"${NUTTX_BIN}"'
       -DNUTTX_REALMODE_BIN='"${NUTTX_REALMODE_BIN}"'
       ${NUTTX_DIR}/arch/x86_64/src/common/multiboot1.S -T
       ${NUTTX_DIR}/arch/x86_64/src/common/multiboot1.ld -o ${NUTTX_MB1}

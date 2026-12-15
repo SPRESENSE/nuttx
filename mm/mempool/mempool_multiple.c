@@ -175,7 +175,7 @@ mempool_multiple_alloc_chunk(FAR struct mempool_multiple_s *mpool,
                                                             align);
         }
 
-      while (chunk == NULL || (size_t)((FAR char *)chunk->end - ret) < size)
+      while (chunk == NULL || (FAR char *)chunk->end < ret + size)
         {
           size_t chunksize;
           FAR char *tmp;
@@ -486,9 +486,9 @@ mempool_multiple_init(FAR const char *name,
                 }
               else
                 {
-                  while (i-- >= 1u)
+                  while (i > 0u)
                     {
-                      mempool_deinit(pools + i);
+                      mempool_deinit(pools + --i);
                     }
 
                   free(arg, mpool);
@@ -516,9 +516,9 @@ mempool_multiple_init(FAR const char *name,
                 }
               else
                 {
-                  while (i-- >= 1u)
+                  while (i > 0u)
                     {
-                      mempool_deinit(pools + i);
+                      mempool_deinit(pools + --i);
                     }
 
                   free(arg, mpool);
@@ -735,6 +735,15 @@ FAR void *mempool_multiple_memalign(FAR struct mempool_multiple_s *mpool,
 
   DEBUGASSERT((alignment & (alignment - 1u)) == 0u);
 
+  /* Guard against size + alignment wrapping around, which would select a
+   * pool whose blocks are too small for the caller.
+   */
+
+  if (size > SIZE_MAX - alignment)
+    {
+      return NULL;
+    }
+
   pool = mempool_multiple_find(mpool, size + alignment);
   if (pool != NULL)
     {
@@ -794,8 +803,11 @@ mempool_multiple_mallinfo(FAR struct mempool_multiple_s *mpool)
 
               chunk = (FAR struct mpool_chunk_s *)
                         sq_peek(&mpool->chunk_queue);
-              info.fordblks += (uintptr_t)((FAR char *)chunk->end -
-                                           (FAR char *)chunk->next);
+              if (chunk != NULL)
+                {
+                  info.fordblks += (uintptr_t)((FAR char *)chunk->end -
+                                               (FAR char *)chunk->next);
+                }
             }
 
           nxrmutex_unlock(&mpool->lock);

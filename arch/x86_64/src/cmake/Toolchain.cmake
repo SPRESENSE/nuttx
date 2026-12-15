@@ -27,11 +27,48 @@ set(CMAKE_SYSTEM_VERSION 1)
 
 set(ARCH_SUBDIR intel64)
 
-# host toolchain linker and strip, used for standalone ELF applications;
+# cross-development toolchain selection
+
+if(CONFIG_X86_64_TOOLCHAIN_GNU_NONE)
+  set(CROSSDEV x86_64-none-elf-)
+elseif(CONFIG_WINDOWS_CYGWIN)
+  set(CROSSDEV i486-nuttx-elf-)
+elseif(CONFIG_HOST_MACOS)
+  set(CROSSDEV x86_64-elf-)
+else()
+  set(CROSSDEV)
+endif()
+
 # --strip-unneeded keeps the symbols required for relocation processing
 # (CONFIG_BINFMT_ELF_RELOCATABLE binaries are loaded from ET_REL objects)
-set(CMAKE_LD ld)
-set(CMAKE_STRIP strip --strip-unneeded)
+
+if(CONFIG_ARCH_TOOLCHAIN_CLANG)
+  set(CMAKE_ASM_COMPILER clang)
+  set(CMAKE_C_COMPILER clang)
+  set(CMAKE_CXX_COMPILER clang++)
+  set(CMAKE_PREPROCESSOR clang -E -P -x c)
+  set(CMAKE_STRIP llvm-strip --strip-unneeded)
+  set(CMAKE_OBJCOPY llvm-objcopy)
+  set(CMAKE_OBJDUMP llvm-objdump)
+  set(CMAKE_LINKER ld.lld)
+  set(CMAKE_LD ld.lld)
+  set(CMAKE_AR llvm-ar)
+  set(CMAKE_NM llvm-nm)
+  set(CMAKE_RANLIB llvm-ranlib)
+else()
+  set(CMAKE_C_COMPILER ${CROSSDEV}gcc)
+  set(CMAKE_CXX_COMPILER ${CROSSDEV}g++)
+  set(CMAKE_ASM_COMPILER ${CMAKE_C_COMPILER})
+  set(CMAKE_PREPROCESSOR ${CROSSDEV}gcc -E -P -x c)
+  set(CMAKE_STRIP ${CROSSDEV}strip --strip-unneeded)
+  set(CMAKE_OBJCOPY ${CROSSDEV}objcopy)
+  set(CMAKE_OBJDUMP ${CROSSDEV}objdump)
+  set(CMAKE_LINKER ${CROSSDEV}ld)
+  set(CMAKE_LD ${CROSSDEV}ld)
+  set(CMAKE_AR ${CROSSDEV}ar)
+  set(CMAKE_NM ${CROSSDEV}nm)
+  set(CMAKE_RANLIB ${CROSSDEV}ranlib)
+endif()
 
 # override the ARCHIVE command
 set(CMAKE_ARCHIVE_COMMAND "<CMAKE_AR> rcs <TARGET> <LINK_FLAGS> <OBJECTS>")
@@ -67,6 +104,14 @@ if(CONFIG_FRAME_POINTER)
   add_compile_options(-fno-omit-frame-pointer -fno-optimize-sibling-calls)
 endif()
 
+if(CONFIG_ARCH_INTEL64_DISABLE_CET)
+  add_compile_options(-fcf-protection=none)
+endif()
+
+if(CONFIG_ARCH_INTEL64_DISABLE_VECTORIZE)
+  add_compile_options(-fno-tree-vectorize)
+endif()
+
 if(CONFIG_STACK_CANARIES)
   add_compile_options(${CONFIG_STACK_CANARIES_LEVEL})
 else()
@@ -89,7 +134,11 @@ endif()
 
 if(CONFIG_COVERAGE_ALL)
   if(CONFIG_COVERAGE_SOURCE)
-    add_compile_options(-fprofile-arcs -ftest-coverage -fno-inline)
+    if(CONFIG_ARCH_TOOLCHAIN_GCC)
+      add_compile_options(-fprofile-arcs -ftest-coverage -fno-inline)
+    else()
+      add_compile_options(-fprofile-instr-generate -fcoverage-mapping)
+    endif()
   elseif(CONFIG_COVERAGE_PGO)
     if(CONFIG_ARCH_TOOLCHAIN_CLANG)
       if(EXISTS "${CMAKE_BINARY_DIR}/default.profdata")
@@ -110,6 +159,11 @@ endif()
 
 if(CONFIG_DEBUG_SYMBOLS)
   add_compile_options(${CONFIG_DEBUG_SYMBOLS_LEVEL})
+  # Generate .debug_macro section for GDB macro support (Clang only) Use DWARF
+  # v4 for better readelf compatibility
+  if(CONFIG_ARCH_TOOLCHAIN_CLANG)
+    add_compile_options(-gdwarf-4 -fdebug-macro)
+  endif()
 endif()
 
 if(CONFIG_HOST_LINUX)
@@ -148,6 +202,12 @@ add_compile_options(
   -Wno-attributes
   -Wno-unknown-pragmas
   $<$<COMPILE_LANGUAGE:C>:-Wstrict-prototypes>)
+
+if(CONFIG_ARCH_TOOLCHAIN_CLANG)
+  add_compile_options($<$<COMPILE_LANGUAGE:ASM>:-fno-integrated-as>)
+else()
+  add_compile_options($<$<COMPILE_LANGUAGE:ASM>:-Wa,--divide>)
+endif()
 
 # LLVM target definitions
 set(LLVM_ARCHTYPE "x86_64")
@@ -206,6 +266,10 @@ endif()
 
 if(CONFIG_ARCH_X86_64_SSE4A)
   add_compile_options(-msse4a)
+endif()
+
+if(CONFIG_ARCH_X86_64_FMA)
+  add_compile_options(-mfma)
 endif()
 
 if(CONFIG_ARCH_X86_64_AVX)
@@ -281,7 +345,11 @@ if(CONFIG_MM_KASAN_INSTRUMENT_ALL)
   endif()
 
   foreach(param IN LISTS KASAN_PARAM)
-    add_compile_options("--param=${param}")
+    if(CONFIG_ARCH_TOOLCHAIN_CLANG)
+      add_compile_options($<$<NOT:$<COMPILE_LANGUAGE:ASM>>:-mllvm=-${param}>)
+    else()
+      add_compile_options("--param=${param}")
+    endif()
   endforeach()
 endif()
 
@@ -289,9 +357,12 @@ if(CONFIG_ARCH_TOOLCHAIN_GNU AND NOT CONFIG_ARCH_TOOLCHAIN_CLANG)
   if(NOT GCCVER)
     execute_process(COMMAND ${CMAKE_C_COMPILER} --version
                     OUTPUT_VARIABLE GCC_VERSION_OUTPUT)
-    string(REGEX MATCH "[0-9]+\\.[0-9]+" GCC_VERSION_REGEX
+    string(REGEX MATCH "([0-9]+)\\.[0-9]+" GCC_VERSION_REGEX
                  "${GCC_VERSION_OUTPUT}")
     set(GCCVER ${CMAKE_MATCH_1})
+  endif()
+  if(GCCVER GREATER_EQUAL 12)
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Wno-alloc-size-larger-than>)
   endif()
 endif()
 
