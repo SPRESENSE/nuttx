@@ -416,7 +416,7 @@ void board_crashdump(uintptr_t sp, struct tcb_s *tcb,
    * fault.
    */
 
-  pdump->info.current_regs = (uintptr_t)running_regs();
+  pdump->info.current_regs = (uintptr_t)regs;
 
   /* Save Context */
 
@@ -433,8 +433,7 @@ void board_crashdump(uintptr_t sp, struct tcb_s *tcb,
 #else
       pdump->info.flags |= (REGS_PRESENT | USERSTACK_PRESENT);
 #endif
-      memcpy(pdump->info.regs, running_regs(),
-             sizeof(pdump->info.regs));
+      memcpy(pdump->info.regs, regs, sizeof(pdump->info.regs));
       pdump->info.stacks.user.sp = pdump->info.regs[REG_R13];
     }
   else
@@ -462,6 +461,7 @@ void board_crashdump(uintptr_t sp, struct tcb_s *tcb,
   if ((pdump->info.flags & INTSTACK_PRESENT) != 0)
     {
       stack_word_t *ps = (stack_word_t *) pdump->info.stacks.interrupt.sp;
+
       copy_reverse(pdump->istack, &ps[nitems(pdump->istack) / 2],
                    nitems(pdump->istack));
     }
@@ -484,6 +484,7 @@ void board_crashdump(uintptr_t sp, struct tcb_s *tcb,
   if ((pdump->info.flags & USERSTACK_PRESENT) != 0)
     {
       stack_word_t *ps = (stack_word_t *) pdump->info.stacks.user.sp;
+
       copy_reverse(pdump->ustack, &ps[nitems(pdump->ustack) / 2],
                    nitems(pdump->ustack));
     }

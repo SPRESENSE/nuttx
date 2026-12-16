@@ -26,6 +26,7 @@
 
 #include <ctype.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -40,8 +41,12 @@
  * Pre-processor Definitions
  ****************************************************************************/
 
-#ifndef CONFIG_TXTABLE_DEFAULT_PARTITION_PATH
-#  define CONFIG_TXTABLE_DEFAULT_PARTITION_PATH ""
+#ifdef CONFIG_TXTABLE_DEFAULT_PARTITION_PATH
+#  define TXTABLE_NUM_SRCS 2
+#  define TXTABLE_PATH_LEN PATH_MAX
+#else
+#  define TXTABLE_NUM_SRCS 1
+#  define TXTABLE_PATH_LEN 0
 #endif
 
 #define TXTABLE_MAGIC   "TXTABLE0"
@@ -80,12 +85,13 @@ int parse_txtable_partition(FAR struct partition_state_s *state,
   int ret = OK;
   int i;
   int j;
+  int k;
 
   /* Allocate memory for table of parsed and raw */
 
   part = lib_get_tempbuffer(CONFIG_TXTABLE_PARTITION_MAX_NUM *
                             sizeof(struct partition_s) +
-                            TXTABLE_LENGTH);
+                            TXTABLE_LENGTH + TXTABLE_PATH_LEN);
   if (part == NULL)
     {
       return -ENOMEM;
@@ -99,13 +105,13 @@ int parse_txtable_partition(FAR struct partition_state_s *state,
   blkpererase = state->erasesize / state->blocksize;
   lasteraseblk = state->nblocks - blkpererase;
 
-  for (i = 0; i <= CONFIG_TXTABLE_DEFAULT_PARTITION; i++)
+  for (k = 0; k < TXTABLE_NUM_SRCS; k++)
     {
       token = (FAR char *)(part + CONFIG_TXTABLE_PARTITION_MAX_NUM);
 
       memset(token, 0, TXTABLE_LENGTH);
 
-      if (i == 0)
+      if (k == 0)
         {
           ret = read_partition_block(state, token, lasteraseblk,
                                      blkpererase);
@@ -114,12 +120,47 @@ int parse_txtable_partition(FAR struct partition_state_s *state,
               continue;
             }
         }
+#ifdef CONFIG_TXTABLE_DEFAULT_PARTITION_PATH
       else
         {
           struct file f;
 
-          ret = file_open(&f, CONFIG_TXTABLE_DEFAULT_PARTITION_PATH,
-                          O_RDONLY);
+          if (strstr(CONFIG_TXTABLE_DEFAULT_PARTITION_PATH, "%s") != NULL)
+            {
+              FAR const char *dname;
+              FAR char *fpath;
+
+              if (state->mtd != NULL && state->mtd->name != NULL)
+                {
+                  dname = state->mtd->name;
+                }
+              else if (state->blk != NULL)
+                {
+                  dname = state->blk->i_name;
+                }
+              else
+                {
+                  ret = -EINVAL;
+                  continue;
+                }
+
+              fpath = token + TXTABLE_LENGTH;
+              if (snprintf(fpath, TXTABLE_PATH_LEN,
+                           CONFIG_TXTABLE_DEFAULT_PARTITION_PATH,
+                           dname) >= TXTABLE_PATH_LEN)
+                {
+                  ret = -ENAMETOOLONG;
+                  continue;
+                }
+
+              ret = file_open(&f, fpath, O_RDONLY);
+            }
+          else
+            {
+              ret = file_open(&f, CONFIG_TXTABLE_DEFAULT_PARTITION_PATH,
+                              O_RDONLY);
+            }
+
           if (ret < 0)
             {
               continue;
@@ -132,6 +173,7 @@ int parse_txtable_partition(FAR struct partition_state_s *state,
               continue;
             }
         }
+#endif
 
       /* Parsing data of partition table */
 
@@ -196,19 +238,33 @@ int parse_txtable_partition(FAR struct partition_state_s *state,
             }
           else
             {
-              part[j].nblocks = state->nblocks - part[j].firstblock -
-                                blkpererase;
+              part[j].nblocks = state->nblocks - part[j].firstblock;
+
+              if (k == 0)
+                {
+                  part[j].nblocks -= blkpererase;
+                }
             }
+        }
+
+      if (part[j].firstblock > state->nblocks ||
+          part[j].nblocks > state->nblocks - part[j].firstblock)
+        {
+          ret = -EINVAL;
+          goto out;
         }
 
       /* Reserved for txtable */
 
-      if (j + 1 == i &&
+      if (k == 0 && j + 1 == i &&
           part[j].firstblock + part[j].nblocks > lasteraseblk)
         {
           part[j].nblocks = lasteraseblk - part[j].firstblock;
         }
+    }
 
+  for (j = 0; j < i; j++)
+    {
       /* Notify the caller */
 
       handler(&part[j], arg);
@@ -216,13 +272,15 @@ int parse_txtable_partition(FAR struct partition_state_s *state,
 
   /* Pseudo partition for the last eraseblock */
 
-  strlcpy(part[j].name, "txtable", sizeof(part[j].name));
-  part[j].index      = j;
-  part[j].firstblock = lasteraseblk;
-  part[j].nblocks    = blkpererase;
-  part[j].blocksize  = state->blocksize;
-
-  handler(&part[j], arg);
+  if (k == 0)
+    {
+      strlcpy(part[j].name, "txtable", sizeof(part[j].name));
+      part[j].index      = j;
+      part[j].firstblock = lasteraseblk;
+      part[j].nblocks    = blkpererase;
+      part[j].blocksize  = state->blocksize;
+      handler(&part[j], arg);
+    }
 
 out:
   lib_put_tempbuffer(part);

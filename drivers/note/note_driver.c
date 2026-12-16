@@ -32,9 +32,11 @@
 #include <errno.h>
 #include <time.h>
 
+#include <nuttx/init.h>
 #include <nuttx/irq.h>
 #include <nuttx/sched.h>
 #include <nuttx/clock.h>
+#include <nuttx/timers/clkcnt.h>
 #include <nuttx/note/note_driver.h>
 #ifdef CONFIG_DRIVERS_NOTENET
 #  include <nuttx/note/notenet_driver.h>
@@ -137,10 +139,10 @@ struct note_taskname_s
  * Private Data
  ****************************************************************************/
 
-#ifdef CONFIG_SCHED_INSTRUMENTATION_FILTER
-#ifdef CONFIG_SCHED_INSTRUMENTATION_IRQHANDLER
-static unsigned int g_note_disabled_irq_nest[CPU_SETSIZE];
-#endif
+#if defined(CONFIG_SCHED_INSTRUMENTATION_FILTER) && \
+    defined(CONFIG_SCHED_INSTRUMENTATION_IRQHANDLER)
+static DEFINE_PER_CPU_BSS(unsigned int, g_note_disabled_irq_nest);
+#  define g_note_disabled_irq_nest this_cpu_var(g_note_disabled_irq_nest)
 #endif
 
 FAR static struct note_driver_s *
@@ -174,6 +176,10 @@ static struct note_taskname_s g_note_taskname;
 static spinlock_t g_note_lock;
 #endif
 
+#if CONFIG_DRIVERS_NOTE_CLOCKID >= 0
+static clock_t g_note_perf_offset;
+#endif
+
 /****************************************************************************
  * Private Functions
  ****************************************************************************/
@@ -199,6 +205,8 @@ static void note_common(FAR struct tcb_s *tcb,
                         FAR struct note_common_s *note,
                         uint8_t length, uint8_t type)
 {
+  clock_t perftime;
+
   /* Save all of the common fields */
 
   note->nc_length = length;
@@ -221,7 +229,25 @@ static void note_common(FAR struct tcb_s *tcb,
       note->nc_pid = tcb->pid;
     }
 
-  note->nc_systime = NOTE_PERF_GETTIME();
+  perftime = NOTE_PERF_GETTIME();
+#if CONFIG_DRIVERS_NOTE_CLOCKID >= 0
+  if (g_note_perf_offset == 0 && OSINIT_HW_READY())
+    {
+      struct timespec ts;
+      unsigned long freq;
+
+      clock_gettime(CONFIG_DRIVERS_NOTE_CLOCKID, &ts);
+      freq = perf_getfreq();
+
+      g_note_perf_offset =
+        clkcnt_delta_time2cnt(ts.tv_nsec, freq, NSEC_PER_SEC) +
+        ts.tv_sec * freq - perftime;
+    }
+
+  note->nc_systime = perftime + g_note_perf_offset;
+#else
+  note->nc_systime = perftime;
+#endif
 }
 
 /****************************************************************************
@@ -326,9 +352,7 @@ static inline int note_isenabled_syscall(FAR struct note_driver_s *driver,
   if (up_interrupt_context())
     {
 #ifdef CONFIG_SCHED_INSTRUMENTATION_IRQHANDLER
-      int cpu = this_cpu();
-
-      if (g_note_disabled_irq_nest[cpu] > 0)
+      if (g_note_disabled_irq_nest > 0)
         {
           return false;
         }
@@ -386,15 +410,13 @@ static inline int note_isenabled_irq(FAR struct note_driver_s *driver,
 
   if (NOTE_FILTER_IRQMASK_ISSET(irq, &driver->filter.irq_mask))
     {
-      int cpu = this_cpu();
-
       if (enter)
         {
-          g_note_disabled_irq_nest[cpu]++;
+          g_note_disabled_irq_nest++;
         }
       else
         {
-          g_note_disabled_irq_nest[cpu]--;
+          g_note_disabled_irq_nest--;
         }
 
       return false;
@@ -561,43 +583,6 @@ static void note_record_taskname(pid_t pid, FAR const char *name)
   g_note_taskname.head += ti->size;
 }
 
-/****************************************************************************
- * Name: sched_note_one_taskname
- ****************************************************************************/
-
-static void sched_note_one_taskname(const char *name, pid_t pid)
-{
-  FAR struct note_driver_s **driver;
-  struct note_startalloc_s note;
-  bool formatted = false;
-  unsigned int length;
-
-  for (driver = g_note_drivers; *driver; driver++)
-    {
-      if (!note_isenabled_type(*driver, NOTE_TASKNAME))
-        {
-          continue;
-        }
-
-      if ((*driver)->ops->add == NULL)
-        {
-          continue;
-        }
-
-      if (!formatted)
-        {
-          int namelen = strlen(name);
-
-          strlcpy(note.nsa_name, name, sizeof(note.nsa_name));
-          length = SIZEOF_NOTE_START(namelen + 1);
-          formatted = true;
-          note_common(NULL, &note.nsa_cmn, length, NOTE_TASKNAME);
-          note.nsa_cmn.nc_pid = pid;
-        }
-
-      note_add(*driver, &note, length, false);
-    }
-}
 #endif
 
 /****************************************************************************
@@ -819,11 +804,16 @@ void sched_note_stop(FAR struct tcb_s *tcb)
     }
 }
 
-void sched_note_taskname(void)
+void sched_note_taskname(void (FAR *handler)(FAR const void *,
+                                             size_t, FAR void *),
+                         FAR void *arg)
 {
 #if CONFIG_DRIVERS_NOTE_TASKNAME_BUFSIZE > 0
   FAR struct note_taskname_info_s *ti;
+  struct note_startalloc_s note;
   int n = g_note_taskname.tail;
+  size_t length;
+  int namelen;
 
   while (n != g_note_taskname.head)
     {
@@ -832,7 +822,12 @@ void sched_note_taskname(void)
 
       if (ti->pid != INVALID_PROCESS_ID)
         {
-          sched_note_one_taskname(ti->name, ti->pid);
+          namelen = strlen(ti->name);
+          strlcpy(note.nsa_name, ti->name, sizeof(note.nsa_name));
+          length = SIZEOF_NOTE_START(namelen + 1);
+          note_common(NULL, &note.nsa_cmn, length, NOTE_TASKNAME);
+          note.nsa_cmn.nc_pid = ti->pid;
+          handler((FAR struct note_common_s *)&note, length, arg);
         }
 
       n += ti->size;
@@ -1318,7 +1313,6 @@ void sched_note_irqhandler(int irq, FAR void *handler, bool enter)
           formatted = true;
           note_common(tcb, &note.nih_cmn, sizeof(struct note_irqhandler_s),
                       enter ? NOTE_IRQ_ENTER : NOTE_IRQ_LEAVE);
-          DEBUGASSERT(irq <= NR_IRQS);
           note.nih_irq = irq;
           note.nih_handler = (uintptr_t)handler;
         }

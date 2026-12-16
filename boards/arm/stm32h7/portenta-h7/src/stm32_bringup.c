@@ -201,6 +201,50 @@ int stm32_bringup(void)
     }
 #endif
 
+#if defined(CONFIG_STM32_I2C1) && defined(CONFIG_DEV_ATECC608)
+  ret = stm32_atecc608_initialize();
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "ERROR: stm32_atecc608_initialize() failed: %d\n",
+             ret);
+    }
+#endif
+
+#if defined(CONFIG_STM32_I2C1) && \
+    (defined(CONFIG_MAX1726X) || defined(CONFIG_PF1550))
+  ret = stm32_battery_initialize();
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "ERROR: stm32_battery_initialize() failed: %d\n",
+             ret);
+    }
+#endif
+
+#if defined(CONFIG_STM32_QSPI) && defined(CONFIG_MTD_MX25RXX)
+  ret = stm32_mx25_initialize();
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "ERROR: stm32_mx25_initialize() failed: %d\n", ret);
+    }
+#endif
+
+#ifdef CONFIG_IEEE80211_BROADCOM_FULLMAC_SDIO
+  ret = stm32_wlan_initialize();
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "ERROR: stm32_wlan_initialize() failed: %d\n", ret);
+    }
+#endif
+
+#ifdef CONFIG_BLUETOOTH_BCM4343X
+  ret = stm32_bluetooth_initialize();
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "ERROR: stm32_bluetooth_initialize() failed: %d\n",
+             ret);
+    }
+#endif
+
 #ifdef CONFIG_FS_PROCFS
   /* Mount the procfs file system */
 

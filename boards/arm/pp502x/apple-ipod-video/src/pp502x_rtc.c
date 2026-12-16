@@ -1,5 +1,5 @@
 /****************************************************************************
- * libs/libc/pwd/lib_pwd_globals.c
+ * boards/arm/pp502x/apple-ipod-video/src/pp502x_rtc.c
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -26,19 +26,77 @@
 
 #include <nuttx/config.h>
 
-#include "pwd/lib_pwd.h"
+#include <errno.h>
+#include <syslog.h>
+#include <time.h>
 
-/****************************************************************************
- * Public Data
- ****************************************************************************/
+#include <nuttx/arch.h>
+#include <nuttx/clock.h>
+#include <nuttx/i2c/i2c_master.h>
+#include <nuttx/timers/pcf50605_rtc.h>
 
-/* Data for non-reentrant group functions */
-
-int g_passwd_index;
-struct passwd g_passwd;
-struct spwd g_spwd;
-char g_passwd_buffer[CONFIG_LIBC_PASSWD_LINESIZE];
+#include "apple_ipod_video.h"
+#include "pp502x_i2c.h"
 
 /****************************************************************************
  * Public Functions
  ****************************************************************************/
+
+/****************************************************************************
+ * Name: up_rtc_initialize
+ *
+ * Description:
+ *   Called by clock_initialize() before the I2C bus exists.  The chip has
+ *   no RTC of its own; the RTC of the power management unit is bound by
+ *   pp502x_rtc_initialize().
+ *
+ ****************************************************************************/
+
+int up_rtc_initialize(void)
+{
+  return OK;
+}
+
+/****************************************************************************
+ * Name: pp502x_rtc_initialize
+ ****************************************************************************/
+
+#ifdef CONFIG_PP502X_I2C
+int pp502x_rtc_initialize(void)
+{
+  struct i2c_master_s *i2c;
+  struct timespec ts;
+  struct tm tm;
+  int ret;
+
+  i2c = pp502x_i2cbus_initialize(0);
+  if (i2c == NULL)
+    {
+      return -ENODEV;
+    }
+
+  ret = pcf50605_rtc_initialize(i2c);
+  if (ret < 0)
+    {
+      pp502x_i2cbus_uninitialize(i2c);
+      return ret;
+    }
+
+  /* Read here: clock_synchronize(NULL) reads the RTC with interrupts off,
+   * where the I2C timeout cannot run.
+   */
+
+  ret = up_rtc_getdatetime(&tm);
+  if (ret < 0)
+    {
+      syslog(LOG_WARNING, "RTC holds no valid time (%d); set it with "
+             "date -s\n", ret);
+      return OK;
+    }
+
+  ts.tv_sec  = timegm(&tm);
+  ts.tv_nsec = 0;
+  clock_synchronize(&ts);
+  return OK;
+}
+#endif

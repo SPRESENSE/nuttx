@@ -27,6 +27,7 @@
 #include <nuttx/config.h>
 
 #include <assert.h>
+#include <sys/param.h>
 
 #include <nuttx/arch.h>
 #include <nuttx/mm/mm.h>
@@ -87,6 +88,19 @@
 void umm_initialize(FAR void *heap_start, size_t heap_size)
 {
   struct mm_heap_config_s config;
+#if !defined(CONFIG_BUILD_KERNEL) && defined(CONFIG_MM_POOL_PARAM)
+  /* Array of mm_pool_config_s, indexed by this_cpu().
+   * Each element is wrapped in {}. npools=0 means no pool for that CPU.
+   * CPUs beyond the array size pass NULL to skip pool initialization.
+   */
+
+  const struct mm_pool_config_s pool_configs[] =
+    {
+      CONFIG_MM_POOL_PARAM
+    };
+
+  unsigned int cpu = this_cpu();
+#endif
 
   memset(&config, 0, sizeof(config));
   config.start = heap_start;
@@ -96,7 +110,12 @@ void umm_initialize(FAR void *heap_start, size_t heap_size)
   mm_initialize_pool(&config, NULL, &USR_HEAP);
 #else
   config.name = "Umem";
+#  ifdef CONFIG_MM_POOL_PARAM
+  DEBUGASSERT(cpu < nitems(pool_configs));
+  mm_initialize_pool(&config, &pool_configs[cpu], &USR_HEAP);
+#  else
   mm_initialize_pool(&config, NULL, &USR_HEAP);
+#  endif
 #endif
 }
 

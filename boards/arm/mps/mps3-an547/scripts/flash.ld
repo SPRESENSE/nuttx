@@ -24,9 +24,13 @@
 
 MEMORY
 {
-  flash (rx)  : ORIGIN = 0x00000000, LENGTH = 512K
-  sram1 (rwx) : ORIGIN = 0x01000000, LENGTH = 2M
-  sram2 (rwx) : ORIGIN = 0x22000000, LENGTH = 2M
+  bootm (rx)  : ORIGIN = 0x00000000, LENGTH = 1K
+  flash (rx)  : ORIGIN = 0x01000000, LENGTH = 2M
+  sram1 (rwx) : ORIGIN = 0x21000000, LENGTH = 4M
+
+#ifdef CONFIG_MM_KASAN_GLOBAL
+  empty (rwx) : ORIGIN = 0x01200000, LENGTH = 2M
+#endif
 }
 
 OUTPUT_ARCH(arm)
@@ -35,11 +39,14 @@ ENTRY(__start)
 
 SECTIONS
 {
+    .vectors : {
+#ifndef CONFIG_BUILD_PIC /* We need change vectors use pic */
+        KEEP(*(.vectors))
+#endif
+    } > bootm
+
     .text : {
         _stext = ABSOLUTE(.);
-#ifndef CONFIG_BUILD_PIC /* We need change vectors use pic */
-        *(.vectors)
-#endif
         *(.text .text.*)
         *(.fixup)
         *(.gnu.warning)
@@ -58,6 +65,19 @@ SECTIONS
         KEEP(*(.init_array EXCLUDE_FILE(*crtbegin.o *crtbegin?.o *crtend.o *crtend?.o) .ctors))
         _einit = ABSOLUTE(.);
     } > flash
+
+#ifdef CONFIG_MM_KASAN_GLOBAL
+    .kasan.unused : {
+        *(.data..LASANLOC*)
+    } > empty
+    .kasan.global : {
+        KEEP (*(.data..LASAN0))
+        KEEP (*(.data.rel.local..LASAN0))
+    } > empty
+    .kasan.shadows : {
+        *(.kasan.shadows)
+    } > flash
+#endif
 
     __llvm_prf_names : {
         __start__llvm_prf_names = .;
@@ -87,7 +107,7 @@ SECTIONS
         _etbss = ABSOLUTE(.);
     } > flash
 
-    _eronly = ABSOLUTE(.);
+    _eronly = LOADADDR(.data);
 
     /* The RAM vector table (if present) should lie at the beginning of SRAM */
 
@@ -132,7 +152,11 @@ SECTIONS
         *(.bss .bss.*)
         *(.gnu.linkonce.b.*)
         *(COMMON)
+#ifdef CONFIG_TLS_ALIGNED
+        . = ALIGN(1 << CONFIG_TLS_LOG2_MAXSTACK);
+#else
         . = ALIGN(8);
+#endif
         _ebss = ABSOLUTE(.);
     } > sram1
 

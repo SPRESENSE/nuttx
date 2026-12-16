@@ -125,6 +125,7 @@
 #define MAC802154IOC_MLME_DPS_REQUEST          _MAC802154IOC(0x000d)
 #define MAC802154IOC_MLME_SOUNDING_REQUEST     _MAC802154IOC(0x000e)
 #define MAC802154IOC_MLME_CALIBRATE_REQUEST    _MAC802154IOC(0x000f)
+#define MAC802154IOC_MCPS_PURGE_REQUEST        _MAC802154IOC(0x0010)
 
 /* Non-standard MAC ioctl calls */
 
@@ -452,6 +453,16 @@ enum ieee802154_cmdid_e
   IEEE802154_CMD_BEACON_REQ,
   IEEE802154_CMD_COORD_REALIGN,
   IEEE802154_CMD_GTS_REQ,
+};
+
+/* Disassociation reasons (IEEE 802.15.4-2003 7.3.1.3.2) */
+
+enum ieee802154_disassoc_reason_e
+{
+  IEEE802154_DISASSOC_COORD_LEAVE  = 0x01,  /* The coordinator wishes the
+                                             * device to leave the PAN */
+  IEEE802154_DISASSOC_DEVICE_LEAVE = 0x02,  /* The device wishes to leave
+                                             * the PAN */
 };
 
 enum ieee802154_devmode_e
@@ -1054,9 +1065,9 @@ struct ieee802154_disassoc_req_s
 
   struct ieee802154_addr_s dev_addr;
 
-  /* Reason for the disassosiation */
+  /* Reason for the disassociation */
 
-  enum ieee802154_status_e disassoc_reason;
+  enum ieee802154_disassoc_reason_e disassoc_reason;
 
   uint8_t tx_indirect;        /* 0=Send Direct, 1=Send Indirect */
 
@@ -1085,9 +1096,9 @@ struct ieee802154_disassoc_ind_s
 
   struct ieee802154_addr_s dev_addr;
 
-  /* Reason for the disassosiation */
+  /* Reason for the disassociation */
 
-  enum ieee802154_status_e disassoc_reason;
+  enum ieee802154_disassoc_reason_e disassoc_reason;
 
 #ifdef CONFIG_IEEE802154_SECURITY
   /* Security information if enabled */
@@ -1689,6 +1700,7 @@ union ieee802154_macarg_u
                                                 /* MAC802154IOC_MLME_DPS_REQUEST */
                                                 /* MAC802154IOC_MLME_SOUNDING_REQUEST */
                                                 /* MAC802154IOC_MLME_CALIBRATE_REQUEST */
+  struct ieee802154_purge_req_s    purgereq;    /* MAC802154IOC_MCPS_PURGE_REQUEST */
 
   struct sigevent                  event;       /* MAC802154IOC_NOTIFY_REGISTER */
   struct ieee802154_primitive_s    primitive;   /* MAC802154IOC_GET_EVENT */

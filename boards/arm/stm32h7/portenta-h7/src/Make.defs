@@ -66,6 +66,53 @@ CSRCS += stm32_pcf8563.c
 endif
 endif
 
+ifeq ($(CONFIG_STM32_I2C1),y)
+ifeq ($(CONFIG_DEV_ATECC608),y)
+CSRCS += stm32_atecc608.c
+endif
+endif
+
+ifeq ($(CONFIG_STM32_I2C1),y)
+ifneq ($(CONFIG_MAX1726X)$(CONFIG_PF1550),)
+CSRCS += stm32_battery.c
+endif
+endif
+
+ifeq ($(CONFIG_STM32_QSPI),y)
+ifeq ($(CONFIG_MTD_MX25RXX),y)
+CSRCS += stm32_mx25.c
+endif
+endif
+
+ifeq ($(CONFIG_IEEE80211_BROADCOM_FULLMAC_SDIO),y)
+CSRCS += stm32_wlan.c
+
+# CYW4343W firmware and CLM blob provided by the user
+
+WLAN_FW  = $(patsubst "%",%,$(CONFIG_PORTENTAH7_WLAN_FIRMWARE))
+WLAN_CLM = $(patsubst "%",%,$(CONFIG_PORTENTAH7_WLAN_CLM))
+
+ifneq ($(wildcard $(WLAN_FW)),)
+ifneq ($(wildcard $(WLAN_CLM)),)
+stm32_wlan$(OBJEXT): $(WLAN_FW) $(WLAN_CLM)
+CFLAGS += -DPORTENTA_WLAN_FW_FILE=$(WLAN_FW) -DPORTENTA_WLAN_CLM_FILE=$(WLAN_CLM)
+endif
+endif
+endif
+
+ifeq ($(CONFIG_BLUETOOTH_BCM4343X),y)
+CSRCS += stm32_bluetooth.c
+
+# CYW4343W Bluetooth patch provided by the user
+
+BT_FW = $(patsubst "%",%,$(CONFIG_PORTENTAH7_BT_FIRMWARE))
+
+ifneq ($(wildcard $(BT_FW)),)
+stm32_bluetooth$(OBJEXT): $(BT_FW)
+CFLAGS += -DPORTENTA_BT_FW_FILE=$(BT_FW)
+endif
+endif
+
 DEPPATH += --dep-path board
 VPATH += :board
 CFLAGS += ${INCDIR_PREFIX}$(TOPDIR)$(DELIM)arch$(DELIM)$(CONFIG_ARCH)$(DELIM)src$(DELIM)board$(DELIM)board

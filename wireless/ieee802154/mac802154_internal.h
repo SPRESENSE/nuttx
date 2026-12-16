@@ -136,6 +136,7 @@ struct ieee802154_privmac_s
   uint8_t npandesc;
   struct ieee802154_pandesc_s pandescs[MAC802154_NPANDESC];
   uint8_t panidbeforescan[IEEE802154_PANIDSIZE];
+  uint8_t chanbeforescan;
   struct ieee802154_scan_req_s currscan;
   uint32_t scansymdur;
 
@@ -314,6 +315,9 @@ struct ieee802154_privmac_s
 int  mac802154_txdesc_alloc(FAR struct ieee802154_privmac_s *priv,
                             FAR struct ieee802154_txdesc_s **txdesc);
 
+int  mac802154_txdesc_tryalloc(FAR struct ieee802154_privmac_s *priv,
+                               FAR struct ieee802154_txdesc_s **txdesc);
+
 void mac802154_setupindirect(FAR struct ieee802154_privmac_s *priv,
                              FAR struct ieee802154_txdesc_s *txdesc);
 
@@ -329,6 +333,9 @@ int  mac802154_mhrlen(enum ieee802154_addrmode_e dmode,
 
 void mac802154_notify(FAR struct ieee802154_privmac_s *priv,
                       FAR struct ieee802154_primitive_s *primitive);
+
+bool mac802154_iscoord(FAR struct ieee802154_privmac_s *priv,
+                       FAR const struct ieee802154_addr_s *addr);
 
 /****************************************************************************
  * Helper Macros/Inline Functions
@@ -355,14 +362,22 @@ void mac802154_notify(FAR struct ieee802154_privmac_s *priv,
  * be sent in reverse-canonical form.
  */
 
-#define mac802154_puteaddr(iob, eaddr) \
+#define mac802154_copyeaddr(dst, eaddr) \
   do \
     { \
       int index; \
-      for (index = IEEE802154_EADDRSIZE - 1; index >= 0; index--) \
+      for (index = 0; index < IEEE802154_EADDRSIZE; index++) \
         { \
-          iob->io_data[iob->io_len++] = eaddr[index]; \
+          (dst)[index] = (eaddr)[IEEE802154_EADDRSIZE - 1 - index]; \
         } \
+    } \
+  while(0)
+
+#define mac802154_puteaddr(iob, eaddr) \
+  do \
+    { \
+      mac802154_copyeaddr(&iob->io_data[iob->io_len], eaddr); \
+      iob->io_len += IEEE802154_EADDRSIZE; \
     } \
   while(0)
 
@@ -759,6 +774,20 @@ mac802154_setcoordaddr(FAR struct ieee802154_privmac_s *priv,
                        (FAR const union ieee802154_attr_u *)addr->eaddr);
   priv->radio->setattr(priv->radio, IEEE802154_ATTR_MAC_COORD_SADDR,
                        (FAR const union ieee802154_attr_u *)addr->saddr);
+}
+
+/* Remove the PAN and coordinator addresses, the extended address stays */
+
+static inline void
+mac802154_resetpanaddr(FAR struct ieee802154_privmac_s *priv)
+{
+  priv->addr.mode = IEEE802154_ADDRMODE_EXTENDED;
+  mac802154_setsaddr(priv, IEEE802154_SADDR_UNSPEC);
+  mac802154_setpanid(priv, IEEE802154_PANID_UNSPEC);
+
+  priv->pandesc.coordaddr.mode = IEEE802154_ADDRMODE_NONE;
+  mac802154_setcoordeaddr(priv, IEEE802154_EADDR_UNSPEC);
+  mac802154_setcoordsaddr(priv, IEEE802154_SADDR_UNSPEC);
 }
 
 static inline void

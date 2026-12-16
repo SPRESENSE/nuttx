@@ -79,6 +79,26 @@
 #define GPIO_ETH_RESET     (GPIO_OUTPUT | GPIO_PUSHPULL | GPIO_SPEED_50MHz | \
                             GPIO_OUTPUT_SET | GPIO_PORTJ | GPIO_PIN15)
 
+/* Murata 1DX (CYW4343W) WLAN, WL_REG_ON high = on */
+
+#define GPIO_WLAN_REG_ON   (GPIO_OUTPUT | GPIO_PUSHPULL | GPIO_SPEED_2MHz | \
+                            GPIO_OUTPUT_CLEAR | GPIO_PORTJ | GPIO_PIN1)
+
+/* MX25L12833F QSPI NOR flash MTD device */
+
+#define PORTENTAH7_MX25_PATH  "/dev/mx25"
+
+/* Murata 1DX (CYW4343W) Bluetooth, BT_REG_ON high = on */
+
+#define GPIO_BT_REG_ON     (GPIO_OUTPUT | GPIO_PUSHPULL | GPIO_SPEED_2MHz | \
+                            GPIO_OUTPUT_CLEAR | GPIO_PORTJ | GPIO_PIN12)
+#define GPIO_BT_DEV_WAKE   (GPIO_OUTPUT | GPIO_PUSHPULL | GPIO_SPEED_2MHz | \
+                            GPIO_OUTPUT_CLEAR | GPIO_PORTJ | GPIO_PIN14)
+#define GPIO_BT_HOST_WAKE  (GPIO_INPUT | GPIO_FLOAT | GPIO_PORTJ | GPIO_PIN13)
+
+#define SDIO_WLAN0_SLOTNO  0  /* SDMMC1 */
+#define SDIO_WLAN0_MINOR   0
+
 #ifdef CONFIG_PORTENTAH7_MACHINE_CONTROL
 
 /* Portenta Machine Control carrier *****************************************/
@@ -191,6 +211,67 @@
  ****************************************************************************/
 
 int stm32_bringup(void);
+
+/****************************************************************************
+ * Name: stm32_wlan_initialize
+ *
+ * Description:
+ *   Initialize the Murata 1DX WLAN on SDMMC1.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_IEEE80211_BROADCOM_FULLMAC_SDIO
+int stm32_wlan_initialize(void);
+#endif
+
+/****************************************************************************
+ * Name: stm32_mx25_initialize
+ *
+ * Description:
+ *   Register the QSPI NOR flash as an MTD device.
+ *
+ ****************************************************************************/
+
+#if defined(CONFIG_STM32_QSPI) && defined(CONFIG_MTD_MX25RXX)
+int stm32_mx25_initialize(void);
+#endif
+
+/****************************************************************************
+ * Name: stm32_battery_initialize
+ *
+ * Description:
+ *   Register the PF1550 charger and the MAX17262 fuel gauge.
+ *
+ ****************************************************************************/
+
+#if defined(CONFIG_STM32_I2C1) && \
+    (defined(CONFIG_MAX1726X) || defined(CONFIG_PF1550))
+int stm32_battery_initialize(void);
+#endif
+
+/****************************************************************************
+ * Name: stm32_atecc608_initialize
+ *
+ * Description:
+ *   Register the ATECC608 secure element.
+ *
+ ****************************************************************************/
+
+#if defined(CONFIG_STM32_I2C1) && defined(CONFIG_DEV_ATECC608)
+int stm32_atecc608_initialize(void);
+#endif
+
+/****************************************************************************
+ * Name: stm32_bluetooth_initialize
+ *
+ * Description:
+ *   Power on the Murata 1DX Bluetooth and register the HCI UART.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_BLUETOOTH_BCM4343X
+int stm32_bluetooth_initialize(void);
+#endif
 
 /****************************************************************************
  * Name: stm32_gpio_initialize

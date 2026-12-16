@@ -40,6 +40,7 @@
 #include "mac802154.h"
 #include "mac802154_internal.h"
 #include "mac802154_assoc.h"
+#include "mac802154_disassoc.h"
 #include "mac802154_scan.h"
 #include "mac802154_data.h"
 #include "mac802154_poll.h"
@@ -119,6 +120,12 @@ static void mac802154_rxdataframe(FAR struct ieee802154_privmac_s *priv,
                                   FAR struct ieee802154_data_ind_s *ind);
 static void mac802154_rxbeaconframe(FAR struct ieee802154_privmac_s *priv,
                                     FAR struct ieee802154_data_ind_s *ind);
+static bool mac802154_isextractsrc(FAR struct ieee802154_privmac_s *priv,
+                                   FAR const struct ieee802154_addr_s *src);
+static void mac802154_rxcmdextract(FAR struct ieee802154_privmac_s *priv,
+                                   FAR struct ieee802154_data_ind_s *ind);
+static void mac802154_extractdone(FAR struct ieee802154_privmac_s *priv,
+                                  enum ieee802154_status_e status);
 
 static void mac802154_notify_worker(FAR void *arg);
 
@@ -159,6 +166,40 @@ static void mac802154_resetqueues(FAR struct ieee802154_privmac_s *priv)
 }
 
 /****************************************************************************
+ * Name: mac802154_txdesc_take
+ *
+ * Description:
+ *   Unlink a tx descriptor reserved from txdesc_sem and allocate its data
+ *   confirmation primitive.
+ *
+ * Assumptions:
+ *   priv MAC struct is locked when calling.
+ *
+ ****************************************************************************/
+
+static void mac802154_txdesc_take(FAR struct ieee802154_privmac_s *priv,
+                                  FAR struct ieee802154_txdesc_s **txdesc)
+{
+  FAR struct ieee802154_primitive_s *primitive;
+
+  *txdesc =
+    (FAR struct ieee802154_txdesc_s *)sq_remfirst(&priv->txdesc_queue);
+
+  /* The primitive for the data confirmation is allocated together with the
+   * tx descriptor, but not freed together.
+   */
+
+  primitive = ieee802154_primitive_allocate();
+
+  (*txdesc)->purgetime = 0;
+  (*txdesc)->retrycount = priv->maxretries;
+  (*txdesc)->indirect = false;
+  (*txdesc)->internal = false;
+
+  (*txdesc)->conf = &primitive->u.dataconf;
+}
+
+/****************************************************************************
  * Name: mac802154_txdesc_pool
  *
  * Description:
@@ -180,7 +221,6 @@ int mac802154_txdesc_alloc(FAR struct ieee802154_privmac_s *priv,
                            FAR struct ieee802154_txdesc_s **txdesc)
 {
   int ret;
-  FAR struct ieee802154_primitive_s *primitive;
 
   /* Try and take a count from the semaphore.  If this succeeds, we have
    * "reserved" the structure, but still need to unlink it from the free
@@ -189,12 +229,7 @@ int mac802154_txdesc_alloc(FAR struct ieee802154_privmac_s *priv,
    */
 
   ret = nxsem_trywait(&priv->txdesc_sem);
-  if (ret == OK)
-    {
-      *txdesc =
-        (FAR struct ieee802154_txdesc_s *)sq_remfirst(&priv->txdesc_queue);
-    }
-  else
+  if (ret < 0)
     {
       /* Unlock MAC so that other work can be done to free a notification */
 
@@ -227,27 +262,37 @@ int mac802154_txdesc_alloc(FAR struct ieee802154_privmac_s *priv,
           nxsem_post(&priv->txdesc_sem);
           return ret;
         }
-
-      /* We can now safely unlink the next structure from the free list */
-
-      *txdesc =
-        (FAR struct ieee802154_txdesc_s *)sq_remfirst(&priv->txdesc_queue);
     }
 
-  /* We have now successfully allocated the tx descriptor.  Now we need to
-   * allocate the primitive for the data confirmation that gets passed along
-   * with the tx descriptor. These are allocated together, but not freed
-   * together.
-   */
+  mac802154_txdesc_take(priv, txdesc);
+  return OK;
+}
 
-  primitive = ieee802154_primitive_allocate();
+/****************************************************************************
+ * Name: mac802154_txdesc_tryalloc
+ *
+ * Description:
+ *   Allocate a tx descriptor like mac802154_txdesc_alloc() without waiting
+ *   and without releasing the MAC.  Used by the work queue handlers, which
+ *   would otherwise wait for the TX done worker to free a descriptor.
+ *
+ * Returned Value:
+ *   OK, or -EAGAIN if no tx descriptor is free.
+ *
+ * Assumptions:
+ *   priv MAC struct is locked when calling.
+ *
+ ****************************************************************************/
 
-  (*txdesc)->purgetime = 0;
-  (*txdesc)->retrycount = priv->maxretries;
-  (*txdesc)->indirect = false;
-  (*txdesc)->internal = false;
+int mac802154_txdesc_tryalloc(FAR struct ieee802154_privmac_s *priv,
+                              FAR struct ieee802154_txdesc_s **txdesc)
+{
+  if (nxsem_trywait(&priv->txdesc_sem) < 0)
+    {
+      return -EAGAIN;
+    }
 
-  (*txdesc)->conf = &primitive->u.dataconf;
+  mac802154_txdesc_take(priv, txdesc);
   return OK;
 }
 
@@ -391,6 +436,34 @@ void mac802154_notify(FAR struct ieee802154_privmac_s *priv,
       work_queue(LPWORK, &priv->notifwork, mac802154_notify_worker,
                  (FAR void *)priv, 0);
     }
+}
+
+/****************************************************************************
+ * Name: mac802154_iscoord
+ *
+ * Description:
+ *   Check if an address is macCoordShortAddress or macCoordExtendedAddress.
+ *
+ * Assumptions:
+ *   Called with the MAC locked.
+ *
+ ****************************************************************************/
+
+bool mac802154_iscoord(FAR struct ieee802154_privmac_s *priv,
+                       FAR const struct ieee802154_addr_s *addr)
+{
+  if (addr->mode == IEEE802154_ADDRMODE_SHORT)
+    {
+      return IEEE802154_SADDRCMP(addr->saddr,
+                                 priv->pandesc.coordaddr.saddr);
+    }
+  else if (addr->mode == IEEE802154_ADDRMODE_EXTENDED)
+    {
+      return IEEE802154_EADDRCMP(addr->eaddr,
+                                 priv->pandesc.coordaddr.eaddr);
+    }
+
+  return false;
 }
 
 /****************************************************************************
@@ -566,8 +639,8 @@ void mac802154_updatebeacon(FAR struct ieee802154_privmac_s *priv)
     }
   else
     {
-      IEEE802154_EADDRCOPY(&beacon->bf_data[beacon->bf_len],
-                           priv->addr.eaddr);
+      mac802154_copyeaddr(&beacon->bf_data[beacon->bf_len],
+                          priv->addr.eaddr);
       beacon->bf_len += IEEE802154_EADDRSIZE;
     }
 
@@ -626,8 +699,8 @@ void mac802154_updatebeacon(FAR struct ieee802154_privmac_s *priv)
       else if (txdesc->destaddr.mode == IEEE802154_ADDRMODE_EXTENDED)
         {
           pendeaddr++;
-          IEEE802154_EADDRCOPY(&beacon->bf_data[beacon->bf_len],
-                               txdesc->destaddr.eaddr);
+          mac802154_copyeaddr(&beacon->bf_data[beacon->bf_len],
+                              txdesc->destaddr.eaddr);
           beacon->bf_len += IEEE802154_EADDRSIZE;
         }
 
@@ -833,7 +906,9 @@ static void mac802154_purge_worker(FAR void *arg)
 
           sq_remfirst(&priv->indirect_queue);
 
-          /* A purged data frame is confirmed with TRANSACTION_EXPIRED */
+          /* A purged data frame or disassociation is confirmed with
+           * TRANSACTION_EXPIRED
+           */
 
           if (txdesc->frametype == IEEE802154_FRAME_DATA)
             {
@@ -841,6 +916,12 @@ static void mac802154_purge_worker(FAR void *arg)
               primitive = mac802154_txdesc_takeconf(txdesc);
               primitive->type = IEEE802154_PRIMITIVE_CONF_DATA;
               mac802154_notify(priv, primitive);
+            }
+          else if (txdesc->frametype == IEEE802154_FRAME_COMMAND &&
+                   mac802154_txcmdid(txdesc) == IEEE802154_CMD_DISASSOC_NOT)
+            {
+              txdesc->conf->status = IEEE802154_STATUS_TRANSACTION_EXPIRED;
+              mac802154_txdone_disassoc(priv, txdesc);
             }
 
           /* Free the tx descriptor with the frame and an unused confirm */
@@ -1048,6 +1129,10 @@ static void mac802154_txdone_worker(FAR void *arg)
                     mac802154_txdone_assocreq(priv, txdesc);
                     break;
 
+                  case IEEE802154_CMD_DISASSOC_NOT:
+                    mac802154_txdone_disassoc(priv, txdesc);
+                    break;
+
                   case IEEE802154_CMD_DATA_REQ:
                     /* Data requests can be sent for 3 different reasons.
                      *
@@ -1069,6 +1154,7 @@ static void mac802154_txdone_worker(FAR void *arg)
                           break;
 
                         case MAC802154_OP_POLL:
+                        case MAC802154_OP_AUTOEXTRACT:
                           mac802154_txdone_datareq_poll(priv, txdesc);
                           break;
 
@@ -1354,6 +1440,10 @@ static void mac802154_rxframe_worker(FAR void *arg)
 
               uint8_t cmdtype = iob->io_data[iob->io_offset++];
 
+              /* Before the command changes the coordinator address */
+
+              mac802154_rxcmdextract(priv, ind);
+
               switch (cmdtype)
                 {
                   case IEEE802154_CMD_ASSOC_REQ:
@@ -1368,6 +1458,7 @@ static void mac802154_rxframe_worker(FAR void *arg)
 
                   case IEEE802154_CMD_DISASSOC_NOT:
                     wlinfo("Disassoc primitive received\n");
+                    mac802154_rx_disassoc(priv, ind);
                     break;
 
                   case IEEE802154_CMD_DATA_REQ:
@@ -1437,6 +1528,113 @@ static void mac802154_rxframe_worker(FAR void *arg)
 }
 
 /****************************************************************************
+ * Name: mac802154_isextractsrc
+ *
+ * Description:
+ *   Check if a frame is sent by the coordinator polled for data, addressed
+ *   as polled or by one of its addresses.
+ *
+ * Assumptions:
+ *   Called with the MAC locked.
+ *
+ ****************************************************************************/
+
+static bool mac802154_isextractsrc(FAR struct ieee802154_privmac_s *priv,
+                                   FAR const struct ieee802154_addr_s *src)
+{
+  FAR const struct ieee802154_addr_s *coord = &priv->cmd_destaddr;
+
+  if (src->mode == coord->mode &&
+      ((src->mode == IEEE802154_ADDRMODE_SHORT &&
+        IEEE802154_SADDRCMP(src->saddr, coord->saddr)) ||
+       (src->mode == IEEE802154_ADDRMODE_EXTENDED &&
+        IEEE802154_EADDRCMP(src->eaddr, coord->eaddr))))
+    {
+      return true;
+    }
+
+  return mac802154_iscoord(priv, src);
+}
+
+/****************************************************************************
+ * Name: mac802154_extractdone
+ *
+ * Description:
+ *   End the data extraction of the current operation: a POLL is confirmed
+ *   with the status, an ASSOC with NO_DATA, an automatic extraction has no
+ *   confirm.
+ *
+ * Assumptions:
+ *   Called with the MAC locked.
+ *
+ ****************************************************************************/
+
+static void mac802154_extractdone(FAR struct ieee802154_privmac_s *priv,
+                                  enum ieee802154_status_e status)
+{
+  FAR struct ieee802154_primitive_s *primitive = NULL;
+
+  mac802154_timercancel(priv);
+  mac802154_oprxdisable(priv);
+
+  if (priv->curr_op == MAC802154_OP_POLL)
+    {
+      primitive = ieee802154_primitive_allocate();
+      primitive->type = IEEE802154_PRIMITIVE_CONF_POLL;
+      primitive->u.pollconf.status = status;
+    }
+  else if (priv->curr_op == MAC802154_OP_ASSOC)
+    {
+      /* A data frame as the response to the association request means
+       * there was no data.
+       */
+
+      primitive = ieee802154_primitive_allocate();
+      primitive->type = IEEE802154_PRIMITIVE_CONF_ASSOC;
+      primitive->u.assocconf.status = IEEE802154_STATUS_NO_DATA;
+      IEEE802154_SADDRCOPY(primitive->u.assocconf.saddr,
+                           &IEEE802154_SADDR_UNSPEC);
+    }
+
+  /* We are no longer performing the operation */
+
+  priv->curr_op = MAC802154_OP_NONE;
+  nxsem_post(&priv->opsem);
+
+  if (primitive != NULL)
+    {
+      mac802154_notify(priv, primitive);
+    }
+}
+
+/****************************************************************************
+ * Name: mac802154_rxcmdextract
+ *
+ * Description:
+ *   A command frame received from the coordinator polled for data ends the
+ *   extraction, the MLME-POLL.confirm status is NO_DATA
+ *   (IEEE 802.15.4-2003 7.1.16.1.3).
+ *
+ ****************************************************************************/
+
+static void mac802154_rxcmdextract(FAR struct ieee802154_privmac_s *priv,
+                                   FAR struct ieee802154_data_ind_s *ind)
+{
+  nxmutex_lock(&priv->lock);
+
+  if ((priv->curr_op != MAC802154_OP_POLL &&
+       priv->curr_op != MAC802154_OP_AUTOEXTRACT) ||
+      !mac802154_isextractsrc(priv, &ind->src))
+    {
+      nxmutex_unlock(&priv->lock);
+      return;
+    }
+
+  mac802154_extractdone(priv, IEEE802154_STATUS_NO_DATA);
+  nxmutex_unlock(&priv->lock);
+}
+
+/****************************************************************************
  * Name: mac802154_rxdataframe
  *
  * Description:
@@ -1448,8 +1646,6 @@ static void mac802154_rxframe_worker(FAR void *arg)
 static void mac802154_rxdataframe(FAR struct ieee802154_privmac_s *priv,
                                   FAR struct ieee802154_data_ind_s *ind)
 {
-  FAR struct ieee802154_primitive_s *primitive;
-
   /* Get exclusive access to the MAC */
 
   nxmutex_lock(&priv->lock);
@@ -1483,80 +1679,21 @@ static void mac802154_rxdataframe(FAR struct ieee802154_privmac_s *priv,
        */
 
       if (ind->src.mode != IEEE802154_ADDRMODE_NONE &&
-          ind->src.mode != priv->cmd_destaddr.mode)
+          !mac802154_isextractsrc(priv, &ind->src))
         {
           goto notify;
         }
 
-      if (ind->src.mode == IEEE802154_ADDRMODE_SHORT &&
-          !IEEE802154_SADDRCMP(ind->src.saddr,
-                               priv->cmd_destaddr.saddr))
-        {
-          goto notify;
-        }
-      else if (ind->src.mode == IEEE802154_ADDRMODE_EXTENDED &&
-               !IEEE802154_EADDRCMP(ind->src.eaddr,
-                                    priv->cmd_destaddr.eaddr))
-        {
-          goto notify;
-        }
-
-      /* If we've gotten this far, the frame is our extracted data. Cancel
-       * the timeout
+      /* If we've gotten this far, the frame is our extracted data.  If a
+       * frame is received from the coordinator with a zero length payload
+       * or if the frame is a MAC command frame, the MLME will issue the
+       * MLME-POLL.confirm primitive with a status of NO_DATA. [1] pg. 111
        */
 
-      mac802154_timercancel(priv);
-
-      /* If a frame is received from the coordinator with a zero length
-       * payload or if the frame is a MAC command frame, the MLME will issue
-       * the MLME-POLL.confirm primitive with a status of NO_DATA. [1] pg.
-       * 111
-       */
-
-      /* No confirm for automatic extraction (macAutoRequest) */
-
-      primitive = NULL;
-
-      if (priv->curr_op == MAC802154_OP_POLL)
-        {
-          primitive = ieee802154_primitive_allocate();
-          primitive->type = IEEE802154_PRIMITIVE_CONF_POLL;
-
-          if (ind->frame->io_offset == ind->frame->io_len)
-            {
-              primitive->u.pollconf.status = IEEE802154_STATUS_NO_DATA;
-            }
-          else
-            {
-              primitive->u.pollconf.status = IEEE802154_STATUS_SUCCESS;
-            }
-        }
-      else if (priv->curr_op == MAC802154_OP_ASSOC)
-        {
-          /* If we ever receive a data frame back as a response to the
-           * association request, we assume it means there wasn't any data.
-           */
-
-          primitive = ieee802154_primitive_allocate();
-          primitive->type = IEEE802154_PRIMITIVE_CONF_ASSOC;
-          primitive->u.assocconf.status = IEEE802154_STATUS_NO_DATA;
-          IEEE802154_SADDRCOPY(primitive->u.assocconf.saddr,
-                               &IEEE802154_SADDR_UNSPEC);
-        }
-
-      mac802154_oprxdisable(priv);
-
-      /* We are no longer performing the operation */
-
-      priv->curr_op = MAC802154_OP_NONE;
-      nxsem_post(&priv->opsem);
-
-      /* Release the MAC and notify the next highest layer */
-
-      if (primitive != NULL)
-        {
-          mac802154_notify(priv, primitive);
-        }
+      mac802154_extractdone(priv,
+                            ind->frame->io_offset == ind->frame->io_len ?
+                            IEEE802154_STATUS_NO_DATA :
+                            IEEE802154_STATUS_SUCCESS);
 
       /* If there was data, pass it along */
 
@@ -1755,9 +1892,14 @@ static void mac802154_rxdatareq(FAR struct ieee802154_privmac_s *priv,
                       IEEE802154_FRAMECTRL_SHIFT_SADDR);
     }
 
-  /* Allocate the txdesc, waiting if necessary, allow interruptions */
+  /* Without a free tx descriptor the device times out waiting */
 
-  mac802154_txdesc_alloc(priv, &txdesc);
+  if (mac802154_txdesc_tryalloc(priv, &txdesc) < 0)
+    {
+      iob_free(iob);
+      nxmutex_unlock(&priv->lock);
+      return;
+    }
 
   txdesc->frame = iob;
   txdesc->frametype = IEEE802154_FRAME_DATA;
@@ -2111,10 +2253,13 @@ static void mac802154_rxbeaconframe(FAR struct ieee802154_privmac_s *priv,
 
   else
     {
-      /* Check superframe structure and update the appropriate attributes. */
+      /* Check superframe structure and update the appropriate attributes.
+       * The PAN coordinator keeps its own superframe.
+       */
 
-      if (memcmp(&priv->sfspec, &beacon->pandesc.sfspec,
-                  sizeof(struct ieee802154_superframespec_s)) != 0)
+      if (priv->devmode != IEEE802154_DEVMODE_PANCOORD &&
+          memcmp(&priv->sfspec, &beacon->pandesc.sfspec,
+                 sizeof(struct ieee802154_superframespec_s)) != 0)
         {
           /* Copy in the new superframe spec */
 
@@ -2134,17 +2279,22 @@ static void mac802154_rxbeaconframe(FAR struct ieee802154_privmac_s *priv,
 
       if (priv->curr_op == MAC802154_OP_ASSOC && pending_eaddr)
         {
-          mac802154_txdesc_alloc(priv, &respdesc);
-          mac802154_createdatareq(priv, &priv->pandesc.coordaddr,
-                                 IEEE802154_ADDRMODE_EXTENDED, respdesc);
+          /* Without a free tx descriptor the association times out */
 
-          /* Link the transaction into the CSMA transaction list */
+          if (mac802154_txdesc_tryalloc(priv, &respdesc) == OK)
+            {
+              mac802154_createdatareq(priv, &priv->pandesc.coordaddr,
+                                      IEEE802154_ADDRMODE_EXTENDED,
+                                      respdesc);
 
-          sq_addlast((FAR sq_entry_t *)respdesc, &priv->csma_queue);
+              /* Link the transaction into the CSMA transaction list */
 
-          /* Notify the radio driver that there is data available */
+              sq_addlast((FAR sq_entry_t *)respdesc, &priv->csma_queue);
 
-          priv->radio->txnotify(priv->radio, false);
+              /* Notify the radio driver that there is data available */
+
+              priv->radio->txnotify(priv->radio, false);
+            }
         }
       else
         {
@@ -2164,13 +2314,13 @@ static void mac802154_rxbeaconframe(FAR struct ieee802154_privmac_s *priv,
               /* If we have data pending for us, attempt to extract it.  If
                * for some reason we have data pending under our short
                * address and our extended address, let the short address
-               * arbitrarily take precedence
+               * arbitrarily take precedence.  Without a free tx descriptor
+               * the next beacon tries again.
                */
 
-              if (pending_saddr | pending_eaddr)
+              if ((pending_saddr | pending_eaddr) &&
+                  mac802154_txdesc_tryalloc(priv, &respdesc) == OK)
                 {
-                  mac802154_txdesc_alloc(priv, &respdesc);
-
                   if (priv->curr_op == MAC802154_OP_NONE)
                     {
                       int sval;
