@@ -1,6 +1,8 @@
 ############################################################################
 # boards/arm/lpc31xx/ea3131/configs/pgnsh/Make.defs
 #
+# SPDX-License-Identifier: Apache-2.0
+#
 # Licensed to the Apache Software Foundation (ASF) under one or more
 # contributor license agreements.  See the NOTICE file distributed with
 # this work for additional information regarding copyright ownership.  The
@@ -20,7 +22,7 @@
 
 include $(TOPDIR)/.config
 include $(TOPDIR)/tools/Config.mk
-include $(TOPDIR)/arch/arm/src/arm/Toolchain.defs
+include $(TOPDIR)/arch/arm/src/arm_a_r/Toolchain.defs
 
 ARCHSCRIPT += $(BOARD_DIR)$(DELIM)scripts$(DELIM)pg-ld.script
 

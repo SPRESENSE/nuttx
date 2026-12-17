@@ -51,6 +51,7 @@
 #include <nuttx/rtt.h>
 #include <nuttx/sensors/sensor.h>
 #include <nuttx/serial/netdev_console.h>
+#include <nuttx/serial/gsmmux.h>
 #include <nuttx/serial/pty.h>
 #include <nuttx/serial/uart_hostfs.h>
 #include <nuttx/serial/uart_ram.h>
@@ -60,6 +61,7 @@
 #include <nuttx/timers/ptp_clock_dummy.h>
 #include <nuttx/timers/ptp_pps.h>
 #include <nuttx/timers/capture.h>
+#include <nuttx/t32.h>
 #include <nuttx/trace.h>
 #include <nuttx/usrsock/usrsock_rpmsg.h>
 #include <nuttx/vhost/vhost.h>
@@ -127,10 +129,18 @@ void drivers_initialize(void)
 
   /* Register devices */
 
+#ifdef CONFIG_UART_GSMMUX_TTYGSM
+  gsmmux_initialize();
+#endif
+
   syslog_initialize();
 
 #ifdef CONFIG_SERIAL_RTT
   serial_rtt_initialize();
+#endif
+
+#ifdef CONFIG_SERIAL_T32TERM
+  serial_t32term_initialize();
 #endif
 
 #if defined(CONFIG_DEVFREQ_PROCFS)

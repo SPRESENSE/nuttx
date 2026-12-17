@@ -382,7 +382,7 @@ struct siginfo
 {
   int          si_signo;     /* Identifies signal */
   int          si_code;      /* Source: SI_USER, SI_QUEUE, SI_TIMER, SI_ASYNCIO, or SI_MESGQ */
-  uint8_t      si_errno;     /* Zero or errno value associated with signal */
+  int          si_errno;     /* Zero or errno value associated with signal */
   union sigval si_value;     /* Data passed with signal */
 #ifdef CONFIG_SCHED_HAVE_PARENT
   pid_t        si_pid;       /* Sending task ID */
@@ -393,6 +393,7 @@ struct siginfo
   FAR void    *si_addr;      /* Report address with SIGFPE, SIGSEGV, or SIGBUS */
 #endif
   FAR void    *si_user;      /* The User info associated with sigaction */
+  long         si_band;      /* Band event of SIGPOLL (POLLIN ...), else 0 */
 };
 
 typedef struct siginfo siginfo_t;

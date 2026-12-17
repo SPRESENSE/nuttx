@@ -20,6 +20,9 @@
 #
 # ##############################################################################
 
+# All classic ARM and Cortex-A/R targets enter this directory directly via
+# ARCH_SUBDIR.  Unlike Make.defs, the parent CMakeLists.txt adds common/.
+
 target_sources(nuttx PRIVATE arm_vectortab.S)
 
 set(CSRCS arm_vectors.S arm_saveusercontext.S arm_head.S)
@@ -36,7 +39,7 @@ if(CONFIG_LIB_SYSCALL)
   list(APPEND CSRCS arm_dispatch_syscall.S)
 endif()
 
-if(CONFIG_PAGING)
+if(CONFIG_LEGACY_PAGING)
   list(APPEND CSRCS arm_checkmapping.c)
 endif()
 
@@ -49,6 +52,10 @@ if(CONFIG_ARM_GIC_VERSION EQUAL 2)
   if(CONFIG_ARM_GICv2M)
     list(APPEND CSRCS arm_gicv2m.c)
   endif()
+endif()
+
+if(CONFIG_ARM_GIC_VERSION EQUAL 3)
+  list(APPEND CSRCS arm_gicv3.c)
 endif()
 
 if(CONFIG_ARCH_FPU)
@@ -85,6 +92,51 @@ list(
   arm_cpuinfo.c
   cp15_cacheops.c
   arm_perf.c)
+
+if(CONFIG_ARM_MPU)
+  list(APPEND CSRCS arm_mpu.c)
+endif()
+
+if(CONFIG_ARCH_ADDRENV AND CONFIG_ARCH_USE_MMU)
+  list(APPEND CSRCS arm_addrenv_mmu.c)
+endif()
+
+if(CONFIG_ARCH_TRUSTZONE_SECURE)
+  list(APPEND CSRCS arm_sm_runtime.c arm_sm_vector.S)
+endif()
+
+if(CONFIG_ARM_PSCI)
+  list(APPEND CSRCS arm_cpu_psci.c arm_smccc.S)
+endif()
+
+if(CONFIG_ARCH_USE_MMU)
+  list(APPEND CSRCS arm_mmu.c)
+endif()
+
+if(CONFIG_LEGACY_PAGING)
+  list(APPEND CSRCS arm_pghead.S arm_pginitialize.c arm_va2pte.c)
+endif()
+
+if(CONFIG_ARCH_ADDRENV AND CONFIG_ARCH_USE_MMU)
+  list(APPEND CSRCS arm_addrenv_utils.c arm_addrenv_perms.c arm_pgalloc.c
+       arm_addrenv_pgmap.c)
+  if(CONFIG_ARCH_STACK_DYNAMIC)
+    list(APPEND CSRCS arm_addrenv_ustack.c)
+  endif()
+  if(CONFIG_ARCH_KERNEL_STACK)
+    list(APPEND CSRCS arm_addrenv_kstack.c)
+  endif()
+  if(CONFIG_ARCH_VMA_MAPPING)
+    list(APPEND CSRCS arm_addrenv_shm.c)
+  endif()
+endif()
+
+if(CONFIG_MM_PGALLOC)
+  list(APPEND CSRCS arm_physpgaddr.c)
+  if(CONFIG_ARCH_PGPOOL_MAPPING)
+    list(APPEND CSRCS arm_virtpgaddr.c)
+  endif()
+endif()
 
 target_sources(arch PRIVATE ${CSRCS})
 

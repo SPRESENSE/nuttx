@@ -41,18 +41,17 @@
 
 /* The common ARMv6/7-M vector handling logic expects the following
  * definitions in this file.
- * ARMV6/7M_PERIPHERAL_INTERRUPTS provides the number of supported
+ * ARM_PERIPHERAL_INTERRUPTS provides the number of supported
  * external interrupts which, for this architecture, is provided in the
  * arch/s32k3xx/irq.h header file.
  */
 
-#define ARMV6M_PERIPHERAL_INTERRUPTS S32K3XX_IRQ_NEXTINT
-#define ARMV7M_PERIPHERAL_INTERRUPTS S32K3XX_IRQ_NEXTINT
+#define ARM_PERIPHERAL_INTERRUPTS S32K3XX_IRQ_NEXTINT
 
 /* Cache line sizes (in bytes)for the S32K3XX */
 
-#define ARMV7M_DCACHE_LINESIZE 32  /* 4 bytes */
-#define ARMV7M_ICACHE_LINESIZE 64  /* 8 bytes */
+#define ARCH_DCACHE_LINESIZE 32  /* 4 bytes */
+#define ARCH_ICACHE_LINESIZE 64  /* 8 bytes */
 
 /****************************************************************************
  * Pre-processor Definitions

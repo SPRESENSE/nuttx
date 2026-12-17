@@ -501,7 +501,7 @@ static ssize_t imxrt_flexspi_nor_bwrite(struct mtd_dev_s *dev,
       len -= i;
     }
 
-#ifdef CONFIG_ARMV7M_DCACHE
+#ifdef CONFIG_ARCH_DCACHE
   up_invalidate_dcache((uintptr_t)dst,
                        (uintptr_t)dst + nblocks * NOR_PAGE_SIZE);
 #endif
@@ -531,7 +531,7 @@ static int imxrt_flexspi_nor_erase(struct mtd_dev_s *dev,
       startblock++;
     }
 
-#ifdef CONFIG_ARMV7M_DCACHE
+#ifdef CONFIG_ARCH_DCACHE
   up_invalidate_dcache((uintptr_t)dst,
                        (uintptr_t)dst + nblocks * NOR_SECTOR_SIZE);
 #endif
@@ -584,6 +584,7 @@ static int imxrt_flexspi_nor_ioctl(struct mtd_dev_s *dev,
         {
           struct partition_info_s *info =
             (struct partition_info_s *)arg;
+
           if (info != NULL)
             {
               info->numsectors  = 32768; /* 8MB only */

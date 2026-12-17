@@ -204,8 +204,8 @@ static ssize_t mempool_write(FAR struct file *filep, FAR const char *buffer,
   else if (strncmp(buffer, "info", 4) == 0)
     {
       syslog(LOG_INFO, "%13s%11s%9s%9s%9s%9s%9s%9s\n", "", "total",
-             "bsize", "nused", "nfree", "nifree",
-             "nwaiter", "maxalloc");
+             "bsize", "nused", "nfree",
+             "nwaiter", "maxalloc", "throttle");
 
       for (entry = g_mempool_procfs; entry != NULL; entry = entry->next)
         {
@@ -221,8 +221,9 @@ static ssize_t mempool_write(FAR struct file *filep, FAR const char *buffer,
           mempool_info(pool, &poolinfo);
           syslog(LOG_INFO, "%12.12s:%11lu%9lu%9lu%9lu%9lu%9lu%9lu\n",
                  entry->name, poolinfo.arena, poolinfo.sizeblks,
-                 poolinfo.aordblks, poolinfo.ordblks, poolinfo.iordblks,
-                 poolinfo.nwaiter, poolinfo.maxalloc);
+                 poolinfo.aordblks, poolinfo.ordblks,
+                 poolinfo.nwaiter, poolinfo.maxalloc,
+                 poolinfo.throttle);
         }
     }
 

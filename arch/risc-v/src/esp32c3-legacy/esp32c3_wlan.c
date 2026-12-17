@@ -35,11 +35,9 @@
 #include <nuttx/crc64.h>
 #include <arpa/inet.h>
 
-#include <nuttx/nuttx.h>
 #include <nuttx/arch.h>
 #include <nuttx/irq.h>
 #include <nuttx/queue.h>
-#include <nuttx/wdog.h>
 #include <nuttx/wqueue.h>
 #include <nuttx/net/ip.h>
 #include <nuttx/net/netdev.h>
@@ -116,8 +114,6 @@ struct wlan_priv_s
   int    ref;                   /* Reference count */
 
   bool   ifup;                  /* true:ifup false:ifdown */
-
-  struct wdog_s txtimeout;      /* TX timeout timer */
 
   struct work_s rxwork;         /* Send packet work */
   struct work_s txwork;         /* Receive packet work */
@@ -213,7 +209,6 @@ static void wlan_dopoll(struct wlan_priv_s *priv);
 /* Watchdog timer expirations */
 
 static void wlan_txtimeout_work(void *arg);
-static void wlan_txtimeout_expiry(wdparm_t arg);
 
 /* NuttX callback functions */
 
@@ -266,7 +261,7 @@ static int wlan_ioctl(struct net_driver_s *dev, int cmd,
 
 static inline void wlan_cache_txpkt_tail(struct wlan_priv_s *priv)
 {
-  iob_tryadd_queue(priv->dev.d_iob, &priv->txb);
+  iob_add_queue(priv->dev.d_iob, &priv->txb);
   netdev_iob_clear(&priv->dev);
 }
 
@@ -328,8 +323,8 @@ static void wlan_transmit(struct wlan_priv_s *priv)
       ret = priv->ops->send(priv->flatbuf, iob->io_pktlen + llhdrlen);
       if (ret == -ENOMEM)
         {
-          wd_start(&priv->txtimeout, WLAN_TXTOUT,
-                   wlan_txtimeout_expiry, (uint32_t)priv);
+          work_queue(WLAN_WORK, &priv->toutwork,
+                     wlan_txtimeout_work, priv, WLAN_TXTOUT);
           break;
         }
       else
@@ -365,7 +360,7 @@ static void wlan_transmit(struct wlan_priv_s *priv)
 
 static void wlan_tx_done(struct wlan_priv_s *priv)
 {
-  wd_cancel(&priv->txtimeout);
+  work_cancel(WLAN_WORK, &priv->toutwork);
 
   wlan_txavail(&priv->dev);
 }
@@ -432,14 +427,8 @@ static int wlan_rx_done(struct wlan_priv_s *priv, void *buffer,
     }
 
   flags = enter_critical_section();
-  ret = iob_tryadd_queue(iob, &priv->rxb);
+  iob_add_queue(iob, &priv->rxb);
   leave_critical_section(flags);
-
-  if (ret < 0)
-    {
-      ret = -ENOBUFS;
-      goto out;
-    }
 
   if (eb != NULL)
     {
@@ -705,34 +694,6 @@ static void wlan_txtimeout_work(void *arg)
 }
 
 /****************************************************************************
- * Function: wlan_txtimeout_expiry
- *
- * Description:
- *   Our TX watchdog timed out.  Called from the timer callback handler.
- *   The last TX never completed.  Reset the hardware and start again.
- *
- * Input Parameters:
- *   argc - The number of available arguments
- *   arg  - The first argument
- *
- * Returned Value:
- *   None
- *
- ****************************************************************************/
-
-static void wlan_txtimeout_expiry(wdparm_t arg)
-{
-  struct wlan_priv_s *priv = (struct wlan_priv_s *)arg;
-
-  /* Schedule to perform the TX timeout processing on the worker thread. */
-
-  if (work_available(&priv->toutwork))
-    {
-      work_queue(WLAN_WORK, &priv->toutwork, wlan_txtimeout_work, priv, 0);
-    }
-}
-
-/****************************************************************************
  * Name: wlan_txavail_work
  *
  * Description:
@@ -876,7 +837,7 @@ static int wlan_ifdown(struct net_driver_s *dev)
 
   /* Cancel the TX timeout timers */
 
-  wd_cancel(&priv->txtimeout);
+  work_cancel(WLAN_WORK, &priv->toutwork);
 
   /* Mark the device "down" */
 

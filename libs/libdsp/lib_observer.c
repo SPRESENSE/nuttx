@@ -582,10 +582,10 @@ void motor_aobserver_nfo(FAR struct motor_aobserver_f32_s *o,
   float x1_dot;
   float x2_dot;
 
-  float l_ia = (3.0f / 2.0f) * phy->ind * i_ab->a;
-  float l_ib = (3.0f / 2.0f) * phy->ind * i_ab->b;
-  float r_ia = (3.0f / 2.0f) * phy->res * i_ab->a;
-  float r_ib = (3.0f / 2.0f) * phy->res * i_ab->b;
+  float l_ia = phy->ind * i_ab->a;
+  float l_ib = phy->ind * i_ab->b;
+  float r_ia = phy->res * i_ab->a;
+  float r_ib = phy->res * i_ab->b;
 
   LIBDSP_DEBUGASSERT(nfo != NULL);
 
@@ -692,13 +692,13 @@ void motor_sobserver_pll(FAR struct motor_sobserver_f32_s *o, float angle)
 
   /* Normalize angle to range <-PI, PI> */
 
-  angle_norm_2pi(&angle, -M_PI_F, -M_PI_F);
+  angle_norm_2pi(&angle, -M_PI_F, M_PI_F);
 
   delta_theta = angle - so->pll_phase;
 
   /* Normalize angle to range <-PI, PI> */
 
-  angle_norm_2pi(&delta_theta, -M_PI_F, -M_PI_F);
+  angle_norm_2pi(&delta_theta, -M_PI_F, M_PI_F);
 
   NAN_ZERO(o->speed);
 
@@ -706,7 +706,7 @@ void motor_sobserver_pll(FAR struct motor_sobserver_f32_s *o, float angle)
 
   /* Normalize angle to range <-PI, PI> */
 
-  angle_norm_2pi(&so->pll_phase, -M_PI_F, -M_PI_F);
+  angle_norm_2pi(&so->pll_phase, -M_PI_F, M_PI_F);
 
   o->speed += so->pll_ki * delta_theta * o->per;
 }

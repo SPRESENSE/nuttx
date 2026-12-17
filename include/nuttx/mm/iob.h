@@ -28,10 +28,14 @@
  ****************************************************************************/
 
 #include <nuttx/config.h>
+#include <nuttx/compiler.h>
 
 #include <stdint.h>
+#include <stddef.h>
 #include <stdbool.h>
 #include <sys/param.h>
+#include <nuttx/mm/mm.h>
+#include <nuttx/mm/mempool.h>
 
 #ifdef CONFIG_IOB_NOTIFIER
 #  include <nuttx/wqueue.h>
@@ -81,12 +85,14 @@ struct iovec; /* Forward declaration for scatter-gather I/O */
 
 /* Default config of alignment and head padding size */
 
-#define IOB_ALIGNMENT    MAX(CONFIG_IOB_ALIGNMENT, sizeof(uintptr_t))
+#define IOB_ALIGNMENT           MAX(CONFIG_IOB_ALIGNMENT, MM_ALIGN)
+#define IOB_ALIGN_SIZE(blksize) ALIGN_UP(offsetof(struct iob_s, io_data) + \
+                                         blksize, IOB_ALIGNMENT)
 
 /* IOB helpers */
 
 #define IOB_DATA(p)      (&(p)->io_data[(p)->io_offset])
-#define IOB_FREESPACE(p) (CONFIG_IOB_BUFSIZE - (p)->io_len - (p)->io_offset)
+#define IOB_FREESPACE(p) (IOB_BUFSIZE(p) - (p)->io_len - (p)->io_offset)
 
 /* Queue helpers */
 
@@ -117,8 +123,8 @@ struct iovec; /* Forward declaration for scatter-gather I/O */
    } while (0)
 #define IOB_FLAG_TEST(iob, flag) (IOB_FLAG_GET(iob) & (flag))
 
-#ifdef CONFIG_IOB_ALLOC
-#  define IOB_BUFSIZE(p) ((p)->io_bufsize)
+#if CONFIG_IOB_NPOOLS > 1
+#  define IOB_BUFSIZE(p) ((size_t)(uintptr_t)(p)->io_pool->priv)
 #else
 #  define IOB_BUFSIZE(p) CONFIG_IOB_BUFSIZE
 #endif
@@ -142,15 +148,12 @@ struct iob_s
 
   /* Payload */
 
-#if CONFIG_IOB_BUFSIZE < 256 && !defined(CONFIG_IOB_ALLOC)
+#if CONFIG_IOB_BUFSIZE < 256
   uint8_t  io_len;      /* Length of the data in the entry */
   uint8_t  io_offset;   /* Data begins at this offset */
 #else
   uint16_t io_len;      /* Length of the data in the entry */
   uint16_t io_offset;   /* Data begins at this offset */
-#  ifdef CONFIG_IOB_ALLOC
-  uint16_t io_bufsize;  /* Total length of the data buffer */
-#  endif
 #endif
   unsigned int io_pktlen; /* Total length of the packet */
 
@@ -166,12 +169,14 @@ struct iob_s
 
   struct timespec io_time;
 #endif
-#ifdef CONFIG_IOB_ALLOC
-  iob_free_cb_t io_free;  /* Custom free callback */
-  FAR uint8_t  *io_data;
-#else
-  uint8_t       io_data[CONFIG_IOB_BUFSIZE];
+
+#if CONFIG_IOB_NPOOLS > 1
+  FAR struct mempool_s *io_pool; /* Reference to the mempool from which
+                                  * this IOB was allocated
+                                  */
 #endif
+
+  uint8_t io_data[1] aligned_data(IOB_ALIGNMENT);
 };
 
 /* The I/O buffer queue head structure.
@@ -199,14 +204,22 @@ struct iob_stats_s
  ****************************************************************************/
 
 /****************************************************************************
- * Name: iob_initialize
+ * Name: iob_timedalloc_with_size
  *
  * Description:
- *   Set up the I/O buffers for normal operations.
+ *  Allocate an I/O buffer with specified size. This wait will be terminated
+ *  when the specified timeout expires. Useful for multi-level mempool
+ *  configurations.
+ *
+ * Input Parameters:
+ *   size       - The size of buffer to allocate
+ *   throttled  - An indication of the IOB allocation is "throttled"
+ *   timeout    - Timeout value in milliseconds.
  *
  ****************************************************************************/
 
-void iob_initialize(void);
+FAR struct iob_s *iob_timedalloc_with_size(uint16_t size, bool throttled,
+                                           unsigned int timeout);
 
 /****************************************************************************
  * Name: iob_timedalloc
@@ -221,7 +234,11 @@ void iob_initialize(void);
  *
  ****************************************************************************/
 
-FAR struct iob_s *iob_timedalloc(bool throttled, unsigned int timeout);
+static inline_function
+FAR struct iob_s *iob_timedalloc(bool throttled, unsigned int timeout)
+{
+  return iob_timedalloc_with_size(CONFIG_IOB_BUFSIZE, throttled, timeout);
+}
 
 /****************************************************************************
  * Name: iob_alloc
@@ -232,7 +249,30 @@ FAR struct iob_s *iob_timedalloc(bool throttled, unsigned int timeout);
  *
  ****************************************************************************/
 
-FAR struct iob_s *iob_alloc(bool throttled);
+static inline_function FAR struct iob_s *iob_alloc(bool throttled)
+{
+  return iob_timedalloc(throttled, UINT_MAX);
+}
+
+/****************************************************************************
+ * Name: iob_tryalloc_with_size
+ *
+ * Description:
+ *   Try to allocate an I/O buffer with specified size without waiting
+ *   for a buffer to become free. Useful for multi-level mempool
+ *   configurations.
+ *
+ * Input Parameters:
+ *   size       - The size of buffer to allocate
+ *   throttled  - An indication of the IOB allocation is "throttled"
+ *
+ ****************************************************************************/
+
+static inline_function FAR struct iob_s *
+iob_tryalloc_with_size(uint16_t size, bool throttled)
+{
+  return iob_timedalloc_with_size(size, throttled, 0);
+}
 
 /****************************************************************************
  * Name: iob_tryalloc
@@ -243,81 +283,39 @@ FAR struct iob_s *iob_alloc(bool throttled);
  *
  ****************************************************************************/
 
-FAR struct iob_s *iob_tryalloc(bool throttled);
+static inline_function FAR struct iob_s *iob_tryalloc(bool throttled)
+{
+  return iob_tryalloc_with_size(CONFIG_IOB_BUFSIZE, throttled);
+}
 
-#ifdef CONFIG_IOB_ALLOC
 /****************************************************************************
- * Name: iob_alloc_dynamic
+ * Name: iob_alloc_with_size
  *
  * Description:
- *   Allocate an I/O buffer and playload from heap
+ *  Allocate an I/O buffer with specified size by taking the buffer from
+ *  the appropriate size pool. Useful for multi-level mempool configurations.
  *
  * Input Parameters:
- *   size    - The size of the io_data that is allocated.
- *
- *             +---------+
- *             |   IOB   |
- *             | io_data |--+
- *             | buffer  |<-+
- *             +---------+
+ *   size       - The size of buffer to allocate
+ *   throttled  - An indication of the IOB allocation is "throttled"
  *
  ****************************************************************************/
 
-FAR struct iob_s *iob_alloc_dynamic(uint16_t size);
+static inline_function
+FAR struct iob_s *iob_alloc_with_size(uint16_t size, bool throttled)
+{
+  return iob_timedalloc_with_size(size, throttled, UINT_MAX);
+}
 
 /****************************************************************************
- * Name: iob_alloc_with_data
+ * Name: iob_navail_with_size
  *
  * Description:
- *   Allocate an I/O buffer from heap and attach the external payload
- *
- * Input Parameters:
- *   data    - Make io_data point to a specific address, the caller is
- *             responsible for the memory management. The caller should
- *             ensure that the memory is not freed before the iob is freed.
- *
- *             +---------+  +-->+--------+
- *             |   IOB   |  |   |  data  |
- *             | io_data |--+   +--------+
- *             +---------+
- *
- *   size    - The size of the data parameter
- *   free_cb - Notify the caller when the iob is freed. The caller can
- *             perform additional operations on the data before it is freed.
- *             The free_cb is called when the iob is freed.
+ *   Return the number of available IOBs.
  *
  ****************************************************************************/
 
-FAR struct iob_s *iob_alloc_with_data(FAR void *data, uint16_t size,
-                                      iob_free_cb_t free_cb);
-
-/****************************************************************************
- * Name: iob_init_with_data
- *
- * Description:
- *   Initialize an I/O buffer and playload
- *
- * Input Parameters:
- *   data    - Make io_data point to a specific address, the caller is
- *             responsible for the memory management. The caller should
- *             ensure that the memory is not freed before the iob is freed,
- *             and caller need to reserve space for alignment.
- *   size    - The size of the data parameter
- *   free_cb - Notify the caller when the iob is freed. The caller can
- *             perform additional operations on the data before it is freed.
- *
- *             +---------+
- *             |   IOB   |
- *             | io_data |--+
- *             | buffer  |<-+
- *             +---------+
- *
- ****************************************************************************/
-
-FAR struct iob_s *iob_init_with_data(FAR void *data, uint16_t size,
-                                     iob_free_cb_t free_cb);
-
-#endif
+int iob_navail_with_size(size_t size, bool throttled);
 
 /****************************************************************************
  * Name: iob_navail
@@ -327,7 +325,11 @@ FAR struct iob_s *iob_init_with_data(FAR void *data, uint16_t size,
  *
  ****************************************************************************/
 
-int iob_navail(bool throttled);
+static inline_function
+int iob_navail(bool throttled)
+{
+  return iob_navail_with_size(CONFIG_IOB_BUFSIZE, throttled);
+}
 
 /****************************************************************************
  * Name: iob_free
@@ -408,23 +410,11 @@ void iob_free_chain(FAR struct iob_s *iob);
  * Name: iob_add_queue
  *
  * Description:
- *   Add one I/O buffer chain to the end of a queue.  May fail due to lack
- *   of resources.
+ *   Add one I/O buffer chain to the end of a queue.
  *
  ****************************************************************************/
 
-int iob_add_queue(FAR struct iob_s *iob, FAR struct iob_queue_s *iobq);
-
-/****************************************************************************
- * Name: iob_tryadd_queue
- *
- * Description:
- *   Add one I/O buffer chain to the end of a queue without waiting for
- *   resources to become free.
- *
- ****************************************************************************/
-
-int iob_tryadd_queue(FAR struct iob_s *iob, FAR struct iob_queue_s *iobq);
+void iob_add_queue(FAR struct iob_s *iob, FAR struct iob_queue_s *iobq);
 
 /****************************************************************************
  * Name: iob_add_queue_head
@@ -445,8 +435,8 @@ void iob_add_queue_head(FAR struct iob_s *iob,
  *
  ****************************************************************************/
 
-int iob_concat_queue(FAR struct iob_queue_s *dest,
-                     FAR struct iob_queue_s *src);
+void iob_concat_queue(FAR struct iob_queue_s *dest,
+                      FAR struct iob_queue_s *src);
 
 /****************************************************************************
  * Name: iob_remove_queue
@@ -758,26 +748,6 @@ void iob_dump(FAR const char *msg, FAR struct iob_s *iob, unsigned int len,
               unsigned int offset);
 #else
 #  define iob_dump(wrb)
-#endif
-
-/****************************************************************************
- * Name: iob_getuserstats
- *
- * Description:
- *   Return a reference to the IOB usage statistics for the IOB
- *   consumer/producer
- *
- * Input Parameters:
- *   userid - id representing the IOB producer/consumer
- *
- * Returned Value:
- *   None.
- *
- ****************************************************************************/
-
-#if !defined(CONFIG_DISABLE_MOUNTPOINT) && defined(CONFIG_FS_PROCFS) && \
-    !defined(CONFIG_FS_PROCFS_EXCLUDE_IOBINFO)
-void iob_getstats(FAR struct iob_stats_s *stats);
 #endif
 
 #endif /* CONFIG_MM_IOB */

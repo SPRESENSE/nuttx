@@ -86,7 +86,7 @@
 
 /* Buffers must be aligned to the cache line size */
 
-#define DCACHE_LINEMASK (ARMV7M_DCACHE_LINESIZE -1)
+#define DCACHE_LINEMASK (ARCH_DCACHE_LINESIZE -1)
 
 /* Configurable size of a request/descriptor buffers */
 
@@ -2877,6 +2877,7 @@ static int imxrt_qtd_ioccheck(struct imxrt_qtd_s *qtd, uint32_t **bp,
                               void *arg, struct imxrt_ehci_dev_s *ehci_dev)
 {
   struct imxrt_epinfo_s *epinfo = (struct imxrt_epinfo_s *)arg;
+
   DEBUGASSERT(qtd && epinfo);
 
   /* Make sure we reload the QH from memory */
@@ -3391,7 +3392,7 @@ static inline void imxrt_portsc_bottomhalf(struct imxrt_ehci_dev_s *ehci_dev)
                 }
               else
                 {
-                   usbhost_vtrace1(EHCI_VTRACE1_PORTSC_DISCALREADY, portsc);
+                  usbhost_vtrace1(EHCI_VTRACE1_PORTSC_DISCALREADY, portsc);
                 }
             }
         }
@@ -4251,6 +4252,7 @@ static int imxrt_alloc(struct usbhost_driver_s *drvr,
                        uint8_t **buffer, size_t *maxlen)
 {
   int ret = -ENOMEM;
+
   DEBUGASSERT(drvr && buffer && maxlen);
 
   /* The only special requirements for transfer/descriptor buffers are that
@@ -4258,7 +4260,7 @@ static int imxrt_alloc(struct usbhost_driver_s *drvr,
    * multiple of the cache line size in length.
    */
 
-  *buffer = kmm_memalign(ARMV7M_DCACHE_LINESIZE, IMXRT_EHCI_BUFSIZE);
+  *buffer = kmm_memalign(ARCH_DCACHE_LINESIZE, IMXRT_EHCI_BUFSIZE);
   if (*buffer)
     {
       *maxlen = IMXRT_EHCI_BUFSIZE;
@@ -4345,7 +4347,7 @@ static int imxrt_ioalloc(struct usbhost_driver_s *drvr,
    */
 
   buflen  = (buflen + DCACHE_LINEMASK) & ~DCACHE_LINEMASK;
-  *buffer = kumm_memalign(ARMV7M_DCACHE_LINESIZE, buflen);
+  *buffer = kumm_memalign(ARCH_DCACHE_LINESIZE, buflen);
   return *buffer ? OK : -ENOMEM;
 }
 

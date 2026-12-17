@@ -84,19 +84,45 @@ static const struct pm_governor_s g_stability_governor_ops =
   NULL                             /* priv */
 };
 
+#ifdef PM_GOVERNOR_STABILITY_THRESH
+static const
+clock_t g_stability_governor_thresh[CONFIG_PM_NDOMAINS][PM_COUNT] =
+{
+  PM_GOVERNOR_STABILITY_THRESH
+};
+#else
 static const clock_t g_stability_governor_thresh[PM_COUNT] =
 {
   0,
   CONFIG_PM_GOVERNOR_STABILITY_IDLE_THRESH,
   CONFIG_PM_GOVERNOR_STABILITY_STANDBY_THRESH,
-  CONFIG_PM_GOVERNOR_STABILITY_SLEEP_THRESH,
+  CONFIG_PM_GOVERNOR_STABILITY_SLEEP_THRESH
 };
+#endif
 
 static struct pm_stability_governor_s g_stability_governor;
 
 /****************************************************************************
  * Private Functions
  ****************************************************************************/
+
+/****************************************************************************
+ * Name: stability_governor_thresh
+ *
+ * Description:
+ *   Return the stability threshold of a PM state in a domain.
+ *
+ ****************************************************************************/
+
+static clock_t stability_governor_thresh(int domain, enum pm_state_e state)
+{
+#ifdef PM_GOVERNOR_STABILITY_THRESH
+  return g_stability_governor_thresh[domain][state];
+#else
+  UNUSED(domain);
+  return g_stability_governor_thresh[state];
+#endif
+}
 
 /* Timer cb only to make sure system will wake from WFI */
 
@@ -136,7 +162,11 @@ static void stability_governor_statechanged(int domain,
       clock_t thresh;
 
       state = g_stability_governor.domain[domain].state_pending;
+#ifdef PM_GOVERNOR_STABILITY_THRESH
+      thresh = g_stability_governor_thresh[domain][state];
+#else
       thresh = g_stability_governor_thresh[state];
+#endif
 
       if (thresh > 0 && state != newstate)
         {
@@ -176,11 +206,11 @@ static enum pm_state_e stability_governor_checkstate(int domain)
 
   /* If pm stability check disabled state or pm stable enough, do nothing */
 
-  if (g_stability_governor_thresh[state] > 0 &&
+  if (stability_governor_thresh(domain, state) > 0 &&
      (!wdog_wakeup || state_pending != state))
     {
       state = pdom->state;
-      if (g_stability_governor_thresh[state] > 0)
+      if (stability_governor_thresh(domain, state) > 0)
         {
           /* The domain last state can not be backward, need to holding
            * to the lowest power-level with stability check disabled
@@ -188,7 +218,7 @@ static enum pm_state_e stability_governor_checkstate(int domain)
 
           for (; state > PM_NORMAL; state--)
             {
-              if (g_stability_governor_thresh[state] == 0)
+              if (stability_governor_thresh(domain, state) == 0)
                 {
                   break;
                 }

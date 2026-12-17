@@ -83,8 +83,8 @@
  * invalidation.
  */
 
-#ifdef CONFIG_ARMV7M_DCACHE
-#  define EDMA_ALIGN  ARMV7M_DCACHE_LINESIZE
+#ifdef CONFIG_ARCH_DCACHE
+#  define EDMA_ALIGN  ARCH_DCACHE_LINESIZE
 #else
 /* 32 byte alignment for TCDs is required for scatter gather */
 
@@ -482,10 +482,10 @@ static void kinetis_dmaterminate(struct kinetis_dmach_s *dmach, int result)
        * if not continue to free tcds in chain
        */
 
-       next = dmach->flags & EDMA_CONFIG_LOOPDEST ?
-              NULL : (struct kinetis_edmatcd_s *)tcd->dlastsga;
+      next = dmach->flags & EDMA_CONFIG_LOOPDEST ?
+             NULL : (struct kinetis_edmatcd_s *)tcd->dlastsga;
 
-       kinetis_tcd_free_nolock(tcd);
+      kinetis_tcd_free_nolock(tcd);
     }
 
   dmach->head = NULL;

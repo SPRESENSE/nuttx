@@ -1088,7 +1088,7 @@ static void inotify_queue_parent_event(FAR char *path, uint32_t mask,
   list = inotify_get_watch_list(path);
   if (list != NULL && (remote || !NOTIFY_IS_REMOTE(list)))
     {
-      inotify_queue_watch_list_event(list, mask | IN_ISDIR, cookie, name);
+      inotify_queue_watch_list_event(list, mask, cookie, name);
     }
 }
 
@@ -1105,7 +1105,6 @@ static void notify_queue_path_event2(FAR const char *path, uint32_t mask,
                                      bool remote)
 {
   FAR struct inotify_watch_list_s *list;
-  FAR char *abspath;
   FAR char *pathbuffer;
   uint32_t cookie = 0;
 
@@ -1134,25 +1133,29 @@ static void notify_queue_path_event2(FAR const char *path, uint32_t mask,
       return;
     }
 
-  abspath = lib_realpath(path, pathbuffer, true);
-  if (abspath == NULL)
+  if (lib_realpath(path, pathbuffer, true) < 0)
     {
       lib_put_pathbuffer(pathbuffer);
       return;
     }
 
-  list = inotify_get_watch_list(abspath);
-  inotify_queue_parent_event(abspath, mask, cookie, remote);
+  list = inotify_get_watch_list(pathbuffer);
+  inotify_queue_parent_event(pathbuffer, mask, cookie, remote);
   lib_put_pathbuffer(pathbuffer);
   if (list == NULL || (!remote && NOTIFY_IS_REMOTE(list)))
     {
       return;
     }
 
+  /* The events of the watched file or directory itself have no IN_ISDIR
+   * when it goes (IN_MOVE_SELF, IN_DELETE_SELF), as on Linux
+   */
+
   if (mask & IN_MOVED_FROM)
     {
       mask ^= IN_MOVED_FROM;
       mask |= IN_MOVE_SELF;
+      mask &= ~IN_ISDIR;
     }
 
   if (mask & IN_MOVED_TO)
@@ -1164,6 +1167,7 @@ static void notify_queue_path_event2(FAR const char *path, uint32_t mask,
     {
       mask ^= IN_DELETE;
       mask |= IN_DELETE_SELF;
+      mask &= ~IN_ISDIR;
     }
 
   if (mask != 0)
@@ -1529,7 +1533,6 @@ int file_notify_add_watch(FAR struct file *filep, FAR const char *pathname,
   FAR struct inotify_watch_s *watch;
   FAR struct inotify_watch_s *old;
   FAR char *tmpbuffer;
-  FAR char *abspath;
   struct stat buf;
   int ret;
 
@@ -1549,14 +1552,13 @@ int file_notify_add_watch(FAR struct file *filep, FAR const char *pathname,
       return -ENOMEM;
     }
 
-  abspath = lib_realpath(pathname, tmpbuffer, mask & IN_DONT_FOLLOW);
-  if (abspath == NULL)
+  ret = lib_realpath(pathname, tmpbuffer, mask & IN_DONT_FOLLOW);
+  if (ret < 0)
     {
-      ret = -get_errno();
       goto out_free;
     }
 
-  ret = nx_stat(abspath, &buf, 1);
+  ret = nx_stat(tmpbuffer, &buf, 1);
   if (ret < 0)
     {
       goto out_free;
@@ -1570,10 +1572,10 @@ int file_notify_add_watch(FAR struct file *filep, FAR const char *pathname,
 
   nxmutex_lock(&g_inotify.lock);
   nxmutex_lock(&dev->lock);
-  list = inotify_get_watch_list(abspath);
+  list = inotify_get_watch_list(tmpbuffer);
   if (list == NULL)
     {
-      list = inotify_alloc_watch_list(abspath);
+      list = inotify_alloc_watch_list(tmpbuffer);
       if (list == NULL)
         {
           ret = -ENOMEM;
@@ -1631,7 +1633,7 @@ out:
 
   if (ret >= 0)
     {
-      inotify_update_watch(list, abspath, NOTIFY_WATCH_ADD);
+      inotify_update_watch(list, tmpbuffer, NOTIFY_WATCH_ADD);
     }
 
 out_free:
@@ -1722,20 +1724,17 @@ void notify_initialize(void)
 
 void notify_open(FAR const char *path, int oflags)
 {
-  uint32_t mask = IN_OPEN;
+  uint32_t isdir = (oflags & O_DIRECTORY) != 0 ? IN_ISDIR : 0;
 
-  if (oflags & O_DIRECTORY)
-    {
-      mask |= IN_ISDIR;
-    }
-
-  if (oflags & O_CREAT)
-    {
-      mask |= IN_CREATE;
-    }
+  /* IN_CREATE and IN_OPEN are two events, as on Linux */
 
   nxmutex_lock(&g_inotify.lock);
-  notify_queue_path_event(path, mask);
+  if (oflags & O_CREAT)
+    {
+      notify_queue_path_event(path, IN_CREATE | isdir);
+    }
+
+  notify_queue_path_event(path, IN_OPEN | isdir);
   nxmutex_unlock(&g_inotify.lock);
 }
 
@@ -1749,13 +1748,15 @@ void notify_open(FAR const char *path, int oflags)
 
 void notify_close(FAR const char *path, int oflags)
 {
+  uint32_t isdir = (oflags & O_DIRECTORY) != 0 ? IN_ISDIR : 0;
+
   if ((oflags & O_ACCMODE) != O_RDONLY)
     {
-      notify_queue_path_event(path, IN_CLOSE_WRITE);
+      notify_queue_path_event(path, IN_CLOSE_WRITE | isdir);
     }
   else
     {
-      notify_queue_path_event(path, IN_CLOSE_NOWRITE);
+      notify_queue_path_event(path, IN_CLOSE_NOWRITE | isdir);
     }
 }
 
@@ -1842,6 +1843,21 @@ void notify_unlink(FAR const char *path)
 }
 
 /****************************************************************************
+ * Name: notify_rmdir
+ *
+ * Description:
+ *   The hook is called when a directory is removed.
+ *
+ ****************************************************************************/
+
+void notify_rmdir(FAR const char *path)
+{
+  nxmutex_lock(&g_inotify.lock);
+  notify_queue_path_event(path, IN_DELETE | IN_ISDIR);
+  nxmutex_unlock(&g_inotify.lock);
+}
+
+/****************************************************************************
  * Name: notify_unmount
  *
  * Description:
@@ -1890,23 +1906,21 @@ void notify_create(FAR const char *path)
  * Name: notify_rename
  *
  * Description:
- *   The hook is called when the file is moved.
+ *   The hook is called when the file is moved.  ISDIR tells if the moved
+ *   object is a directory: both events then have IN_ISDIR, as on Linux.
+ *   The type of a target that the rename replaced does not count.
  *
  ****************************************************************************/
 
-void notify_rename(FAR const char *oldpath, bool oldisdir,
-                   FAR const char *newpath, bool newisdir)
+void notify_rename(FAR const char *oldpath, FAR const char *newpath,
+                   bool isdir)
 {
   uint32_t newmask = IN_MOVED_TO;
   uint32_t oldmask = IN_MOVED_FROM;
 
-  if (newisdir)
+  if (isdir)
     {
       newmask |= IN_ISDIR;
-    }
-
-  if (oldisdir)
-    {
       oldmask |= IN_ISDIR;
     }
 

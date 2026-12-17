@@ -31,7 +31,7 @@
 #include <nuttx/note/noteram_driver.h>
 #include <nuttx/note/notestream_driver.h>
 #include <nuttx/rtt.h>
-#include <nuttx/trace32/note_fdx.h>
+#include <nuttx/t32.h>
 
 #include "note_driver.h"
 
@@ -55,7 +55,7 @@ static void note_driver_instrument_enter(FAR void *this_fn,
                                          FAR void *call_site,
                                          FAR void *arg)
 {
-  sched_note_event_ip(NOTE_TAG_ALWAYS, (uintptr_t)this_fn,
+  sched_note_event_ip(NOTE_TAG_ALWAYS, LOG_INFO, (uintptr_t)this_fn,
                       NOTE_DUMP_BEGIN, NULL, 0);
 }
 
@@ -63,7 +63,7 @@ static void note_driver_instrument_leave(FAR void *this_fn,
                                          FAR void *call_site,
                                          FAR void *arg)
 {
-  sched_note_event_ip(NOTE_TAG_ALWAYS, (uintptr_t)this_fn,
+  sched_note_event_ip(NOTE_TAG_ALWAYS, LOG_INFO, (uintptr_t)this_fn,
                       NOTE_DUMP_END, NULL, 0);
 }
 #endif

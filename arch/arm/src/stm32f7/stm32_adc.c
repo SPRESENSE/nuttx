@@ -830,6 +830,7 @@ static void tim_modifyreg32(struct stm32_dev_s *priv, int offset,
                             uint32_t clrbits, uint32_t setbits)
 {
   uint32_t addr = priv->tbase + offset;
+
   putreg32((getreg32(addr) & ~clrbits) | setbits, addr);
 }
 
@@ -2836,9 +2837,13 @@ static void adc_sampletime_write(struct stm32_adc_dev_s *dev)
       value |= priv->sample_rate[i] << (shift * 3);
       switch (i)
         {
+          /* SMPR1 holds the sample times of channels 10 to 18 and SMPR2
+           * those of channels 0 to 9.
+           */
+
           case (ADC_CHANNELS_NUMBER - 1):
             {
-              adc_putreg(priv, STM32_ADC_SMPR2_OFFSET, value);
+              adc_putreg(priv, STM32_ADC_SMPR1_OFFSET, value);
               shift = 0;
               value = 0;
               break;
@@ -2846,7 +2851,7 @@ static void adc_sampletime_write(struct stm32_adc_dev_s *dev)
 
           case 9:
             {
-              adc_putreg(priv, STM32_ADC_SMPR1_OFFSET, value);
+              adc_putreg(priv, STM32_ADC_SMPR2_OFFSET, value);
               shift = 0;
               value = 0;
               break;

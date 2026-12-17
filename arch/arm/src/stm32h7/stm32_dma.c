@@ -1298,9 +1298,9 @@ static void stm32_sdma_setup(DMA_HANDLE handle, stm32_dmacfg_t *cfg)
           timeout--;
         }
 
-        DEBUGASSERT(timeout != 0 &&
-                    (dmachan_getreg(dmachan, STM32_DMA_SCR_OFFSET) &
-                     DMA_SCR_EN) == 0);
+      DEBUGASSERT(timeout != 0 &&
+                  (dmachan_getreg(dmachan, STM32_DMA_SCR_OFFSET) &
+                   DMA_SCR_EN) == 0);
     }
 
   /* "... All the stream dedicated bits set in the status register (DMA_LISR
@@ -1588,8 +1588,8 @@ static bool stm32_sdma_capable(stm32_dmacfg_t *cfg)
       return false;
     }
 
-#  if defined(CONFIG_ARMV7M_DCACHE) && \
-     !defined(CONFIG_ARMV7M_DCACHE_WRITETHROUGH)
+#  if defined(CONFIG_ARCH_DCACHE) && \
+     !defined(CONFIG_ARCH_DCACHE_WRITETHROUGH)
   /* buffer alignment is required for RX DMA transfers with dcache in
    * buffered mode (not write-through) because arch_invalidate_dcache could
    * lose buffered writes
@@ -1598,14 +1598,14 @@ static bool stm32_sdma_capable(stm32_dmacfg_t *cfg)
   if ((ccr & DMA_SCR_DIR_MASK) == DMA_SCR_DIR_P2M ||
       (ccr & DMA_SCR_DIR_MASK) == DMA_SCR_DIR_M2M)
     {
-      if ((cfg->maddr & (ARMV7M_DCACHE_LINESIZE - 1)) != 0 ||
-          ((mend + 1) & (ARMV7M_DCACHE_LINESIZE - 1)) != 0)
+      if ((cfg->maddr & (ARCH_DCACHE_LINESIZE - 1)) != 0 ||
+          ((mend + 1) & (ARCH_DCACHE_LINESIZE - 1)) != 0)
         {
           dmainfo("stm32_dmacapable: dcache unaligned "
                   "maddr:0x%08" PRIx32 " mend:0x%08" PRIx32 "\n",
                   cfg->maddr, mend);
 #if !defined(CONFIG_STM32_DMACAPABLE_ASSUME_CACHE_ALIGNED)
-      return false;
+          return false;
 #endif
         }
     }
@@ -1857,6 +1857,7 @@ static int stm32_bdma_interrupt(int irq, void *context, void *arg)
 static inline int32_t stm32_sdma_scr_2_bdma_ccr(int32_t scr)
 {
   uint32_t ccr = 0;
+
   ccr |= (scr & DMA_SCR_CT) ? BDMA_CCR_CT : 0;
   ccr |= (scr & DMA_SCR_DBM) ? BDMA_CCR_DBM : 0;
   ccr |= (scr & DMA_SCR_PL_MASK) >> (DMA_SCR_PL_SHIFT - BDMA_CCR_PRILO);
@@ -1938,9 +1939,9 @@ static void stm32_bdma_setup(DMA_HANDLE handle, stm32_dmacfg_t *cfg)
           timeout--;
         }
 
-        DEBUGASSERT(timeout != 0 &&
-                    (dmachan_getreg(dmachan, STM32_BDMACH_CCR_OFFSET) &
-                        BDMA_CCR_EN) == 0);
+      DEBUGASSERT(timeout != 0 &&
+                  (dmachan_getreg(dmachan, STM32_BDMACH_CCR_OFFSET) &
+                      BDMA_CCR_EN) == 0);
     }
 
   /* "... All the stream dedicated bits set in the status register BDMA_ISR
@@ -2162,17 +2163,17 @@ static bool stm32_bdma_capable(stm32_dmacfg_t *cfg)
       return false;
     }
 
-#  if defined(CONFIG_ARMV7M_DCACHE) &&                  \
-      !defined(CONFIG_ARMV7M_DCACHE_WRITETHROUGH)
+#  if defined(CONFIG_ARCH_DCACHE) &&                  \
+      !defined(CONFIG_ARCH_DCACHE_WRITETHROUGH)
   /* buffer alignment is required for DMA transfers with dcache in buffered
    * mode (not write-through) because a) arch_invalidate_dcache could lose
    * buffered writes and b) arch_flush_dcache could corrupt adjacent memory
    * if the maddr and the mend+1, the next next address are not on
-   * ARMV7M_DCACHE_LINESIZE boundaries.
+   * ARCH_DCACHE_LINESIZE boundaries.
    */
 
-  if ((cfg->maddr & (ARMV7M_DCACHE_LINESIZE - 1)) != 0 ||
-      ((mend + 1) & (ARMV7M_DCACHE_LINESIZE - 1)) != 0)
+  if ((cfg->maddr & (ARCH_DCACHE_LINESIZE - 1)) != 0 ||
+      ((mend + 1) & (ARCH_DCACHE_LINESIZE - 1)) != 0)
     {
       dmainfo("stm32_dmacapable: dcache unaligned "
               "maddr:0x%08" PRIx32 " mend:0x%08" PRIx32 "\n",

@@ -26,10 +26,8 @@
 
 #include <nuttx/config.h>
 
-#include <stdbool.h>
-
-#include <nuttx/nuttx.h>
 #include <nuttx/mm/iob.h>
+#include <nuttx/mm/mempool.h>
 
 #include "iob.h"
 
@@ -37,109 +35,78 @@
  * Pre-processor Definitions
  ****************************************************************************/
 
-/* Fix the I/O Buffer size with specified alignment size */
+#define IOBPOOL_DEFINE(name, blksize, blkcnt) \
+  MEMPOOL_DEFINE_WITH_THROTTLE_ALIGN(name, \
+                                     (FAR void *)(uintptr_t)blksize, \
+                                     IOB_ALIGN_SIZE(blksize), \
+                                     blkcnt, 0, 0, \
+                                     CONFIG_IOB_THROTTLE, IOB_ALIGNMENT);
 
-#ifdef CONFIG_IOB_ALLOC
-#  define IOB_ALIGN_SIZE  ALIGN_UP(sizeof(struct iob_s) + CONFIG_IOB_BUFSIZE, \
-                                   IOB_ALIGNMENT)
-#else
-#  define IOB_ALIGN_SIZE  ALIGN_UP(sizeof(struct iob_s), IOB_ALIGNMENT)
-#endif
-
-#define IOB_BUFFER_SIZE   (IOB_ALIGN_SIZE * CONFIG_IOB_NBUFFERS + \
-                           IOB_ALIGNMENT - 1)
+#define IOBPOOL_DEFINE_SECTION(name, blksize, blkcnt, section) \
+  MEMPOOL_DEFINE_WITH_THROTTLE_ALIGN_SECTION(name, \
+                                             (FAR void *)(uintptr_t)blksize, \
+                                             IOB_ALIGN_SIZE(blksize), \
+                                             blkcnt, 0, 0, \
+                                             CONFIG_IOB_THROTTLE, \
+                                             IOB_ALIGNMENT, section);
 
 /****************************************************************************
  * Private Data
  ****************************************************************************/
 
-/* Following raw buffer will be divided into iob_s instances, the initial
- * procedure will ensure that the member io_data of each iob_s is aligned
- * to the IOB_ALIGNMENT memory boundary.
- */
+/* Static buffer for IOB mempool. */
 
 #ifdef IOB_SECTION
-static uint8_t g_iob_buffer[IOB_BUFFER_SIZE]
-  locate_data(CONFIG_IOB_SECTION);
+IOBPOOL_DEFINE_SECTION(g_iob1, CONFIG_IOB_BUFSIZE, CONFIG_IOB_NBUFFERS,
+                       IOB_SECTION);
 #else
-static uint8_t g_iob_buffer[IOB_BUFFER_SIZE];
+IOBPOOL_DEFINE(g_iob1, CONFIG_IOB_BUFSIZE, CONFIG_IOB_NBUFFERS);
+#endif
+
+#if CONFIG_IOB_NPOOLS > 1
+#ifdef IOB_SECTION2
+IOBPOOL_DEFINE_SECTION(g_iob2, CONFIG_IOB_BUFSIZE2, CONFIG_IOB_NBUFFERS2,
+                       IOB_SECTION2);
+#elif defined(IOB_SECTION)
+IOBPOOL_DEFINE_SECTION(g_iob2, CONFIG_IOB_BUFSIZE2, CONFIG_IOB_NBUFFERS2,
+                       IOB_SECTION);
+#else
+IOBPOOL_DEFINE(g_iob2, CONFIG_IOB_BUFSIZE2, CONFIG_IOB_NBUFFERS2);
+#endif
+#endif
+
+#if CONFIG_IOB_NPOOLS > 2
+#ifdef IOB_SECTION3
+IOBPOOL_DEFINE_SECTION(g_iob3, CONFIG_IOB_BUFSIZE3, CONFIG_IOB_NBUFFERS3,
+                       IOB_SECTION3);
+#elif defined(IOB_SECTION2)
+IOBPOOL_DEFINE_SECTION(g_iob3, CONFIG_IOB_BUFSIZE3, CONFIG_IOB_NBUFFERS3,
+                       IOB_SECTION2);
+#elif defined(IOB_SECTION)
+IOBPOOL_DEFINE_SECTION(g_iob3, CONFIG_IOB_BUFSIZE3, CONFIG_IOB_NBUFFERS3,
+                       IOB_SECTION);
+#else
+IOBPOOL_DEFINE(g_iob3, CONFIG_IOB_BUFSIZE3, CONFIG_IOB_NBUFFERS3);
+#endif
 #endif
 
 /****************************************************************************
  * Public Data
  ****************************************************************************/
 
-/* A list of all free, unallocated I/O buffers */
+/* Multiple mempool for I/O buffers */
 
-FAR struct iob_s *g_iob_freelist;
-
-/* A list of I/O buffers that are committed for allocation */
-
-FAR struct iob_s *g_iob_committed;
-
-sem_t g_iob_sem = SEM_INITIALIZER(0);
-
-/* Counting that tracks the number of free IOBs */
-
-int16_t g_iob_count = CONFIG_IOB_NBUFFERS;
-
-#if CONFIG_IOB_THROTTLE > 0
-
-sem_t g_throttle_sem = SEM_INITIALIZER(0);
-
-/* Wait Counts for throttle */
-
-int16_t g_throttle_wait = 0;
+FAR struct mempool_s *g_iob_pool[CONFIG_IOB_NPOOLS] =
+{
+  &g_iob1,
+#if CONFIG_IOB_NPOOLS > 1
+  &g_iob2,
 #endif
-
-volatile spinlock_t g_iob_lock = SP_UNLOCKED;
+#if CONFIG_IOB_NPOOLS > 2
+  &g_iob3,
+#endif
+};
 
 /****************************************************************************
  * Public Functions
  ****************************************************************************/
-
-/****************************************************************************
- * Name: iob_initialize
- *
- * Description:
- *   Set up the I/O buffers for normal operations.
- *
- ****************************************************************************/
-
-void iob_initialize(void)
-{
-  int i;
-  uintptr_t buf;
-  size_t offset;
-
-  /* Get a start address which plus offsetof(struct iob_s, io_data) is
-   * aligned to the IOB_ALIGNMENT memory boundary
-   */
-
-#ifdef CONFIG_IOB_ALLOC
-  offset = sizeof(struct iob_s);
-#else
-  offset = offsetof(struct iob_s, io_data);
-#endif
-  buf = ALIGN_UP((uintptr_t)g_iob_buffer + offset, IOB_ALIGNMENT) - offset;
-
-  /* Get I/O buffer instance from the start address and add each I/O buffer
-   * to the free list
-   */
-
-  for (i = 0; i < CONFIG_IOB_NBUFFERS; i++)
-    {
-      FAR struct iob_s *iob = (FAR struct iob_s *)(buf + i * IOB_ALIGN_SIZE);
-
-      DEBUGASSERT(((uintptr_t)iob & IOB_FLAGS_MASK) == 0);
-
-      /* Add the pre-allocate I/O buffer to the head of the free list */
-
-      iob->io_flink   = g_iob_freelist;
-#ifdef CONFIG_IOB_ALLOC
-      iob->io_bufsize = CONFIG_IOB_BUFSIZE;
-      iob->io_data    = (FAR uint8_t *)(iob + 1);
-#endif
-      g_iob_freelist  = iob;
-    }
-}

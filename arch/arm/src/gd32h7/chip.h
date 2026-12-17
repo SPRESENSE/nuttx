@@ -47,11 +47,11 @@
 
 /* Number of external interrupt vectors, for the armv7-m vector table */
 
-#define ARMV7M_PERIPHERAL_INTERRUPTS GD32H7_IRQ_NEXTINT
+#define ARM_PERIPHERAL_INTERRUPTS GD32H7_IRQ_NEXTINT
 
 /* Cache line sizes (in bytes) of the Cortex-M7 */
 
-#define ARMV7M_DCACHE_LINESIZE 32
-#define ARMV7M_ICACHE_LINESIZE 32
+#define ARCH_DCACHE_LINESIZE 32
+#define ARCH_ICACHE_LINESIZE 32
 
 #endif /* __ARCH_ARM_SRC_GD32H7_CHIP_H */

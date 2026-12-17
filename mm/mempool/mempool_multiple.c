@@ -55,47 +55,6 @@ struct mpool_chunk_s
   size_t used;
 };
 
-struct mempool_multiple_s
-{
-  FAR struct mempool_s         *pools;       /* The memory pool array */
-  size_t                        npools;      /* The number of memory pool array elements */
-  size_t                        expandsize;  /* The number not will use it to init erery
-                                              * pool expandsize
-                                              */
-  size_t                        minpoolsize; /* The number is align for each memory pool */
-  FAR void                     *arg;         /* This pointer is used to store the user's
-                                              * private data
-                                              */
-  mempool_multiple_alloc_t      alloc;       /* The alloc function for mempool */
-  mempool_multiple_alloc_size_t alloc_size;  /* Get the address size of the
-                                              * alloc function
-                                              */
-  mempool_multiple_free_t       free;        /* The free function for mempool */
-  size_t                        alloced;     /* Total size of alloc */
-
-  /* This delta describes the relationship between the block size of each
-   * mempool in multiple mempool by user initialized. It is automatically
-   * detected by the mempool_multiple_init function. If the delta is not
-   * equal to 0, the block size of the pool in the multiple mempool is an
-   * arithmetic progressions, otherwise it is an increasing progressions.
-   */
-
-  size_t                        delta;
-
-  /* It is used to record the information recorded by the mempool during
-   * expansion, and find the mempool by adding an index
-   */
-
-  rmutex_t                      lock;
-  sq_queue_t                    chunk_queue;
-  size_t                        chunksize;
-  size_t                        init_chunksize;
-  size_t                        dict_used;
-  size_t                        dict_col_num_log2;
-  size_t                        dict_row_num;
-  FAR struct mpool_dict_s     **dict;
-};
-
 /****************************************************************************
  * Private Functions
  ****************************************************************************/
@@ -386,8 +345,8 @@ static void mempool_multiple_check(FAR struct mempool_s *pool,
  * Description:
  *   Initialize multiple memory pool, each element represents a memory pool.
  *   The user needs to specify the initialization information of each mempool
- *   in the array, including blocksize, initialsize, expandsize,
- *   interruptsize, wait. These mempool will be initialized by mempool_init.
+ *   in the array, including blocksize, initialsize, expandsize, wait.
+ *   These mempool will be initialized by mempool_init.
  *   The name of all mempool are "name".
  *
  *   This function will initialize the member delta by detecting the
@@ -430,6 +389,16 @@ mempool_multiple_init(FAR const char *name,
             }
         }
 
+      /* The dictionary index sits at the start of every chunk and the
+       * first block starts minpoolsize bytes later, so the chunk header
+       * must be at least one index wide.
+       */
+
+      if (minpoolsize < sizeof(size_t))
+        {
+          minpoolsize = sizeof(size_t);
+        }
+
       mempoolsize = sizeof(struct mempool_multiple_s) +
                     config->npools * sizeof(struct mempool_s);
       mpool = alloc(arg, sizeof(uintptr_t), mempoolsize);
@@ -457,6 +426,7 @@ mempool_multiple_init(FAR const char *name,
             {
               pools[i].blocksize = config->poolsize[i];
               pools[i].expandsize = config->expandsize - mpool->minpoolsize;
+              pools[i].throttle = config->throttle;
               pools[i].priv = mpool;
               pools[i].name = name;
               pools[i].alloc = mempool_multiple_alloc_callback;
@@ -532,7 +502,7 @@ mempool_multiple_init(FAR const char *name,
 }
 
 /****************************************************************************
- * Name: mempool_multiple_alloc
+ * Name: mempool_multiple_alloc_throttled
  *
  * Description:
  *   Allocate an block from specific multiple memory pool.
@@ -543,14 +513,19 @@ mempool_multiple_init(FAR const char *name,
  * Input Parameters:
  *   mpool - The handle of multiple memory pool to be used.
  *   size  - The size of alloc blk.
+ *   timeout - The maximum time (ms) to wait for a buffer to become
+ *             available.
+ *   throttled - The flag to indicate whether the allocation is throttled.
  *
  * Returned Value:
  *   The pointer to the allocated block on success; NULL on any failure.
  *
  ****************************************************************************/
 
-FAR void *mempool_multiple_alloc(FAR struct mempool_multiple_s *mpool,
-                                 size_t size)
+FAR void *
+mempool_multiple_alloc_throttled(FAR struct mempool_multiple_s *mpool,
+                                 size_t size, unsigned int timeout,
+                                 bool throttled)
 {
   FAR struct mempool_s *end;
   FAR struct mempool_s *pool;
@@ -562,7 +537,7 @@ FAR void *mempool_multiple_alloc(FAR struct mempool_multiple_s *mpool,
       end = mpool->pools + mpool->npools;
       do
         {
-          blk = mempool_allocate(pool, UINT_MAX);
+          blk = mempool_allocate_throttled(pool, timeout, throttled);
 
           if (blk)
             {
@@ -817,9 +792,8 @@ mempool_multiple_mallinfo(FAR struct mempool_multiple_s *mpool)
               struct mempoolinfo_s poolinfo;
 
               mempool_info(mpool->pools + i, &poolinfo);
-              info.fordblks += (poolinfo.ordblks + poolinfo.iordblks)
-                              * poolinfo.sizeblks;
-              info.ordblks += poolinfo.ordblks + poolinfo.iordblks;
+              info.fordblks += poolinfo.ordblks * poolinfo.sizeblks;
+              info.ordblks += poolinfo.ordblks;
               info.aordblks += poolinfo.aordblks;
               if (info.mxordblk < poolinfo.sizeblks)
                 {

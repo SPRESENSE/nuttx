@@ -590,10 +590,10 @@ void motor_aobserver_nfo_b16(FAR struct motor_aobserver_b16_s *o,
 
   LIBDSP_DEBUGASSERT(nfo != NULL);
 
-  l_ia = b16mulb16(b16mulb16((b16ONE + b16HALF), phy->ind), i_ab->a);
-  l_ib = b16mulb16(b16mulb16((b16ONE + b16HALF), phy->ind), i_ab->b);
-  r_ia = b16mulb16(b16mulb16((b16ONE + b16HALF), phy->res), i_ab->a);
-  r_ib = b16mulb16(b16mulb16((b16ONE + b16HALF), phy->res), i_ab->b);
+  l_ia = b16mulb16(phy->ind, i_ab->a);
+  l_ib = b16mulb16(phy->ind, i_ab->b);
+  r_ia = b16mulb16(phy->res, i_ab->a);
+  r_ib = b16mulb16(phy->res, i_ab->b);
 
   err = SQ_B16(phy->flux_link) - (SQ_B16(nfo->x1 - l_ia) +
                                   SQ_B16(nfo->x2 - l_ib));
@@ -698,20 +698,20 @@ void motor_sobserver_pll_b16(FAR struct motor_sobserver_b16_s *o,
 
   /* Normalize angle to range <-PI, PI> */
 
-  angle_norm_2pi_b16(&angle, -b16PI, -b16PI);
+  angle_norm_2pi_b16(&angle, -b16PI, b16PI);
 
   delta_theta = angle - so->pll_phase;
 
   /* Normalize angle to range <-PI, PI> */
 
-  angle_norm_2pi_b16(&delta_theta, -b16PI, -b16PI);
+  angle_norm_2pi_b16(&delta_theta, -b16PI, b16PI);
 
   so->pll_phase += b16mulb16((o->speed + b16mulb16(so->pll_kp, delta_theta)),
                              o->per);
 
   /* Normalize angle to range <-PI, PI> */
 
-  angle_norm_2pi_b16(&so->pll_phase, -b16PI, -b16PI);
+  angle_norm_2pi_b16(&so->pll_phase, -b16PI, b16PI);
 
   o->speed += b16mulb16(b16mulb16(so->pll_ki, delta_theta), o->per);
 }

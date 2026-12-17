@@ -20,20 +20,18 @@
 #
 # ##############################################################################
 
-list(
-  APPEND
-  SRCS
-  arm_exception.S
-  arm_saveusercontext.S
-  arm_tcbinfo.c
-  arm_busfault.c
-  arm_hardfault.c
-  arm_systemreset.c
-  arm_svcall.c
-  arm_initialstate.c
-  arm_doirq.c
-  arm_cpuinfo.c
-  arm_trigger_irq.c)
+set(SRCS
+    arm_exception.S
+    arm_saveusercontext.S
+    arm_tcbinfo.c
+    arm_busfault.c
+    arm_hardfault.c
+    arm_systemreset.c
+    arm_svcall.c
+    arm_initialstate.c
+    arm_doirq.c
+    arm_cpuinfo.c
+    arm_trigger_irq.c)
 
 if(NOT CONFIG_ARCH_ARMV6M)
   list(
@@ -53,6 +51,10 @@ endif()
 
 if(CONFIG_ARCH_ARMV8M)
   list(APPEND SRCS arm_securefault.c arm_sau.c arm_secure_irq.c)
+endif()
+
+if(CONFIG_ARM_PACBTI)
+  list(APPEND SRCS arm_pacbticonfig.c)
 endif()
 
 if(CONFIG_ARCH_FPU)

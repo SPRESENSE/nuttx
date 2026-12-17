@@ -29,6 +29,7 @@
 
 #include <sys/types.h>
 #include <stdbool.h>
+#include <limits.h>
 
 #include <nuttx/queue.h>
 #include <nuttx/mm/mm.h>
@@ -62,27 +63,107 @@
  *   prealloc: The number of pre-allocated buffers
  *   maxalloc: The number of max allocations, 0 means no limit
  *   dynalloc: The number per dynamic allocations
+ *   throttle: The throttle number when mempool is exhausted,
+ *             0 means no limit
+ *   alignsize: The alignment size of each node in the mempool
+ *   section:  The section attribute of the mempool buffer,
  */
 
-#define MEMPOOL_DEFINE(name, blksize, prealloc, maxalloc, dynalloc) \
+#define MEMPOOL_DEFINE_WITH_THROTTLE_ALIGN_ATTR(name, priv, blksize, \
+                                               prealloc, maxalloc, \
+                                               dynalloc, throttle, \
+                                               alignsize, attr) \
   static char CONCATENATE(name, _buffer) \
   [(prealloc) * MEMPOOL_REALBLOCKSIZE(blksize) + MEMPOOL_HEADER_SIZE] \
-  aligned_data(MM_ALIGN); \
+  aligned_data(alignsize) attr; \
   static struct mempool_s name = \
     { \
       CONCATENATE(name, _buffer), \
       MEMPOOL_REALBLOCKSIZE(blksize) * (prealloc) + MEMPOOL_HEADER_SIZE, \
-      ALIGN_UP((blksize), MM_ALIGN), \
-      0, \
+      ALIGN_UP((blksize), alignsize), \
       MEMPOOL_REALBLOCKSIZE(blksize) * (dynalloc) + MEMPOOL_HEADER_SIZE, \
       (maxalloc), \
+      (throttle), \
       true, \
-      NULL, \
+      priv, \
       STRINGIFY(name), \
       NULL, \
       NULL, \
       NULL, \
     }
+
+#define MEMPOOL_DEFINE_WITH_THROTTLE_ALIGN(name, priv, blksize, prealloc, \
+                                           maxalloc, dynalloc, throttle, \
+                                           alignsize) \
+  MEMPOOL_DEFINE_WITH_THROTTLE_ALIGN_ATTR(name, priv, blksize, prealloc, \
+                                          maxalloc, dynalloc, throttle, \
+                                          alignsize, )
+
+#define MEMPOOL_DEFINE_WITH_THROTTLE_ALIGN_SECTION(name, priv, blksize, \
+                                                   prealloc, maxalloc, \
+                                                   dynalloc, throttle, \
+                                                   alignsize, section) \
+  MEMPOOL_DEFINE_WITH_THROTTLE_ALIGN_ATTR(name, priv, blksize, prealloc, \
+                                          maxalloc, dynalloc, throttle, \
+                                          alignsize, locate_data(section))
+
+#define MEMPOOL_DEFINE(name, blksize, prealloc, maxalloc, dynalloc) \
+  MEMPOOL_DEFINE_WITH_THROTTLE_ALIGN(name, NULL, blksize, prealloc, \
+                                     maxalloc, dynalloc, 0, MM_ALIGN)
+
+/* Static mempool definition related macros for bmp mode, in which:
+ *   name:     The name of the static mempool
+ *   blksize:  The size of each node in the mempool
+ *   prealloc: The number of pre-allocated buffers
+ *   maxalloc: The number of max allocations, 0 means no limit
+ *   dynalloc: The number per dynamic allocations
+ *   throttle: The throttle number when mempool is exhausted,
+ *             0 means no limit
+ *   alignsize: The alignment size of each node in the mempool
+ *   section:  The section attribute of the mempool buffer,
+ */
+
+#define MEMPOOL_DEFINE_BMP_WITH_THROTTLE_ALIGN_ATTR(name, priv, blksize, \
+                                                   prealloc, maxalloc, \
+                                                   dynalloc, throttle, \
+                                                   alignsize, attr) \
+  static DEFINE_PER_CPU_BSS_BMP(char, CONCATENATE(name, _buffer) \
+  [(prealloc) * MEMPOOL_REALBLOCKSIZE(blksize) + MEMPOOL_HEADER_SIZE]) \
+  aligned_data(alignsize) attr; \
+  static DEFINE_PER_CPU_BMP(struct mempool_s, name) = \
+    { \
+      CONCATENATE(name, _buffer), \
+      MEMPOOL_REALBLOCKSIZE(blksize) * (prealloc) + MEMPOOL_HEADER_SIZE, \
+      ALIGN_UP((blksize), alignsize), \
+      MEMPOOL_REALBLOCKSIZE(blksize) * (dynalloc) + MEMPOOL_HEADER_SIZE, \
+      (maxalloc), \
+      (throttle), \
+      true, \
+      priv, \
+      "bmp_" STRINGIFY(name), \
+      NULL, \
+      NULL, \
+      NULL, \
+    }
+
+#define MEMPOOL_DEFINE_BMP_WITH_THROTTLE_ALIGN(name, priv, blksize, prealloc, \
+                                              maxalloc, dynalloc, throttle, \
+                                              alignsize) \
+  MEMPOOL_DEFINE_BMP_WITH_THROTTLE_ALIGN_ATTR(name, priv, blksize, prealloc, \
+                                              maxalloc, dynalloc, throttle, \
+                                              alignsize, )
+
+#define MEMPOOL_DEFINE_BMP_WITH_THROTTLE_ALIGN_SECTION(name, priv, blksize, \
+                                                       prealloc, maxalloc, \
+                                                       dynalloc, throttle, \
+                                                       alignsize, section) \
+  MEMPOOL_DEFINE_BMP_WITH_THROTTLE_ALIGN_ATTR(name, priv, blksize, prealloc, \
+                                              maxalloc, dynalloc, throttle, \
+                                              alignsize, locate_data(section))
+
+#define MEMPOOL_DEFINE_BMP(name, blksize, prealloc, maxalloc, dynalloc) \
+  MEMPOOL_DEFINE_BMP_WITH_THROTTLE_ALIGN(name, NULL, blksize, prealloc, \
+                                         maxalloc, dynalloc, 0, MM_ALIGN)
 
 /****************************************************************************
  * Public Types
@@ -129,9 +210,9 @@ struct mempool_s
   FAR void  *initialbase;   /* The initial base pointer of normal mempool */
   size_t     initialsize;   /* The initialize size in normal mempool */
   size_t     blocksize;     /* The size for every block in mempool */
-  size_t     interruptsize; /* The initialize size in interrupt mempool */
   size_t     expandsize;    /* The size of expand block every time for mempool */
   size_t     maxalloc;      /* The maximum allowed alloc number, 0 means not limit */
+  size_t     throttle;      /* The throttle number when mempool is exhausted, 0 means no limit */
   bool       wait;          /* The flag of need to wait when mempool is empty */
   FAR void  *priv;          /* This pointer is used to store the user's private data */
   FAR const char *name;     /* The name of the mempool */
@@ -141,10 +222,9 @@ struct mempool_s
 
   /* Private data for memory pool */
 
-  FAR char  *ibase;   /* The interrupt mempool base pointer */
   sq_queue_t queue;   /* The free block queue in normal mempool */
-  sq_queue_t iqueue;  /* The free block queue in interrupt mempool */
   sq_queue_t equeue;  /* The expand block queue for normal mempool */
+  size_t     ntotal;  /* The number of total block in mempool */
   size_t     nalloc;  /* The number of used block in mempool */
   spinlock_t lock;    /* The protect lock to mempool */
   sem_t      waitsem; /* The semaphore of waiter get free block */
@@ -152,6 +232,48 @@ struct mempool_s
 #if defined(CONFIG_FS_PROCFS) && !defined(CONFIG_FS_PROCFS_EXCLUDE_MEMPOOL)
   struct mempool_procfs_entry_s procfs; /* The entry of procfs */
 #endif
+};
+
+struct mpool_dict_s;
+struct mempool_multiple_s
+{
+  FAR struct mempool_s         *pools;       /* The memory pool array */
+  size_t                        npools;      /* The number of memory pool array elements */
+  size_t                        expandsize;  /* The number not will use it to init erery
+                                              * pool expandsize
+                                              */
+  size_t                        minpoolsize; /* The number is align for each memory pool */
+  FAR void                     *arg;         /* This pointer is used to store the user's
+                                              * private data
+                                              */
+  mempool_multiple_alloc_t      alloc;       /* The alloc function for mempool */
+  mempool_multiple_alloc_size_t alloc_size;  /* Get the address size of the
+                                              * alloc function
+                                              */
+  mempool_multiple_free_t       free;        /* The free function for mempool */
+  size_t                        alloced;     /* Total size of alloc */
+
+  /* This delta describes the relationship between the block size of each
+   * mempool in multiple mempool by user initialized. It is automatically
+   * detected by the mempool_multiple_init function. If the delta is not
+   * equal to 0, the block size of the pool in the multiple mempool is an
+   * arithmetic progressions, otherwise it is an increasing progressions.
+   */
+
+  size_t                        delta;
+
+  /* It is used to record the information recorded by the mempool during
+   * expansion, and find the mempool by adding an index
+   */
+
+  rmutex_t                      lock;
+  sq_queue_t                    chunk_queue;
+  size_t                        chunksize;
+  size_t                        init_chunksize;
+  size_t                        dict_used;
+  size_t                        dict_col_num_log2;
+  size_t                        dict_row_num;
+  FAR struct mpool_dict_s     **dict;
 };
 
 #ifdef CONFIG_MM_RECORD
@@ -178,11 +300,11 @@ struct mempoolinfo_s
 {
   unsigned long arena;    /* This is the total size of mempool */
   unsigned long ordblks;  /* This is the number of free blocks for normal mempool */
-  unsigned long iordblks; /* This is the number of free blocks for interrupt mempool */
   unsigned long aordblks; /* This is the number of used blocks */
   unsigned long sizeblks; /* This is the size of a mempool blocks */
   unsigned long nwaiter;  /* This is the number of waiter for mempool */
   unsigned long maxalloc; /* This is the maximum allowed alloc number, 0 means not limit */
+  unsigned long throttle; /* This is the number of free blocks throttle limit */
 };
 
 /****************************************************************************
@@ -200,7 +322,7 @@ extern "C"
  * Description:
  *   Initialize a memory pool.
  *   The user needs to specify the initialization information of mempool
- *   including blocksize, initialsize, expandsize, interruptsize.
+ *   including blocksize, initialsize, expandsize.
  *
  * Input Parameters:
  *   pool - Address of the memory pool to be used.
@@ -211,6 +333,33 @@ extern "C"
  ****************************************************************************/
 
 int mempool_init(FAR struct mempool_s *pool);
+
+/****************************************************************************
+ * Name: mempool_allocate_throttled
+ *
+ * Description:
+ *   Allocate an block from a specific memory pool.
+ *
+ *   If `throttled` is true, the allocation will be denied and return NULL
+ *   if the number of currently free blocks is less than or equal to the
+ *   throttle limit.
+ *
+ *   If there isn't enough memory blocks, This function will expand memory
+ *   pool if expandsize isn't zero.
+ *
+ * Input Parameters:
+ *   pool    - Address of the memory pool to be used.
+ *   timeout - The maximum time (ms) to wait for a buffer to become
+ *             available.
+ *   throttled - An indication of the mempool allocation is "throttled".
+ *
+ * Returned Value:
+ *   The pointer to the allocated block on success; NULL on any failure.
+ *
+ ****************************************************************************/
+
+FAR void *mempool_allocate_throttled(FAR struct mempool_s *pool,
+                                     unsigned int timeout, bool throttled);
 
 /****************************************************************************
  * Name: mempool_allocate
@@ -231,7 +380,86 @@ int mempool_init(FAR struct mempool_s *pool);
  *
  ****************************************************************************/
 
-FAR void *mempool_allocate(FAR struct mempool_s *pool, unsigned int timeout);
+static inline_function
+FAR void *mempool_allocate(FAR struct mempool_s *pool, unsigned int timeout)
+{
+  return mempool_allocate_throttled(pool, timeout, true);
+}
+
+/****************************************************************************
+ * Name: mempool_tryallocate_throttled
+ *
+ * Description:
+ *   Try to allocate a block from a specific memory pool without waiting.
+ *   This is a simplified, non-blocking version that does not support
+ *   waiting or pool expansion.
+ *
+ *   If `throttled` is true, the allocation will be denied and return NULL
+ *   if the number of currently free blocks is less than or equal to the
+ *   throttle limit.
+ *
+ * Input Parameters:
+ *   pool      - Address of the memory pool to be used.
+ *   throttled - An indication of the mempool allocation is "throttled".
+ *
+ * Returned Value:
+ *   The pointer to the allocated block on success; NULL on any failure.
+ *
+ ****************************************************************************/
+
+FAR void *mempool_tryallocate_throttled(FAR struct mempool_s *pool,
+                                        bool throttled);
+
+/****************************************************************************
+ * Name: mempool_tryallocate
+ *
+ * Description:
+ *   Try to allocate a block from a specific memory pool without waiting.
+ *   This is equivalent to mempool_tryallocate_throttled() with
+ *   throttled=true.
+ *
+ * Input Parameters:
+ *   pool - Address of the memory pool to be used.
+ *
+ * Returned Value:
+ *   The pointer to the allocated block on success; NULL on any failure.
+ *
+ ****************************************************************************/
+
+static inline_function
+FAR void *mempool_tryallocate(FAR struct mempool_s *pool)
+{
+  return mempool_tryallocate_throttled(pool, true);
+}
+
+/****************************************************************************
+ * Name: mempool_zallocate_throttled
+ *
+ * Description:
+ *   Allocate an block from a specific memory pool and zero the allocated
+ *   block.
+ *
+ *   If `throttled` is true, the allocation will be denied and return NULL
+ *   if the number of currently free blocks is less than or equal to the
+ *   throttle limit.
+ *
+ *   If there isn't enough memory blocks, This function will expand memory
+ *   pool if expandsize isn't zero.
+ *
+ * Input Parameters:
+ *   pool    - Address of the memory pool to be used.
+ *   timeout - The maximum time (ms) to wait for a buffer to become
+ *             available.
+ *   throttled - An indication of the mempool allocation is "throttled".
+ *
+ * Returned Value:
+ *   The pointer to the allocated block on success; NULL on any failure.
+ *
+ ****************************************************************************/
+
+FAR void *mempool_zallocate_throttled(FAR struct mempool_s *pool,
+                                      unsigned int timeout,
+                                      bool throttled);
 
 /****************************************************************************
  * Name: mempool_zallocate
@@ -253,8 +481,12 @@ FAR void *mempool_allocate(FAR struct mempool_s *pool, unsigned int timeout);
  *
  ****************************************************************************/
 
+static inline_function
 FAR void *mempool_zallocate(FAR struct mempool_s *pool,
-                            unsigned int timeout);
+                            unsigned int timeout)
+{
+  return mempool_zallocate_throttled(pool, timeout, true);
+}
 
 /****************************************************************************
  * Name: mempool_release
@@ -268,6 +500,23 @@ FAR void *mempool_zallocate(FAR struct mempool_s *pool,
  ****************************************************************************/
 
 void mempool_release(FAR struct mempool_s *pool, FAR void *blk);
+
+/****************************************************************************
+ * Name: mempool_navail_throttled
+ *
+ * Description:
+ *   Return the number of available buffers in the mempool.
+ *
+ * Input Parameters:
+ *   pool      - Address of the memory pool to be used.
+ *   throttled - An indication of the mempool allocation is "throttled".
+ *
+ * Returned Value:
+ *   Return the number of available buffers in the mempool, 0 means no room.
+ *
+ ****************************************************************************/
+
+size_t mempool_navail_throttled(FAR struct mempool_s *pool, bool throttled);
 
 /****************************************************************************
  * Name: mempool_navail
@@ -285,7 +534,10 @@ void mempool_release(FAR struct mempool_s *pool, FAR void *blk);
  *
  ****************************************************************************/
 
-size_t mempool_navail(FAR struct mempool_s *pool);
+static inline_function size_t mempool_navail(FAR struct mempool_s *pool)
+{
+  return mempool_navail_throttled(pool, true);
+}
 
 /****************************************************************************
  * Name: mempool_info
@@ -394,7 +646,7 @@ void mempool_procfs_unregister(FAR struct mempool_procfs_entry_s *entry);
  *   Initialize multiple memory pool, each element represents a memory pool.
  *   The user needs to specify the initialization information of each mempool
  *   in the array, including blocksize, initialsize, expandsize,
- *   interruptsize, wait. These mempool will be initialized by mempool_init.
+ *   wait. These mempool will be initialized by mempool_init.
  *   The name of all mempool are "name".
  *
  *   This function will initialize the member delta by detecting the
@@ -413,14 +665,38 @@ void mempool_procfs_unregister(FAR struct mempool_procfs_entry_s *entry);
  *
  ****************************************************************************/
 
-struct mempool_multiple_s;
-
 FAR struct mempool_multiple_s *
 mempool_multiple_init(FAR const char *name,
                       FAR const struct mm_pool_config_s *config,
                       mempool_multiple_alloc_t alloc,
                       mempool_multiple_alloc_size_t alloc_size,
                       mempool_multiple_free_t free, FAR void *arg);
+
+/****************************************************************************
+ * Name: mempool_multiple_alloc_throttled
+ *
+ * Description:
+ *   Allocate an block from specific multiple memory pool.
+ *   If the mempool of the corresponding size doesn't have free block,
+ *   it will continue to alloc memory for a larger memory pool until last
+ *   mempool in multiple mempools.
+ *
+ * Input Parameters:
+ *   mpool - The handle of multiple memory pool to be used.
+ *   size  - The size of alloc blk.
+ *   timeout - The maximum time (ms) to wait for a buffer to become
+ *             available.
+ *   throttled - The flag to indicate whether the allocation is throttled.
+ *
+ * Returned Value:
+ *   The pointer to the allocated block on success; NULL on any failure.
+ *
+ ****************************************************************************/
+
+FAR void *
+mempool_multiple_alloc_throttled(FAR struct mempool_multiple_s *mpool,
+                                 size_t size, unsigned int timeout,
+                                 bool throttled);
 
 /****************************************************************************
  * Name: mempool_multiple_alloc
@@ -440,8 +716,12 @@ mempool_multiple_init(FAR const char *name,
  *
  ****************************************************************************/
 
+static inline_function
 FAR void *mempool_multiple_alloc(FAR struct mempool_multiple_s *mpool,
-                                 size_t size);
+                                 size_t size)
+{
+  return mempool_multiple_alloc_throttled(mpool, size, UINT_MAX, true);
+}
 
 /****************************************************************************
  * Name: mempool_multiple_realloc

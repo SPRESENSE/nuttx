@@ -90,7 +90,7 @@
 
 /* Buffers must be aligned to the cache line size */
 
-#define DCACHE_LINEMASK (ARMV7A_DCACHE_LINESIZE -1)
+#define DCACHE_LINEMASK (ARCH_DCACHE_LINESIZE -1)
 
 /* Configurable size of a request/descriptor buffers */
 
@@ -2459,6 +2459,7 @@ static void sam_asynch_completion(struct sam_epinfo_s *epinfo)
 static int sam_qtd_ioccheck(struct sam_qtd_s *qtd, uint32_t **bp, void *arg)
 {
   struct sam_epinfo_s *epinfo = (struct sam_epinfo_s *)arg;
+
   DEBUGASSERT(qtd && epinfo);
 
   /* Make sure we reload the QH from memory */
@@ -2960,7 +2961,7 @@ static inline void sam_portsc_bottomhalf(void)
                 }
               else
                 {
-                   usbhost_vtrace1(EHCI_VTRACE1_PORTSC_DISCALREADY, portsc);
+                  usbhost_vtrace1(EHCI_VTRACE1_PORTSC_DISCALREADY, portsc);
                 }
             }
         }
@@ -3870,6 +3871,7 @@ static int sam_alloc(struct usbhost_driver_s *drvr,
                      uint8_t **buffer, size_t *maxlen)
 {
   int ret = -ENOMEM;
+
   DEBUGASSERT(drvr && buffer && maxlen);
 
   /* The only special requirements for transfer/descriptor buffers are that
@@ -3878,7 +3880,7 @@ static int sam_alloc(struct usbhost_driver_s *drvr,
    */
 
   *buffer = (uint8_t *)
-    kmm_memalign(ARMV7A_DCACHE_LINESIZE, SAMA5_EHCI_BUFSIZE);
+    kmm_memalign(ARCH_DCACHE_LINESIZE, SAMA5_EHCI_BUFSIZE);
   if (*buffer)
     {
       *maxlen = SAMA5_EHCI_BUFSIZE;
@@ -3965,7 +3967,7 @@ static int sam_ioalloc(struct usbhost_driver_s *drvr,
    */
 
   buflen  = (buflen + DCACHE_LINEMASK) & ~DCACHE_LINEMASK;
-  *buffer = kumm_memalign(ARMV7A_DCACHE_LINESIZE, buflen);
+  *buffer = kumm_memalign(ARCH_DCACHE_LINESIZE, buflen);
   return *buffer ? OK : -ENOMEM;
 }
 

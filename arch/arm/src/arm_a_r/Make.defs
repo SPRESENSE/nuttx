@@ -20,6 +20,12 @@
 #
 ############################################################################
 
+# Common ARM files
+
+include common/Make.defs
+
+VPATH += arm_a_r
+
 # The vector table is the "head" object, i.e., the one that must forced into
 # the link in order to draw in all of the other components
 
@@ -40,6 +46,10 @@ ifeq ($(CONFIG_ARM_GIC_VERSION),2)
   ifeq ($(CONFIG_ARM_GICv2M),y)
     CMN_CSRCS += arm_gicv2m.c
   endif
+endif
+
+ifeq ($(CONFIG_ARM_GIC_VERSION),3)
+  CMN_CSRCS += arm_gicv3.c
 endif
 
 ifeq ($(CONFIG_ARM_HAVE_PTM),y)
@@ -78,6 +88,55 @@ endif
 ifneq ($(CONFIG_UP),y)
   CMN_CSRCS += arm_scu.c arm_cpucall.c arm_cpustart.c
   CMN_ASRCS += arm_cpuhead.S
+endif
+
+ifeq ($(CONFIG_ARM_MPU),y)
+  CMN_CSRCS += arm_mpu.c
+endif
+
+ifeq ($(CONFIG_ARCH_ADDRENV)$(CONFIG_ARCH_USE_MMU),yy)
+  CMN_CSRCS += arm_addrenv_mmu.c
+endif
+
+ifeq ($(CONFIG_ARCH_TRUSTZONE_SECURE),y)
+  CMN_CSRCS += arm_sm_runtime.c
+  CMN_ASRCS += arm_sm_vector.S
+endif
+
+ifeq ($(CONFIG_ARM_PSCI),y)
+  CMN_ASRCS += arm_smccc.S
+  CMN_CSRCS += arm_cpu_psci.c
+endif
+
+ifeq ($(CONFIG_ARCH_USE_MMU),y)
+  CMN_CSRCS += arm_mmu.c
+endif
+
+ifeq ($(CONFIG_LEGACY_PAGING),y)
+  CMN_ASRCS += arm_pghead.S
+  CMN_CSRCS += arm_pginitialize.c
+  CMN_CSRCS += arm_va2pte.c
+endif
+
+ifeq ($(CONFIG_ARCH_ADDRENV)$(CONFIG_ARCH_USE_MMU),yy)
+  CMN_CSRCS += arm_addrenv_utils.c arm_addrenv_perms.c arm_pgalloc.c
+  CMN_CSRCS += arm_addrenv_pgmap.c
+  ifeq ($(CONFIG_ARCH_STACK_DYNAMIC),y)
+    CMN_CSRCS += arm_addrenv_ustack.c
+  endif
+  ifeq ($(CONFIG_ARCH_KERNEL_STACK),y)
+    CMN_CSRCS += arm_addrenv_kstack.c
+  endif
+  ifeq ($(CONFIG_ARCH_VMA_MAPPING),y)
+    CMN_CSRCS += arm_addrenv_shm.c
+  endif
+endif
+
+ifeq ($(CONFIG_MM_PGALLOC),y)
+  CMN_CSRCS += arm_physpgaddr.c
+  ifeq ($(CONFIG_ARCH_PGPOOL_MAPPING),y)
+    CMN_CSRCS += arm_virtpgaddr.c
+  endif
 endif
 
 ifeq ($(CONFIG_ARCH_PERF_EVENTS_USER_ACCESS),y)

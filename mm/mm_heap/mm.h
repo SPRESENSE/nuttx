@@ -29,6 +29,7 @@
 
 #include <nuttx/config.h>
 
+#include <nuttx/board.h>
 #include <nuttx/mutex.h>
 #include <nuttx/sched.h>
 #include <nuttx/fs/procfs.h>
@@ -40,6 +41,7 @@
 #include <execinfo.h>
 #include <sys/types.h>
 #include <stdbool.h>
+#include <nuttx/atomic.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -162,6 +164,12 @@
 #define MM_PREVNODE_IS_ALLOC(node) (((node)->size & MM_PREVFREE_BIT) == 0)
 #define MM_PREVNODE_IS_FREE(node) (((node)->size & MM_PREVFREE_BIT) != 0)
 
+#ifdef CONFIG_MM_KASAN_HW_TAGS
+#  define aligned_node aligned_data(MM_ALIGN)
+#else
+#  define aligned_node
+#endif
+
 /****************************************************************************
  * Public Types
  ****************************************************************************/
@@ -176,7 +184,7 @@ typedef size_t mmsize_t;
 
 /* This describes an allocated chunk */
 
-struct mm_allocnode_s
+struct aligned_node mm_allocnode_s
 {
   mmsize_t preceding;                       /* Physical preceding chunk size */
   mmsize_t size;                            /* Size of this chunk */
@@ -278,7 +286,7 @@ struct mm_heap_s
 
   /* Free delay list, as sometimes we can't do free immdiately. */
 
-  mm_delaylist_t delay;
+  mm_delaylist_t mm_delay;
 
   /* The is a multiple mempool of the heap */
 
@@ -289,6 +297,10 @@ struct mm_heap_s
 
 #if defined(CONFIG_FS_PROCFS) && !defined(CONFIG_FS_PROCFS_EXCLUDE_MEMINFO)
   FAR struct procfs_meminfo_entry_s *mm_procfs;
+#endif
+
+#ifdef CONFIG_MM_HEAP_FORBID
+  atomic_t mm_forbid;
 #endif
 
   /* Kasan is disable or enable for this heap */
@@ -347,6 +359,37 @@ void mm_addfreechunk(FAR struct mm_heap_s *heap,
 /****************************************************************************
  * Inline Functions
  ****************************************************************************/
+
+#ifndef CONFIG_MM_HEAP_FORBID
+#  define mm_skip_operation(heap, mem, size) false
+#else
+static inline_function bool mm_skip_operation(FAR struct mm_heap_s *heap,
+                                              FAR void *mem, size_t size)
+{
+  int mask = atomic_read(&heap->mm_forbid);
+  int type;
+
+  if (mask == MM_FORBID_NONE)
+    {
+      return false;
+    }
+
+  /* Classify the operation by its (mem, size) encoding:
+   *   free:     (mem != NULL && size == 0)     -> MM_FORBID_FREE
+   *   alloc:    (mem == NULL && size != 0)     -> MM_FORBID_ALLOC
+   *   realloc:  (mem != NULL && size != 0)     -> MM_FORBID_BOTH
+   */
+
+  type = MM_FORBID_TYPE(mem, size);
+
+  if ((mask & type) == 0)
+    {
+      return false;
+    }
+
+  return board_heap_forbid_hook(heap, mem, size);
+}
+#endif
 
 static inline_function int mm_size2ndx(size_t size)
 {
@@ -408,7 +451,7 @@ void mm_addfreechunk(FAR struct mm_heap_s *heap,
 static inline_function
 FAR struct mm_delayhead_s *get_delayhead(FAR struct mm_heap_s *heap)
 {
-  return &heap->delay[CPU_SETSIZE > 1 ? this_cpu() : 0];
+  return &heap->mm_delay[CPU_SETSIZE > 1 ? this_cpu() : 0];
 }
 
 #endif /* __MM_MM_HEAP_MM_H */

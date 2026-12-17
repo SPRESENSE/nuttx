@@ -112,6 +112,9 @@ struct noteram_driver_s
   FAR struct pollfd_s *pfd;
   struct notifier_block nb;
   struct ratelimit_state_s ratelimit;
+#if CONFIG_DRIVERS_NOTERAM_POLLTIMEOUT_MS > 0
+  struct wdog_s wdog;
+#endif
 };
 
 /* The structure to hold the context data of trace dump */
@@ -154,6 +157,11 @@ noteram_dump_init_context(FAR struct noteram_dump_context_s *ctx);
 static int noteram_dump_one(FAR uint8_t *p, FAR struct lib_outstream_s *s,
                             FAR struct noteram_dump_context_s *ctx);
 #endif
+static unsigned int noteram_unread_length(FAR struct noteram_driver_s *drv);
+
+#if CONFIG_DRIVERS_NOTERAM_POLLTIMEOUT_MS > 0
+static void noteram_timeout_handler(wdparm_t arg);
+#endif
 
 /****************************************************************************
  * Private Data
@@ -190,7 +198,7 @@ static const struct note_driver_ops_s g_noteram_ops =
  * Public Data
  ****************************************************************************/
 
-struct noteram_driver_s g_noteram_driver =
+DEFINE_PER_CPU_BMP(struct noteram_driver_s, g_noteram_driver) =
 {
   {
 #ifdef CONFIG_SCHED_INSTRUMENTATION_FILTER
@@ -202,6 +210,17 @@ struct noteram_driver_s g_noteram_driver =
         CONFIG_SCHED_INSTRUMENTATION_CPUSET
 #  endif
       },
+
+#  ifdef CONFIG_SCHED_INSTRUMENTATION_DUMP
+        {
+          {
+            0
+          },
+        },
+        {
+          LOG_DEBUG,
+        }
+#  endif
     },
 #endif
     &g_noteram_ops
@@ -215,10 +234,47 @@ struct noteram_driver_s g_noteram_driver =
   NOTE_MODE_OVERWRITE_ENABLE
 #endif
 };
+#define g_noteram_driver this_cpu_var_bmp(g_noteram_driver)
 
 /****************************************************************************
  * Private Functions
  ****************************************************************************/
+
+#if CONFIG_DRIVERS_NOTERAM_POLLTIMEOUT_MS > 0
+static inline_function
+void noteram_timeout_reset(FAR struct noteram_driver_s *drv)
+{
+  /* We need locked to ensure the wdog status and dq status aligned. */
+
+  irqstate_t flags = spin_lock_irqsave(&drv->header->lock);
+
+  if (!drv->pfd)
+    {
+      wd_cancel(&drv->wdog);
+    }
+  else
+    {
+      wd_start(&drv->wdog, MSEC2TICK(CONFIG_DRIVERS_NOTERAM_POLLTIMEOUT_MS),
+               noteram_timeout_handler, (wdparm_t)drv);
+    }
+
+  spin_unlock_irqrestore(&drv->header->lock, flags);
+}
+
+static void noteram_timeout_handler(wdparm_t arg)
+{
+  FAR struct noteram_driver_s *drv = (FAR struct noteram_driver_s *)arg;
+
+  if (drv->pfd && (noteram_unread_length(drv) >= drv->threshold))
+    {
+      poll_notify(&drv->pfd, 1, POLLIN);
+    }
+
+  noteram_timeout_reset(drv);
+}
+#else
+#  define noteram_timeout_reset(drv)
+#endif /* CONFIG_RAMLOG_POLLTIMEOUT_MS > 0 */
 
 /****************************************************************************
  * Name: noteram_header_init
@@ -820,6 +876,7 @@ static int noteram_poll(FAR struct file *filep, FAR struct pollfd_s *fds,
 
 errout:
   spin_unlock_irqrestore_notrace(&drv->header->lock, flags);
+  noteram_timeout_reset(drv);
   return ret;
 }
 
@@ -909,6 +966,8 @@ static void noteram_add(FAR struct note_driver_s *driver,
     {
       poll_notify(&drv->pfd, 1, POLLIN);
     }
+
+  noteram_timeout_reset(drv);
 }
 
 #if defined(CONFIG_DRIVERS_NOTERAM_TEXT_DUMP) || \
@@ -1413,7 +1472,8 @@ static int noteram_dump_one(FAR uint8_t *p, FAR struct lib_outstream_s *s,
 
           ret += noteram_dump_header(s, &nmm->nhp_cmn, ctx);
           ret += lib_sprintf(s, "tracing_mark_write: C|%d|Heap Usage|%zu|%s"
-                             ": heap: %p size:%zu, address: %p\n",
+                             ": heap: 0x%" PRIxPTR
+                             " size: %zu, address: 0x%" PRIxPTR "\n",
                              pid, nmm->used,
                              name[note->nc_type - NOTE_HEAP_ADD],
                              nmm->heap, nmm->size, nmm->mem);

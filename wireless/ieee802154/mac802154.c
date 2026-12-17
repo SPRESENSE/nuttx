@@ -41,6 +41,7 @@
 #include "mac802154_internal.h"
 #include "mac802154_assoc.h"
 #include "mac802154_disassoc.h"
+#include "mac802154_orphan.h"
 #include "mac802154_scan.h"
 #include "mac802154_data.h"
 #include "mac802154_poll.h"
@@ -126,6 +127,8 @@ static void mac802154_rxcmdextract(FAR struct ieee802154_privmac_s *priv,
                                    FAR struct ieee802154_data_ind_s *ind);
 static void mac802154_extractdone(FAR struct ieee802154_privmac_s *priv,
                                   enum ieee802154_status_e status);
+static bool mac802154_scanreject(FAR struct ieee802154_privmac_s *priv,
+                                 FAR struct iob_s *iob, uint8_t ftype);
 
 static void mac802154_notify_worker(FAR void *arg);
 
@@ -1133,6 +1136,15 @@ static void mac802154_txdone_worker(FAR void *arg)
                     mac802154_txdone_disassoc(priv, txdesc);
                     break;
 
+                  case IEEE802154_CMD_BEACON_REQ:
+                  case IEEE802154_CMD_ORPHAN_NOT:
+                    mac802154_txdone_scancmd(priv, txdesc);
+                    break;
+
+                  case IEEE802154_CMD_COORD_REALIGN:
+                    mac802154_txdone_realign(priv, txdesc);
+                    break;
+
                   case IEEE802154_CMD_DATA_REQ:
                     /* Data requests can be sent for 3 different reasons.
                      *
@@ -1282,6 +1294,52 @@ static bool mac802154_mhrvalid(FAR struct iob_s *iob)
 }
 
 /****************************************************************************
+ * Name: mac802154_scanreject
+ *
+ * Description:
+ *   Check if a received frame is discarded by the scan in progress: all
+ *   frames during an ED scan, all but beacons during an active or passive
+ *   scan, all but coordinator realignment commands during an orphan scan
+ *   (IEEE 802.15.4-2003 7.5.2.1).
+ *
+ ****************************************************************************/
+
+static bool mac802154_scanreject(FAR struct ieee802154_privmac_s *priv,
+                                 FAR struct iob_s *iob, uint8_t ftype)
+{
+  bool reject = false;
+
+  nxmutex_lock(&priv->lock);
+
+  if (priv->curr_op == MAC802154_OP_SCAN)
+    {
+      switch (priv->currscan.type)
+        {
+          case IEEE802154_SCANTYPE_ED:
+            reject = true;
+            break;
+
+          case IEEE802154_SCANTYPE_ACTIVE:
+          case IEEE802154_SCANTYPE_PASSIVE:
+            reject = ftype != IEEE802154_FRAME_BEACON;
+            break;
+
+          case IEEE802154_SCANTYPE_ORPHAN:
+            reject = ftype != IEEE802154_FRAME_COMMAND ||
+                     iob->io_data[iob->io_offset] !=
+                     IEEE802154_CMD_COORD_REALIGN;
+            break;
+
+          default:
+            break;
+        }
+    }
+
+  nxmutex_unlock(&priv->lock);
+  return reject;
+}
+
+/****************************************************************************
  * Name: mac802154_rxframe_worker
  *
  * Description:
@@ -1422,6 +1480,13 @@ static void mac802154_rxframe_worker(FAR void *arg)
       ftype = (*frame_ctrl & IEEE802154_FRAMECTRL_FTYPE) >>
               IEEE802154_FRAMECTRL_SHIFT_FTYPE;
 
+      if (mac802154_scanreject(priv, iob, ftype))
+        {
+          ieee802154_primitive_free((FAR struct ieee802154_primitive_s *)
+                                    ind);
+          continue;
+        }
+
       switch (ftype)
         {
           case IEEE802154_FRAME_DATA:
@@ -1472,6 +1537,7 @@ static void mac802154_rxframe_worker(FAR void *arg)
 
                   case IEEE802154_CMD_ORPHAN_NOT:
                     wlinfo("Orphan primitive received\n");
+                    mac802154_rx_orphannot(priv, ind);
                     break;
 
                   case IEEE802154_CMD_BEACON_REQ:
@@ -1480,6 +1546,7 @@ static void mac802154_rxframe_worker(FAR void *arg)
 
                   case IEEE802154_CMD_COORD_REALIGN:
                     wlinfo("Coord realign received\n");
+                    mac802154_rx_realign(priv, ind);
                     break;
 
                   case IEEE802154_CMD_GTS_REQ:

@@ -44,12 +44,12 @@
  * arch/stm32f7/chip.h header file.
  */
 
-#define ARMV7M_PERIPHERAL_INTERRUPTS STM32_IRQ_NEXTINTS
+#define ARM_PERIPHERAL_INTERRUPTS STM32_IRQ_NEXTINTS
 
 /* Cache line sizes (in bytes)for the STM32F7 */
 
-#define ARMV7M_DCACHE_LINESIZE 32  /* 32 bytes (8 words) */
-#define ARMV7M_ICACHE_LINESIZE 32  /* 32 bytes (8 words) */
+#define ARCH_DCACHE_LINESIZE 32  /* 32 bytes (8 words) */
+#define ARCH_ICACHE_LINESIZE 32  /* 32 bytes (8 words) */
 
 /* Maximum SPI clock as per data sheet for all SPIs */
 

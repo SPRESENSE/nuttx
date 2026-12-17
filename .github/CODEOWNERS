@@ -787,24 +787,21 @@ arch/arm/include/am335x/am335x_irq.h petro.karashchenko@gmail.com alin.jerpelea@
 arch/arm/include/am335x/chip.h alin.jerpelea@sony.com petro.karashchenko@gmail.com
 arch/arm/include/am335x/irq.h petro.karashchenko@gmail.com alin.jerpelea@sony.com 59230071+hartmannathan@users.noreply.github.com
 arch/arm/include/arch.h xiaoxiang@xiaomi.com alin.jerpelea@sony.com ville.juven@unikie.com
-arch/arm/include/arm/barriers.h v-tangmeng@xiaomi.com
 arch/arm/include/arm/irq.h hujun5@xiaomi.com alin.jerpelea@sony.com buxiasen@xiaomi.com
+arch/arm/include/arm_a_r/barriers.h v-tangmeng@xiaomi.com lipengfei28@xiaomi.com
+arch/arm/include/arm_a_r/cp14.h wangmingrong1@xiaomi.com
 arch/arm/include/armv6-m/barriers.h lipengfei28@xiaomi.com
 arch/arm/include/armv6-m/irq.h hujun5@xiaomi.com buxiasen@xiaomi.com alin.jerpelea@sony.com
-arch/arm/include/armv7-a/barriers.h lipengfei28@xiaomi.com
-arch/arm/include/armv7-a/cp14.h wangmingrong1@xiaomi.com
 arch/arm/include/armv7-a/cp15.h anchao@lixiang.com wangmingrong1@xiaomi.com hujun5@xiaomi.com alin.jerpelea@sony.com
 arch/arm/include/armv7-a/irq.h zhangyuan21@xiaomi.com hujun5@xiaomi.com anchao@xiaomi.com alin.jerpelea@sony.com
 arch/arm/include/armv7-m/barriers.h lipengfei28@xiaomi.com
 arch/arm/include/armv7-m/irq.h hujun5@xiaomi.com xiaoxiang@xiaomi.com buxiasen@xiaomi.com
 arch/arm/include/armv7-m/nvicpri.h dave@marples.net alin.jerpelea@sony.com hujun5@xiaomi.com petro.karashchenko@gmail.com
-arch/arm/include/armv7-r/barriers.h lipengfei28@xiaomi.com
 arch/arm/include/armv7-r/cp15.h anchao@lixiang.com wangmingrong1@xiaomi.com p-liuyanfeng9@xiaomi.com hujun5@xiaomi.com alin.jerpelea@sony.com
 arch/arm/include/armv7-r/irq.h zhangyuan21@xiaomi.com hujun5@xiaomi.com anchao@xiaomi.com anchao@lixiang.com
 arch/arm/include/armv8-m/barriers.h lipengfei28@xiaomi.com
 arch/arm/include/armv8-m/irq.h qiaowei@xiaomi.com hujun5@xiaomi.com xiaoxiang@xiaomi.com buxiasen@xiaomi.com anjiahao@xiaomi.com
 arch/arm/include/armv8-m/nvicpri.h qiaowei@xiaomi.com alin.jerpelea@sony.com hujun5@xiaomi.com petro.karashchenko@gmail.com xiaoxiang@xiaomi.com
-arch/arm/include/armv8-r/barriers.h lipengfei28@xiaomi.com
 arch/arm/include/armv8-r/cp15.h anchao@lixiang.com wangmingrong1@xiaomi.com lijinliang1@lixiang.com hujun5@xiaomi.com alin.jerpelea@sony.com
 arch/arm/include/armv8-r/irq.h alexander.merkle@lauterbach.com hujun5@xiaomi.com anchao@lixiang.com guoshichao@xiaomi.com buxiasen@xiaomi.com
 arch/arm/include/at32/at32f43xxx_irq.h 407652334@qq.com 101105604+simbit18@users.noreply.github.com alin.jerpelea@sony.com
@@ -1119,8 +1116,6 @@ arch/arm/src/am335x/hardware/am335x_scm.h petro.karashchenko@gmail.com alin.jerp
 arch/arm/src/am335x/hardware/am335x_timer.h alin.jerpelea@sony.com petro.karashchenko@gmail.com
 arch/arm/src/am335x/hardware/am335x_uart.h alin.jerpelea@sony.com petro.karashchenko@gmail.com xiaoxiang@xiaomi.com
 arch/arm/src/am335x/hardware/am335x_wdog.h petro.karashchenko@gmail.com alin.jerpelea@sony.com xiaoxiang@xiaomi.com
-arch/arm/src/arm/Kconfig anchao@xiaomi.com zhangyuan21@xiaomi.com xiaoxiang@xiaomi.com
-arch/arm/src/arm/Toolchain.defs anchao@xiaomi.com xiaoxiang@xiaomi.com petro.karashchenko@gmail.com
 arch/arm/src/arm/arm.h alin.jerpelea@sony.com xiaoxiang@xiaomi.com petro.karashchenko@gmail.com
 arch/arm/src/arm/arm_allocpage.c alin.jerpelea@sony.com devel@sumpfralle.de tiago.medicci@espressif.com xiaoxiang@xiaomi.com
 arch/arm/src/arm/arm_cache.S alin.jerpelea@sony.com liguiding1@xiaomi.com zhuyanlin1@xiaomi.com emreleno@gmail.com
@@ -1129,7 +1124,9 @@ arch/arm/src/arm/arm_dataabort.c hujun5@xiaomi.com tiago.medicci@espressif.com y
 arch/arm/src/arm/arm_doirq.c hujun5@xiaomi.com zhangyuan21@xiaomi.com anchao@xiaomi.com xiaoxiang@xiaomi.com
 arch/arm/src/arm/arm_head.S xiaoxiang@xiaomi.com alin.jerpelea@sony.com tiago.medicci@espressif.com zhangyuan21@xiaomi.com
 arch/arm/src/arm/arm_initialstate.c xiaoxiang@xiaomi.com alin.jerpelea@sony.com anchao@xiaomi.com petro.karashchenko@gmail.com
-arch/arm/src/arm/arm_nommuhead.S xiaoxiang@xiaomi.com alin.jerpelea@sony.com anchao@xiaomi.com
+arch/arm/src/arm_a_r/Kconfig anchao@xiaomi.com zhangyuan21@xiaomi.com xiaoxiang@xiaomi.com luoyong1@xiaomi.com hujun5@xiaomi.com 101105604+simbit18@users.noreply.github.com wangming9@xiaomi.com alexander.merkle@lauterbach.com anchao@lixiang.com lijinliang1@lixiang.com
+arch/arm/src/arm_a_r/Toolchain.defs anchao@xiaomi.com xiaoxiang@xiaomi.com petro.karashchenko@gmail.com huangqi3@xiaomi.com zhangyuan7@pinecone.net gustavo.nihei@espressif.com alexander.merkle@lauterbach.com anchao@lixiang.com lijinliang1@lixiang.com alin.jerpelea@sony.com
+arch/arm/src/arm_a_r/arm_nommuhead.S xiaoxiang@xiaomi.com alin.jerpelea@sony.com anchao@xiaomi.com
 arch/arm/src/arm/arm_pginitialize.c tiago.medicci@espressif.com alin.jerpelea@sony.com
 arch/arm/src/arm/arm_prefetchabort.c hujun5@xiaomi.com tiago.medicci@espressif.com yamamoto@midokura.com alin.jerpelea@sony.com
 arch/arm/src/arm/arm_saveusercontext.S xiaoxiang@xiaomi.com zhangyuan21@xiaomi.com alin.jerpelea@sony.com anchao@xiaomi.com
@@ -1143,7 +1140,6 @@ arch/arm/src/arm/arm_vectors.S anchao@xiaomi.com xiaoxiang@xiaomi.com minabe.oki
 arch/arm/src/arm/arm_vectortab.S alin.jerpelea@sony.com xiaoxiang@xiaomi.com anchao@xiaomi.com
 arch/arm/src/arm/pg_macros.h alin.jerpelea@sony.com tiago.medicci@espressif.com xiaoxiang@xiaomi.com
 arch/arm/src/armv6-m/Kconfig anchao@xiaomi.com petro.karashchenko@gmail.com xiaoxiang@xiaomi.com
-arch/arm/src/armv6-m/Toolchain.defs anchao@xiaomi.com xiaoxiang@xiaomi.com karel.koci@nic.cz
 arch/arm/src/armv6-m/arm_cpuinfo.c liaoao@xiaomi.com wangming9@xiaomi.com alin.jerpelea@sony.com xiaoxiang@xiaomi.com
 arch/arm/src/armv6-m/arm_doirq.c liguiding1@xiaomi.com hujun5@xiaomi.com anchao@xiaomi.com wangming9@xiaomi.com
 arch/arm/src/armv6-m/arm_dumpnvic.c alin.jerpelea@sony.com anchao@xiaomi.com wanggang26@xiaomi.com xiaoxiang@xiaomi.com
@@ -1164,8 +1160,6 @@ arch/arm/src/armv6-m/exc_return.h alin.jerpelea@sony.com wangming9@xiaomi.com xi
 arch/arm/src/armv6-m/nvic.h alin.jerpelea@sony.com liguiding1@xiaomi.com petro.karashchenko@gmail.com
 arch/arm/src/armv6-m/psr.h alin.jerpelea@sony.com petro.karashchenko@gmail.com xiaoxiang@xiaomi.com
 arch/arm/src/armv6-m/ram_vectors.h y.512.nakamura@gmail.com anjiahao@xiaomi.com xiaoxiang@xiaomi.com alin.jerpelea@sony.com
-arch/arm/src/armv7-a/Kconfig luoyong1@xiaomi.com anchao@xiaomi.com zhangyuan21@xiaomi.com hujun5@xiaomi.com
-arch/arm/src/armv7-a/Toolchain.defs anchao@xiaomi.com xiaoxiang@xiaomi.com huangqi3@xiaomi.com zhangyuan7@pinecone.net
 arch/arm/src/armv7-a/addrenv.h alin.jerpelea@sony.com xiaoxiang@xiaomi.com buxiasen@xiaomi.com
 arch/arm/src/armv7-a/arm.h alin.jerpelea@sony.com f.panag@amco.gr xiaoxiang@xiaomi.com
 arch/arm/src/armv7-a/arm_addrenv.c buxiasen@xiaomi.com ville.juven@unikie.com xiaoxiang@xiaomi.com alin.jerpelea@sony.com
@@ -1231,7 +1225,6 @@ arch/arm/src/armv7-a/sctlr.h anchao@xiaomi.com liguiding1@xiaomi.com alin.jerpel
 arch/arm/src/armv7-a/scu.h alin.jerpelea@sony.com zhangyuan21@xiaomi.com
 arch/arm/src/armv7-a/smp.h alin.jerpelea@sony.com masayuki.ishikawa@gmail.com xiaoxiang@xiaomi.com liguiding1@xiaomi.com
 arch/arm/src/armv7-m/Kconfig anchao@xiaomi.com xiaoxiang@xiaomi.com hujun5@xiaomi.com
-arch/arm/src/armv7-m/Toolchain.defs anchao@xiaomi.com xiaoxiang@xiaomi.com guoshichao@xiaomi.com
 arch/arm/src/armv7-m/arm_busfault.c anchao@xiaomi.com xiaoxiang@xiaomi.com alin.jerpelea@sony.com zhangyuan21@xiaomi.com
 arch/arm/src/armv7-m/arm_cache.c chenrun1@xiaomi.com liguiding1@xiaomi.com xiaoxiang@xiaomi.com lipengfei28@xiaomi.com
 arch/arm/src/armv7-m/arm_cpuinfo.c liaoao@xiaomi.com wangming9@xiaomi.com alin.jerpelea@sony.com xiaoxiang@xiaomi.com
@@ -1273,8 +1266,6 @@ arch/arm/src/armv7-m/psr.h alin.jerpelea@sony.com petro.karashchenko@gmail.com x
 arch/arm/src/armv7-m/ram_vectors.h Takuya.Miyashita@sony.com petro.karashchenko@gmail.com xiaoxiang@xiaomi.com
 arch/arm/src/armv7-m/systick.h xiaoxiang@xiaomi.com alin.jerpelea@sony.com
 arch/arm/src/armv7-m/tpi.h alin.jerpelea@sony.com
-arch/arm/src/armv7-r/Kconfig zhangyuan21@xiaomi.com luoyong1@xiaomi.com anchao@xiaomi.com xiaoxiang@xiaomi.com
-arch/arm/src/armv7-r/Toolchain.defs anchao@xiaomi.com xiaoxiang@xiaomi.com huangqi3@xiaomi.com gustavo.nihei@espressif.com
 arch/arm/src/armv7-r/arm.h alin.jerpelea@sony.com petro.karashchenko@gmail.com anjiahao@xiaomi.com xiaoxiang@xiaomi.com
 arch/arm/src/armv7-r/arm_cache.c xiaoxiang@xiaomi.com liguiding1@xiaomi.com chenrun1@xiaomi.com zhuyanlin1@xiaomi.com alin.jerpelea@sony.com
 arch/arm/src/armv7-r/arm_cpuhead.S zhangyuan21@xiaomi.com alin.jerpelea@sony.com anchao@lixiang.com hujun5@xiaomi.com
@@ -1316,7 +1307,6 @@ arch/arm/src/armv7-r/sctlr.h anchao@xiaomi.com liguiding1@xiaomi.com alin.jerpel
 arch/arm/src/armv7-r/scu.h zhangyuan21@xiaomi.com devel@sumpfralle.de alin.jerpelea@sony.com
 arch/arm/src/armv7-r/smp.h zhangyuan21@xiaomi.com alin.jerpelea@sony.com liguiding1@xiaomi.com fangxinyong@xiaomi.com
 arch/arm/src/armv8-m/Kconfig qiaowei@xiaomi.com anchao@xiaomi.com xiaoxiang@xiaomi.com hujun5@xiaomi.com
-arch/arm/src/armv8-m/Toolchain.defs anchao@xiaomi.com qiaowei@xiaomi.com xiaoxiang@xiaomi.com huangqi3@xiaomi.com
 arch/arm/src/armv8-m/arm_busfault.c anchao@xiaomi.com xiaoxiang@xiaomi.com liguiding1@xiaomi.com alin.jerpelea@sony.com zhangyuan21@xiaomi.com
 arch/arm/src/armv8-m/arm_cache.c chenrun1@xiaomi.com liguiding1@xiaomi.com xiaoxiang@xiaomi.com lipengfei28@xiaomi.com
 arch/arm/src/armv8-m/arm_cpuinfo.c liaoao@xiaomi.com wangming9@xiaomi.com alin.jerpelea@sony.com xiaoxiang@xiaomi.com
@@ -1364,8 +1354,6 @@ arch/arm/src/armv8-m/ram_vectors.h qiaowei@xiaomi.com anjiahao@xiaomi.com petro.
 arch/arm/src/armv8-m/sau.h xiaoxiang@xiaomi.com anchao@xiaomi.com petro.karashchenko@gmail.com alin.jerpelea@sony.com
 arch/arm/src/armv8-m/systick.h qiaowei@xiaomi.com alin.jerpelea@sony.com xiaoxiang@xiaomi.com
 arch/arm/src/armv8-m/tpi.h qiaowei@xiaomi.com alin.jerpelea@sony.com xiaoxiang@xiaomi.com
-arch/arm/src/armv8-r/Kconfig 101105604+simbit18@users.noreply.github.com wangming9@xiaomi.com alexander.merkle@lauterbach.com anchao@lixiang.com lijinliang1@lixiang.com
-arch/arm/src/armv8-r/Toolchain.defs alexander.merkle@lauterbach.com anchao@lixiang.com lijinliang1@lixiang.com alin.jerpelea@sony.com
 arch/arm/src/armv8-r/arm.h alexander.merkle@lauterbach.com alin.jerpelea@sony.com
 arch/arm/src/armv8-r/arm_arch_timer.c alexander.merkle@lauterbach.com lijinliang1@lixiang.com anchao@lixiang.com lipengfei28@xiaomi.com alin.jerpelea@sony.com
 arch/arm/src/armv8-r/arm_arch_timer.h alexander.merkle@lauterbach.com anchao@lixiang.com 101105604+simbit18@users.noreply.github.com alin.jerpelea@sony.com
@@ -1377,7 +1365,7 @@ arch/arm/src/armv8-r/arm_doirq.c alexander.merkle@lauterbach.com hujun5@xiaomi.c
 arch/arm/src/armv8-r/arm_fpucmp.c alexander.merkle@lauterbach.com alin.jerpelea@sony.com
 arch/arm/src/armv8-r/arm_fpuconfig.S alexander.merkle@lauterbach.com wangming9@xiaomi.com anchao@lixiang.com alin.jerpelea@sony.com
 arch/arm/src/armv8-r/arm_gic.h alexander.merkle@lauterbach.com hujun5@xiaomi.com fanjiangang@lixiang.com lijinliang1@lixiang.com alin.jerpelea@sony.com
-arch/arm/src/armv8-r/arm_gicv3.c alexander.merkle@lauterbach.com lijinliang1@lixiang.com hujun5@xiaomi.com anchao@lixiang.com caoshen000@gmail.com
+arch/arm/src/arm_a_r/arm_gicv3.c alexander.merkle@lauterbach.com lijinliang1@lixiang.com hujun5@xiaomi.com anchao@lixiang.com caoshen000@gmail.com
 arch/arm/src/armv8-r/arm_head.S alexander.merkle@lauterbach.com lijinliang1@lixiang.com anchao@lixiang.com hujun5@xiaomi.com alin.jerpelea@sony.com
 arch/arm/src/armv8-r/arm_initialstate.c alexander.merkle@lauterbach.com lijinliang1@lixiang.com anchao@lixiang.com alin.jerpelea@sony.com
 arch/arm/src/armv8-r/arm_l2cc_pl310.c wangming9@xiaomi.com wangzhi16@xiaomi.com lipengfei28@xiaomi.com alin.jerpelea@sony.com
@@ -1513,18 +1501,15 @@ arch/arm/src/c5471/c5471_vectors.S alin.jerpelea@sony.com anchao@xiaomi.com xiao
 arch/arm/src/c5471/c5471_watchdog.c alin.jerpelea@sony.com yamamoto@midokura.com xiaoxiang@xiaomi.com
 arch/arm/src/c5471/chip.h alin.jerpelea@sony.com xiaoxiang@xiaomi.com devel@sumpfralle.de
 arch/arm/src/cmake/Toolchain.cmake anchao@xiaomi.com guoshichao@xiaomi.com xuxin19@xiaomi.com trns1997@gmail.com yanghuatao@xiaomi.com
-arch/arm/src/cmake/arm.cmake anchao@xiaomi.com alin.jerpelea@sony.com
+arch/arm/src/cmake/arm_a_r.cmake anchao@xiaomi.com alin.jerpelea@sony.com huangqi3@xiaomi.com anjiahao@xiaomi.com anchao@lixiang.com lijinliang1@lixiang.com
 arch/arm/src/cmake/armclang.cmake xuxin19@xiaomi.com wangmingrong1@xiaomi.com alin.jerpelea@sony.com
 arch/arm/src/cmake/armv6-m.cmake anchao@xiaomi.com huangqi3@xiaomi.com alin.jerpelea@sony.com
-arch/arm/src/cmake/armv7-a.cmake anchao@xiaomi.com huangqi3@xiaomi.com anjiahao@xiaomi.com alin.jerpelea@sony.com
 arch/arm/src/cmake/armv7-m.cmake anchao@xiaomi.com guoshichao@xiaomi.com huangqi3@xiaomi.com anjiahao@xiaomi.com alin.jerpelea@sony.com
 arch/arm/src/cmake/armv7-m_armclang.cmake xuxin19@xiaomi.com alin.jerpelea@sony.com
 arch/arm/src/cmake/armv7-m_clang.cmake guoshichao@xiaomi.com alin.jerpelea@sony.com
 arch/arm/src/cmake/armv7-m_gcc.cmake guoshichao@xiaomi.com alin.jerpelea@sony.com
 arch/arm/src/cmake/armv7-m_ghs.cmake guoshichao@xiaomi.com alin.jerpelea@sony.com
-arch/arm/src/cmake/armv7-r.cmake anchao@xiaomi.com alin.jerpelea@sony.com
 arch/arm/src/cmake/armv8-m.cmake anchao@xiaomi.com wangmingrong1@xiaomi.com huangqi3@xiaomi.com raiden00@railab.me anjiahao@xiaomi.com
-arch/arm/src/cmake/armv8-r.cmake anchao@lixiang.com lijinliang1@lixiang.com alin.jerpelea@sony.com
 arch/arm/src/cmake/clang.cmake guoshichao@xiaomi.com wangmingrong1@xiaomi.com Mike_0528@163.com alin.jerpelea@sony.com
 arch/arm/src/cmake/gcc.cmake guoshichao@xiaomi.com cuiziwei@xiaomi.com wangmingrong1@xiaomi.com xuxin19@xiaomi.com 101105604+simbit18@users.noreply.github.com
 arch/arm/src/cmake/ghs.cmake guoshichao@xiaomi.com wangmingrong1@xiaomi.com anchao@lixiang.com Mike_0528@163.com alin.jerpelea@sony.com
@@ -16336,7 +16321,7 @@ sched/group/group_waiter.c alin.jerpelea@sony.com ville.juven@unikie.com xiaoxia
 sched/group/group_zalloc.c alin.jerpelea@sony.com xiaoxiang@xiaomi.com
 sched/init/init.h alin.jerpelea@sony.com xiaoxiang@xiaomi.com tiago.medicci@espressif.com liguiding1@xiaomi.com
 sched/init/nx_bringup.c xiaoxiang@xiaomi.com fangxinyong@xiaomi.com liguiding1@xiaomi.com wangchengdong@lixiang.com
-sched/init/nx_smpstart.c xiaoxiang@xiaomi.com alin.jerpelea@sony.com liguiding@fishsemi.com hujun5@xiaomi.com
+sched/init/nx_cpustart.c xiaoxiang@xiaomi.com alin.jerpelea@sony.com liguiding@fishsemi.com hujun5@xiaomi.com
 sched/init/nx_start.c anchao@lixiang.com xiaoxiang@xiaomi.com dongjiuzhu1@xiaomi.com liguiding1@xiaomi.com
 sched/instrument/instrument.c anjiahao@xiaomi.com xiaoxiang@xiaomi.com alin.jerpelea@sony.com
 sched/instrument/instrument.h anjiahao@xiaomi.com alin.jerpelea@sony.com

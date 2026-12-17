@@ -86,6 +86,16 @@
  * Public Data
  ****************************************************************************/
 
+/* This is an array of task control block (TCB) for the IDLE thread of each
+ * CPU.  For the non-SMP case, this is a a single TCB; For the SMP case,
+ * there is one TCB per CPU.  NOTE:  The system boots on CPU0 into the IDLE
+ * task.  The IDLE task later starts the other CPUs and spawns the user
+ * initialization task.  That user initialization task is responsible for
+ * bringing up the rest of the system.
+ */
+
+DEFINE_PER_CPU_BSS(struct tcb_s, g_idletcb);
+
 /* Task Lists ***************************************************************/
 
 /* The state of a task is indicated both by the task_state field of the TCB
@@ -104,7 +114,13 @@
  */
 
 #undef g_readytorun
-DEFINE_PER_CPU_BSS_BMP(dq_queue_t, g_readytorun);
+DEFINE_PER_CPU_BMP(dq_queue_t, g_readytorun) =
+{
+#if !defined(CONFIG_SMP)
+  (FAR dq_entry_t *)&per_cpu_var_smp(g_idletcb, 0),
+  (FAR dq_entry_t *)&per_cpu_var_smp(g_idletcb, 0),
+#endif
+};
 #define g_readytorun this_cpu_var_bmp(g_readytorun)
 
 /* In order to support SMP, the function of the g_readytorun list changes,
@@ -226,16 +242,6 @@ DEFINE_PER_CPU_BSS_BMP(tasklist_table_t, g_tasklisttable);
 DEFINE_PER_CPU_BSS_BMP(volatile enum nx_initstate_e, g_nx_initstate);
 #define g_nx_initstate this_cpu_var_bmp(g_nx_initstate)
 
-/* This is an array of task control block (TCB) for the IDLE thread of each
- * CPU.  For the non-SMP case, this is a a single TCB; For the SMP case,
- * there is one TCB per CPU.  NOTE:  The system boots on CPU0 into the IDLE
- * task.  The IDLE task later starts the other CPUs and spawns the user
- * initialization task.  That user initialization task is responsible for
- * bringing up the rest of the system.
- */
-
-DEFINE_PER_CPU_BSS(struct tcb_s, g_idletcb);
-
 /****************************************************************************
  * Private Data
  ****************************************************************************/
@@ -253,7 +259,7 @@ static inline void set_initstate(uint8_t state)
 }
 
 /****************************************************************************
- * Name: tasklist_initialize
+ * Name: tasklist_table_initialize
  *
  * Description:
  *   Initialization of table of task lists.  This table is indexed by the
@@ -264,7 +270,7 @@ static inline void set_initstate(uint8_t state)
  *
  ****************************************************************************/
 
-static void tasklist_initialize(void)
+static void tasklist_table_initialize(void)
 {
   FAR struct tasklist_s *tlist = (FAR void *)&g_tasklisttable;
 
@@ -369,6 +375,7 @@ static void tasklist_initialize(void)
  *
  ****************************************************************************/
 
+#ifdef CONFIG_SMP
 static void idle_task_initialize(void)
 {
   FAR struct tcb_s *tcb;
@@ -465,6 +472,41 @@ static void idle_task_initialize(void)
         }
     }
 }
+#else
+static void idle_task_initialize(void)
+{
+  FAR struct tcb_s *tcb = &this_cpu_var(g_idletcb);
+
+  tcb->pid        = 0;
+  tcb->flags      = TCB_FLAG_TTYPE_KERNEL;
+  tcb->start      = nx_start;
+  tcb->entry.main = (main_t)nx_start;
+
+  tcb->task_state = TSTATE_TASK_RUNNING;
+  tcb->lockcount  = 1;
+
+#if CONFIG_TASK_NAME_SIZE > 0
+  /* Set the IDLE task name */
+
+  strlcpy(tcb->name, g_idlename, sizeof(tcb->name));
+#endif
+
+  /* Then add the idle task's TCB to the head of the current ready to
+   * run list.  In UP the static initializer of g_readytorun already
+   * holds this TCB.  In BMP the per-CPU copy of the initializer points
+   * at the instance of CPU 0, so re-initialize it for this CPU.
+   */
+
+#ifdef CONFIG_BMP
+  dq_init(&g_readytorun);
+  dq_addfirst((FAR dq_entry_t *)tcb, &g_readytorun);
+#endif
+
+  g_running_task = tcb;
+
+  up_update_task(tcb);
+}
+#endif
 
 /****************************************************************************
  * Name: idle_group_initialize
@@ -474,6 +516,7 @@ static void idle_task_initialize(void)
  *
  ****************************************************************************/
 
+#ifdef CONFIG_SMP
 static void idle_group_initialize(void)
 {
   FAR struct tcb_s *tcb;
@@ -528,17 +571,103 @@ static void idle_group_initialize(void)
 #endif
     }
 }
+#else
+static void idle_group_initialize(void)
+{
+  FAR struct tcb_s *tcb = &this_cpu_var(g_idletcb);
+
+  g_pidhash[0] = tcb;
+
+  /* Allocate the IDLE group */
+
+  DEBUGVERIFY(group_allocate(tcb, tcb->flags, 0, NULL));
+
+  /* Initialize the task join */
+
+  nxtask_joininit(tcb);
+
+  /* Initialize the processor-specific portion of the TCB */
+
+  up_initial_state(tcb);
+
+  /* Initialize the thread local storage */
+
+  tls_init_info(tcb);
+
+  /* Complete initialization of the IDLE group.  Suppress retention
+   * of child status in the IDLE group.
+   */
+
+  group_initialize(tcb);
+  tcb->group->tg_flags = GROUP_FLAG_NOCLDWAIT | GROUP_FLAG_PRIVILEGED;
+#ifdef CONFIG_SCHED_CAPABILITIES
+  tcb->group->tg_caps  = PR_CAP_ALL;
+#endif
+}
+#endif
+
+/****************************************************************************
+ * Name: tasklist_initialize
+ *
+ * Description:
+ *   Tramsition to the OSINIT_TASKLISTS state.
+ *
+ ****************************************************************************/
+
+static void tasklist_initialize(void)
+{
+  /* Initialize the IDLE task TCB *******************************************/
+
+  idle_task_initialize();
+
+  /* Initialize wdog list ***************************************************/
+
+  wdlist_initialize();
+
+  /* Initialize hrtimer *****************************************************/
+
+  hrtimer_initialize();
+
+#ifdef CONFIG_SCHED_WORKQUEUE
+  /* Initialize wqueue list *************************************************/
+
+  work_initialize();
+#endif
+
+  /* Initialize task list table *********************************************/
+
+  tasklist_table_initialize();
+
+  /* Initialize early drivers ***********************************************/
+
+  drivers_early_initialize();
+
+  /* Initialize RTOS facilities *********************************************/
+
+  /* Initialize the semaphore facility.  This has to be done very early
+   * because many subsystems depend upon fully functional semaphores.
+   */
+
+  nxsem_initialize();
+
+  /* Task lists are initialized */
+
+  set_initstate(OSINIT_TASKLISTS);
+  sched_trace_mark("TASKLISTS");
+}
 
 /****************************************************************************
  * Name: memory_initialize
  *
  * Description:
- *   Initialize the memory manager.
+ *   Tramsition to the OSINIT_MEMORY state.
  *
  ****************************************************************************/
 
 static void memory_initialize(void)
 {
+  int i;
+
 #if defined(MM_KERNEL_USRHEAP_INIT) || defined(CONFIG_MM_KERNEL_HEAP) || \
     defined(CONFIG_MM_PGALLOC)
   /* Initialize the memory manager */
@@ -591,87 +720,6 @@ static void memory_initialize(void)
   perf_event_init();
 #endif
 
-#ifdef CONFIG_MM_IOB
-  /* Initialize IO buffering */
-
-  iob_initialize();
-#endif
-}
-
-/****************************************************************************
- * Public Functions
- ****************************************************************************/
-
-/****************************************************************************
- * Name: nx_start
- *
- * Description:
- *   This function is called to initialize the operating system and to spawn
- *   the user initialization thread of execution.  This is the initial entry
- *   point into NuttX.
- *
- * Input Parameters:
- *   None
- *
- * Returned Value:
- *   Does not return.
- *
- ****************************************************************************/
-
-void nx_start(void)
-{
-  int i;
-
-  sinfo("Entry\n");
-
-  /* Boot up is complete */
-
-  set_initstate(OSINIT_BOOT);
-  sched_trace_mark("BOOT");
-
-#ifdef CONFIG_SCHED_WORKQUEUE
-  work_initialize();
-#endif
-
-  /* Initialize wdog list ***************************************************/
-
-  wdlist_initialize();
-
-  /* Initialize hrtimer *****************************************************/
-
-  hrtimer_initialize();
-
-  /* Initialize task list table *********************************************/
-
-  tasklist_initialize();
-
-  /* Initialize the IDLE task TCB *******************************************/
-
-  idle_task_initialize();
-
-  /* Task lists are initialized */
-
-  set_initstate(OSINIT_TASKLISTS);
-  sched_trace_mark("TASKLISTS");
-
-  /* Initialize RTOS Data ***************************************************/
-
-  drivers_early_initialize();
-
-  sched_trace_begin();
-
-  /* Initialize RTOS facilities *********************************************/
-
-  /* Initialize the semaphore facility.  This has to be done very early
-   * because many subsystems depend upon fully functional semaphores.
-   */
-
-  nxsem_initialize();
-
-  /* Initialize the memory manager. */
-
-  memory_initialize();
-
   /* Initialize the logic that determine unique process IDs. */
 
   i = 1 << LOG2_CEIL(CONFIG_PID_INITIAL_COUNT);
@@ -697,7 +745,18 @@ void nx_start(void)
 
   set_initstate(OSINIT_MEMORY);
   sched_trace_mark("MEMORY");
+}
 
+/****************************************************************************
+ * Name: hardware_initialize
+ *
+ * Description:
+ *   Tramsition to the OSINIT_HARDWARE state.
+ *
+ ****************************************************************************/
+
+static void hardware_initialize(void)
+{
   /* Initialize tasking data structures */
 
   task_initialize();
@@ -775,47 +834,90 @@ void nx_start(void)
 
   set_initstate(OSINIT_HARDWARE);
   sched_trace_mark("HARDWARE");
+}
+
+/****************************************************************************
+ * Public Functions
+ ****************************************************************************/
+
+/****************************************************************************
+ * Name: nx_start
+ *
+ * Description:
+ *   This function is called to initialize the operating system and to spawn
+ *   the user initialization thread of execution.  This is the initial entry
+ *   point into NuttX.
+ *
+ * Input Parameters:
+ *   None
+ *
+ * Returned Value:
+ *   Does not return.
+ *
+ ****************************************************************************/
+
+void nx_start(void)
+{
+#ifdef CONFIG_SMP
+  int i;
+#endif
+
+  /* Boot up is complete */
+
+  set_initstate(OSINIT_BOOT);
+  sched_trace_mark("BOOT");
+  sched_trace_begin();
+  sinfo("Entry\n");
+
+  /* Head of ready-to-run/assigned task lists valid */
+
+  tasklist_initialize();
+
+  /* The memory manager has been initialized */
+
+  memory_initialize();
+
+  /* MCU-specific hardware is initialized */
+
+  hardware_initialize();
 
   /* Setup for Multi-Tasking ************************************************/
 
-  /* Announce that the CPU0 IDLE task has started */
+  /* Announce that the IDLE task of this CPU has started */
 
-  sched_note_start(&per_cpu_var_smp(g_idletcb, 0));
+  sched_note_start(&this_cpu_var(g_idletcb));
 
   /* Initialize stdio for the IDLE task of each CPU */
 
-  for (i = 0; i < CPU_SETSIZE; i++)
-    {
-      if (i > 0)
-        {
-          /* Clone stdout, stderr, stdin from the CPU0 IDLE task. */
+  /* Create stdout, stderr, stdin on the CPU0 IDLE task.  These
+   * will be inherited by all of the threads created by the CPU0
+   * IDLE task.
+   */
 
-          DEBUGVERIFY(group_setuptaskfiles(&per_cpu_var_smp(g_idletcb, i),
-                                           NULL, true));
-        }
-      else
-        {
-          /* Create stdout, stderr, stdin on the CPU0 IDLE task.  These
-           * will be inherited by all of the threads created by the CPU0
-           * IDLE task.
-           */
-
-          DEBUGVERIFY(group_setupidlefiles());
-        }
-    }
+  DEBUGVERIFY(group_setupidlefiles());
 
 #ifdef CONFIG_SMP
+  for (i = 1; i < CPU_SETSIZE; i++)
+    {
+      /* Clone stdout, stderr, stdin from the CPU0 IDLE task. */
+
+      DEBUGVERIFY(group_setuptaskfiles(&per_cpu_var_smp(g_idletcb, i),
+                                       NULL, true));
+    }
+#endif
+
+#ifndef CONFIG_UP
+
   /* Start all CPUs *********************************************************/
-
-  /* A few basic sanity checks */
-
-  DEBUGASSERT(this_cpu() == 0);
 
   /* Then start the other CPUs */
 
-  DEBUGVERIFY(nx_smp_start());
+  if (this_cpu() == 0)
+    {
+      DEBUGVERIFY(nx_cpus_start());
+    }
 
-#endif /* CONFIG_SMP */
+#endif /* !CONFIG_UP */
 
   /* Bring Up the System ****************************************************/
 

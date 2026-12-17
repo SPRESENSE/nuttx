@@ -48,7 +48,7 @@
  * arch/stm32h5/chip.h header file.
  */
 
-#define ARMV8M_PERIPHERAL_INTERRUPTS STM32_IRQ_NEXTINTS
+#define ARM_PERIPHERAL_INTERRUPTS STM32_IRQ_NEXTINTS
 
 /* GPDMA instance parameters */
 
@@ -71,7 +71,7 @@
 #endif
 #define STM32_SPI_CLK_MAX      120000000UL
 
-#define ARMV8M_ICACHE_LINESIZE 16   /* 16 bytes */
-#define ARMV8M_DCACHE_LINESIZE 16   /* 16 bytes */
+#define ARCH_ICACHE_LINESIZE 16   /* 16 bytes */
+#define ARCH_DCACHE_LINESIZE 16   /* 16 bytes */
 
 #endif /* __ARCH_ARM_SRC_STM32H5_CHIP_H */

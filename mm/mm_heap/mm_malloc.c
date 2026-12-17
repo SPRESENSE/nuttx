@@ -133,9 +133,9 @@ void mm_mempool_dump_handle(FAR struct mempool_s *pool, FAR void *arg)
   struct mempoolinfo_s info;
 
   mempool_info(pool, &info);
-  mwarn("%9lu%11lu%9lu%9lu%9lu%9lu\n",
+  mwarn("%9lu%11lu%9lu%9lu%9lu\n",
         info.sizeblks, info.arena, info.aordblks,
-        info.ordblks, info.iordblks, info.nwaiter);
+        info.ordblks, info.nwaiter);
 }
 #endif
 
@@ -178,6 +178,11 @@ FAR void *mm_malloc(FAR struct mm_heap_s *heap, size_t size)
   FAR void *ret = NULL;
   bool bypass;
   int ndx;
+
+  if (mm_skip_operation(heap, NULL, size))
+    {
+      return NULL;
+    }
 
   /* Free the delay list first */
 
@@ -338,6 +343,7 @@ FAR void *mm_malloc(FAR struct mm_heap_s *heap, size_t size)
     {
       sched_note_heap_alloc(heap, ret, nodesize,
                             heap->mm_curused);
+      MM_RECORD(heap, node);
     }
 
   kasan_bypass(bypass);
@@ -345,7 +351,6 @@ FAR void *mm_malloc(FAR struct mm_heap_s *heap, size_t size)
 
   if (ret)
     {
-      MM_RECORD(heap, node);
       ret = kasan_unpoison(ret, nodesize - MM_ALLOCNODE_OVERHEAD);
 #ifdef CONFIG_MM_FILL_ALLOCATIONS
       memset(ret, MM_ALLOC_MAGIC, alignsize - MM_ALLOCNODE_OVERHEAD);

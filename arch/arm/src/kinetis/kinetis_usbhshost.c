@@ -89,11 +89,11 @@
 
 /* Buffers must be aligned to the cache line size */
 
-#ifndef ARMV7M_DCACHE_LINESIZE
-#  define ARMV7M_DCACHE_LINESIZE 32
+#ifndef ARCH_DCACHE_LINESIZE
+#  define ARCH_DCACHE_LINESIZE 32
 #endif
 
-#define DCACHE_LINEMASK (ARMV7M_DCACHE_LINESIZE -1)
+#define DCACHE_LINEMASK (ARCH_DCACHE_LINESIZE -1)
 
 /* Configurable size of a request/descriptor buffers */
 
@@ -2757,6 +2757,7 @@ static int kinetis_qtd_ioccheck(struct kinetis_qtd_s *qtd, uint32_t **bp,
                               void *arg)
 {
   struct kinetis_epinfo_s *epinfo = (struct kinetis_epinfo_s *)arg;
+
   DEBUGASSERT(qtd && epinfo);
 
   /* Make sure we reload the QH from memory */
@@ -3257,6 +3258,7 @@ static inline void kinetis_portsc_bottomhalf(void)
                   if (hport->speed == USB_SPEED_HIGH)
                     {
                       uint32_t regval = getreg32(KINETIS_USBHSPHY_CTRL);
+
                       regval &= ~(USBPHY_CTRLN_ENHOSTDISCONDETECT);
                       putreg32(regval, KINETIS_USBHSPHY_CTRL);
                     }
@@ -3282,7 +3284,7 @@ static inline void kinetis_portsc_bottomhalf(void)
                 }
               else
                 {
-                   usbhost_vtrace1(EHCI_VTRACE1_PORTSC_DISCALREADY, portsc);
+                  usbhost_vtrace1(EHCI_VTRACE1_PORTSC_DISCALREADY, portsc);
                 }
             }
         }
@@ -3332,6 +3334,7 @@ static inline void kinetis_syserr_bottomhalf(void)
 static inline void kinetis_async_advance_bottomhalf(void)
 {
   struct kinetis_qh_s *qh;
+
   usbhost_vtrace1(EHCI_VTRACE1_AAINTR, 0);
 
   while (g_ehci.qhaawait != NULL)
@@ -4130,6 +4133,7 @@ static int kinetis_alloc(struct usbhost_driver_s *drvr,
                          uint8_t **buffer, size_t *maxlen)
 {
   int ret = -ENOMEM;
+
   DEBUGASSERT(drvr && buffer && maxlen);
 
   /* The only special requirements for transfer/descriptor buffers are that
@@ -4137,7 +4141,7 @@ static int kinetis_alloc(struct usbhost_driver_s *drvr,
    * multiple of the cache line size in length.
    */
 
-  *buffer = kmm_memalign(ARMV7M_DCACHE_LINESIZE, KINETIS_EHCI_BUFSIZE);
+  *buffer = kmm_memalign(ARCH_DCACHE_LINESIZE, KINETIS_EHCI_BUFSIZE);
   if (*buffer)
     {
       *maxlen = KINETIS_EHCI_BUFSIZE;
@@ -4225,7 +4229,7 @@ static int kinetis_ioalloc(struct usbhost_driver_s *drvr,
    */
 
   buflen  = (buflen + DCACHE_LINEMASK) & ~DCACHE_LINEMASK;
-  *buffer = kumm_memalign(ARMV7M_DCACHE_LINESIZE, buflen);
+  *buffer = kumm_memalign(ARCH_DCACHE_LINESIZE, buflen);
   return *buffer ? OK : -ENOMEM;
 }
 

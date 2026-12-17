@@ -49,12 +49,12 @@
  * arch/stm32wb/chip.h header file.
  */
 
-#define ARMV7M_PERIPHERAL_INTERRUPTS STM32_IRQ_NEXTINTS
+#define ARM_PERIPHERAL_INTERRUPTS STM32_IRQ_NEXTINTS
 
 /* Cache line sizes (in bytes) for the STM32WB */
 
-#define ARMV7M_DCACHE_LINESIZE 32  /* 32 bytes (4 x 64 bits) */
-#define ARMV7M_ICACHE_LINESIZE 32  /* 32 bytes (4 x 64 bits) */
+#define ARCH_DCACHE_LINESIZE 32  /* 32 bytes (4 x 64 bits) */
+#define ARCH_ICACHE_LINESIZE 32  /* 32 bytes (4 x 64 bits) */
 
 /* Maximum SPI clock as per specifications for all SPIs */
 

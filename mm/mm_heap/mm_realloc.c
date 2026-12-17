@@ -82,6 +82,11 @@ FAR void *mm_realloc(FAR struct mm_heap_s *heap, FAR void *oldmem,
 #endif
   bool bypass;
 
+  if (mm_skip_operation(heap, oldmem, size))
+    {
+      return NULL;
+    }
+
   /* If oldmem is NULL, then realloc is equivalent to malloc */
 
   if (oldmem == NULL)
@@ -181,12 +186,12 @@ FAR void *mm_realloc(FAR struct mm_heap_s *heap, FAR void *oldmem,
 
       /* Then return the original address */
 
+      MM_RECORD(heap, oldnode);
       kasan_bypass(bypass);
       mm_unlock(heap);
 #ifdef CONFIG_MM_RECORD_STACK
       backtrace_remove(oldstack);
 #endif
-      MM_RECORD(heap, oldnode);
 
       return oldmem;
     }
@@ -417,12 +422,12 @@ FAR void *mm_realloc(FAR struct mm_heap_s *heap, FAR void *oldmem,
 
       size = MM_SIZEOF_NODE(oldnode);
 
+      MM_RECORD(heap, (FAR char *)newmem - MM_SIZEOF_ALLOCNODE);
       kasan_bypass(bypass);
       mm_unlock(heap);
 #ifdef CONFIG_MM_RECORD_STACK
       backtrace_remove(oldstack);
 #endif
-      MM_RECORD(heap, (FAR char *)newmem - MM_SIZEOF_ALLOCNODE);
 
       newmem = kasan_unpoison(newmem, size - MM_ALLOCNODE_OVERHEAD);
 

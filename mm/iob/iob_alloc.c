@@ -32,11 +32,9 @@
 #include <nuttx/irq.h>
 #include <nuttx/arch.h>
 #include <nuttx/sched.h>
-#ifdef CONFIG_IOB_ALLOC
-#  include <nuttx/kmalloc.h>
-#endif
 #include <nuttx/nuttx.h>
 #include <nuttx/mm/iob.h>
+#include <nuttx/mm/mempool.h>
 
 #include "iob.h"
 
@@ -44,431 +42,111 @@
  * Private Functions
  ****************************************************************************/
 
-static clock_t iob_allocwait_gettimeout(clock_t start, unsigned int timeout)
-{
-  clock_t tick;
-
-  tick = clock_systime_ticks() - start;
-  if (tick >= MSEC2TICK(timeout))
-    {
-      tick = 0;
-    }
-  else
-    {
-      tick = MSEC2TICK(timeout) - tick;
-    }
-
-  return tick;
-}
-
 /****************************************************************************
- * Name: iob_alloc_committed
+ * Name: iob_alloc_internal
  *
  * Description:
- *   Allocate an I/O buffer by taking the buffer at the head of the committed
- *   list.
+ *   Internal allocation using mempool with specific size.
  *
  ****************************************************************************/
 
-static FAR struct iob_s *iob_alloc_committed(void)
+static FAR struct iob_s *iob_alloc_internal(size_t size, bool throttled,
+                                            unsigned int timeout)
 {
-  FAR struct iob_s *iob = NULL;
-  irqstate_t flags;
+  FAR struct mempool_s *mempool;
+  FAR struct iob_s *iob;
+  int init_idx;
+  int idx;
 
-  /* We don't know what context we are called from so we use extreme measures
-   * to protect the committed list:  We disable interrupts very briefly.
-   */
+  mempool = iob_find_mempool(size, &idx);
+  if (mempool == NULL)
+    {
+      return NULL;
+    }
 
-  flags = spin_lock_irqsave(&g_iob_lock);
+  init_idx = idx;
+  if (timeout == 0)
+    {
+      do
+        {
+          iob = mempool_tryallocate_throttled(mempool, throttled);
+          if (iob != NULL)
+            {
+              break;
+            }
+        }
+      while (--idx >= 0 && (mempool = g_iob_pool[idx]) != NULL);
+    }
+  else
+    {
+      iob = mempool_allocate_throttled(mempool, timeout, throttled);
+    }
 
-  /* Take the I/O buffer from the head of the committed list */
-
-  iob = g_iob_committed;
   if (iob != NULL)
     {
-      /* Remove the I/O buffer from the committed list */
+      /* Verify IOB address alignment for flag bits in io_flink */
 
-      g_iob_committed = IOB_LINK_GET(iob);
+      DEBUGASSERT(((uintptr_t)iob & IOB_FLAGS_MASK) == 0);
 
-      /* Put the I/O buffer in a known state */
+      /* Initialize the IOB */
 
+#if CONFIG_IOB_NPOOLS > 1
+      iob->io_pool   = mempool;
+#endif
       iob->io_flink  = NULL; /* Not in a chain */
       iob->io_len    = 0;    /* Length of the data in the entry */
       iob->io_offset = 0;    /* Offset to the beginning of data */
       iob->io_pktlen = 0;    /* Total length of the packet */
       iob->io_conn   = NULL;
+
+      /* Verify IOB and IOB data address alignment */
+
+      DEBUGASSERT((uintptr_t)iob % IOB_ALIGNMENT == 0);
+      DEBUGASSERT((uintptr_t)iob->io_data % IOB_ALIGNMENT == 0);
+
+      if (idx != init_idx)
+        {
+          iobwarn("Warning: From other iob pools:%zu allocate iob:%zu!!",
+                  (size_t)IOB_BUFSIZE(iob), size);
+        }
     }
 
-  spin_unlock_irqrestore(&g_iob_lock, flags);
   return iob;
 }
-
-static FAR struct iob_s *iob_tryalloc_internal(bool throttled)
-{
-  FAR struct iob_s *iob;
-#if CONFIG_IOB_THROTTLE > 0
-  int16_t count = (throttled ? g_iob_count - CONFIG_IOB_THROTTLE :
-                   g_iob_count);
-
-  /* If there are free I/O buffers for this allocation */
-
-  if (count > 0)
-#endif
-    {
-      /* Take the I/O buffer from the head of the free list */
-
-      iob = g_iob_freelist;
-      if (iob != NULL)
-        {
-          /* Remove the I/O buffer from the free list and decrement the
-           * counting semaphore(s) that tracks the number of available
-           * IOBs.
-           */
-
-          g_iob_freelist = IOB_LINK_GET(iob);
-
-          g_iob_count--;
-          DEBUGASSERT(g_iob_count >= 0);
-
-          /* Put the I/O buffer in a known state */
-
-          iob->io_flink  = NULL; /* Not in a chain */
-          iob->io_len    = 0;    /* Length of the data in the entry */
-          iob->io_offset = 0;    /* Offset to the beginning of data */
-          iob->io_pktlen = 0;    /* Total length of the packet */
-          iob->io_conn   = NULL;
-
-          return iob;
-        }
-    }
-
-  return NULL;
-}
-
-/****************************************************************************
- * Name: iob_allocwait
- *
- * Description:
- *   Allocate an I/O buffer, waiting if necessary.  This function cannot be
- *   called from any interrupt level logic.
- *
- ****************************************************************************/
-
-static FAR struct iob_s *iob_allocwait(bool throttled, unsigned int timeout)
-{
-  FAR struct iob_s *iob;
-  irqstate_t flags;
-  FAR sem_t *sem;
-  clock_t start;
-  int ret = OK;
-
-#if CONFIG_IOB_THROTTLE > 0
-  /* Select the semaphore to wait. */
-
-  sem = (throttled ? &g_throttle_sem : &g_iob_sem);
-#else
-  sem = &g_iob_sem;
-#endif
-
-  /* The following must be atomic; interrupt must be disabled so that there
-   * is no conflict with interrupt level I/O buffer allocations.  This is
-   * not as bad as it sounds because interrupts will be re-enabled while
-   * we are waiting for I/O buffers to become free.
-   */
-
-  flags = spin_lock_irqsave(&g_iob_lock);
-
-  /* Try to get an I/O buffer */
-
-  iob = iob_tryalloc_internal(throttled);
-  if (iob == NULL)
-    {
-#if CONFIG_IOB_THROTTLE > 0
-      if (throttled)
-        {
-          g_throttle_wait++;
-        }
-      else
-#endif
-        {
-          g_iob_count--;
-        }
-
-      spin_unlock_irqrestore(&g_iob_lock, flags);
-
-      if (timeout == UINT_MAX)
-        {
-          ret = nxsem_wait_uninterruptible(sem);
-        }
-      else
-        {
-          start = clock_systime_ticks();
-          ret = nxsem_tickwait_uninterruptible(sem,
-                                   iob_allocwait_gettimeout(start, timeout));
-        }
-
-      if (ret < 0)
-        {
-          /* The wait ended without an IOB (for example a timeout).
-           * Unless iob_free() already counted this waiter out (it
-           * committed an IOB to it and posts the semaphore), undo the
-           * count: else the next freed IOB goes to the committed list for
-           * a waiter that is gone, and it is lost to the free count.
-           */
-
-          flags = spin_lock_irqsave(&g_iob_lock);
-#if CONFIG_IOB_THROTTLE > 0
-          if (throttled ? g_throttle_wait > 0 : g_iob_count < 0)
-#else
-          if (g_iob_count < 0)
-#endif
-            {
-#if CONFIG_IOB_THROTTLE > 0
-              if (throttled)
-                {
-                  g_throttle_wait--;
-                }
-              else
-#endif
-                {
-                  g_iob_count++;
-                }
-
-              spin_unlock_irqrestore(&g_iob_lock, flags);
-              return NULL;
-            }
-
-          /* An IOB was committed to this waiter: its post comes at once.
-           * (If this second wait fails too, the IOB stays committed and
-           * the next waiter takes it at once: it is not lost.)
-           */
-
-          spin_unlock_irqrestore(&g_iob_lock, flags);
-          ret = nxsem_wait_uninterruptible(sem);
-        }
-
-      if (ret >= 0)
-        {
-          /* When we wake up from wait successfully, an I/O buffer was
-           * freed and we hold a count for one IOB.
-           */
-
-          iob = iob_alloc_committed();
-          DEBUGASSERT(iob != NULL);
-        }
-
-      return iob;
-    }
-
-  spin_unlock_irqrestore(&g_iob_lock, flags);
-  return iob;
-}
-
-#ifdef CONFIG_IOB_ALLOC
-/****************************************************************************
- * Name: iob_free_dynamic
- *
- * Description:
- *   Free the I/O buffer and payload to the heap
- *
- * Input Parameters:
- *   data -
- *
- ****************************************************************************/
-
-static void iob_free_dynamic(FAR void *data)
-{
-  kmm_free(data);
-}
-#endif
 
 /****************************************************************************
  * Public Functions
  ****************************************************************************/
 
 /****************************************************************************
- * Name: iob_timedalloc
+ * Name: iob_timedalloc_with_size
  *
  * Description:
- *  Allocate an I/O buffer by taking the buffer at the head of the free list.
- *  This wait will be terminated when the specified timeout expires.
+ *  Allocate an I/O buffer with specified size. This wait will be terminated
+ *  when the specified timeout expires.
  *
  * Input Parameters:
+ *   size       - The size of buffer to allocate
  *   throttled  - An indication of the IOB allocation is "throttled"
  *   timeout    - Timeout value in milliseconds.
  *
  ****************************************************************************/
 
-FAR struct iob_s *iob_timedalloc(bool throttled, unsigned int timeout)
+FAR struct iob_s *iob_timedalloc_with_size(uint16_t size, bool throttled,
+                                           unsigned int timeout)
 {
   /* Were we called from the interrupt level? */
 
-  if (up_interrupt_context() || sched_idletask() || timeout == 0)
+  if (up_interrupt_context() || sched_idletask())
     {
       /* Yes, then try to allocate an I/O buffer without waiting */
 
-      return iob_tryalloc(throttled);
+      return iob_alloc_internal(size, throttled, 0);
     }
   else
     {
-      /* Then allocate an I/O buffer, waiting as necessary */
+      /* Then allocate an I/O buffer, with optional waiting */
 
-      return iob_allocwait(throttled, timeout);
+      return iob_alloc_internal(size, throttled, timeout);
     }
 }
-
-/****************************************************************************
- * Name: iob_alloc
- *
- * Description:
- *  Allocate an I/O buffer by taking the buffer at the head of the free list.
- *
- ****************************************************************************/
-
-FAR struct iob_s *iob_alloc(bool throttled)
-{
-  return iob_timedalloc(throttled, UINT_MAX);
-}
-
-/****************************************************************************
- * Name: iob_tryalloc
- *
- * Description:
- *   Try to allocate an I/O buffer by taking the buffer at the head of the
- *   free list without waiting for a buffer to become free.
- *
- ****************************************************************************/
-
-FAR struct iob_s *iob_tryalloc(bool throttled)
-{
-  FAR struct iob_s *iob;
-  irqstate_t flags;
-
-  /* We don't know what context we are called from so we use extreme measures
-   * to protect the free list:  We disable interrupts very briefly.
-   */
-
-  flags = spin_lock_irqsave(&g_iob_lock);
-  iob = iob_tryalloc_internal(throttled);
-  spin_unlock_irqrestore(&g_iob_lock, flags);
-  return iob;
-}
-
-#ifdef CONFIG_IOB_ALLOC
-
-/****************************************************************************
- * Name: iob_alloc_dynamic
- *
- * Description:
- *   Allocate an I/O buffer and playload from heap
- *
- * Input Parameters:
- *   size    - The size of the io_data that is allocated.
- *
- *             +---------+
- *             |   IOB   |
- *             | io_data |--+
- *             | buffer  |<-+
- *             +---------+
- *
- ****************************************************************************/
-
-FAR struct iob_s *iob_alloc_dynamic(uint16_t size)
-{
-  FAR struct iob_s *iob;
-  size_t alignsize;
-
-  alignsize = ALIGN_UP(sizeof(struct iob_s), IOB_ALIGNMENT) + size;
-
-  iob = kmm_memalign(IOB_ALIGNMENT, alignsize);
-  if (iob)
-    {
-      memset(iob, 0, offsetof(struct iob_s, io_data));
-      iob->io_bufsize = size;             /* Total length of the iob buffer */
-      iob->io_free    = iob_free_dynamic; /* Customer free callback */
-      iob->io_data    = (FAR uint8_t *)ALIGN_UP((uintptr_t)(iob + 1),
-                                                IOB_ALIGNMENT);
-    }
-
-  return iob;
-}
-
-/****************************************************************************
- * Name: iob_alloc_with_data
- *
- * Description:
- *   Allocate an I/O buffer from heap and attach the external payload
- *
- * Input Parameters:
- *   data    - Make io_data point to a specific address, the caller is
- *             responsible for the memory management. The caller should
- *             ensure that the memory is not freed before the iob is freed.
- *
- *             +---------+  +-->+--------+
- *             |   IOB   |  |   |  data  |
- *             | io_data |--+   +--------+
- *             +---------+
- *
- *   size    - The size of the data parameter
- *   free_cb - Notify the caller when the iob is freed. The caller can
- *             perform additional operations on the data before it is freed.
- *             The free_cb is called when the iob is freed.
- *
- ****************************************************************************/
-
-FAR struct iob_s *iob_alloc_with_data(FAR void *data, uint16_t size,
-                                      iob_free_cb_t free_cb)
-{
-  FAR struct iob_s *iob;
-
-  DEBUGASSERT(free_cb != NULL);
-
-  iob = kmm_zalloc(sizeof(struct iob_s));
-  if (iob)
-    {
-      iob->io_bufsize = size;    /* Total length of the iob buffer */
-      iob->io_free    = free_cb; /* Customer free callback */
-      iob->io_data    = data;
-    }
-
-  return iob;
-}
-
-/****************************************************************************
- * Name: iob_init_with_data
- *
- * Description:
- *   Initialize an I/O buffer and playload
- *
- * Input Parameters:
- *   data    - Make io_data point to a specific address, the caller is
- *             responsible for the memory management. The caller should
- *             ensure that the memory is not freed before the iob is freed,
- *             and caller need to reserve space for alignment.
- *   size    - The size of the data parameter
- *   free_cb - Notify the caller when the iob is freed. The caller can
- *             perform additional operations on the data before it is freed.
- *
- *             +---------+
- *             |   IOB   |
- *             | io_data |--+
- *             | buffer  |<-+
- *             +---------+
- *
- ****************************************************************************/
-
-FAR struct iob_s *iob_init_with_data(FAR void *data, uint16_t size,
-                                     iob_free_cb_t free_cb)
-{
-  FAR struct iob_s *iob = (FAR struct iob_s *)data;
-
-  memset(iob, 0, offsetof(struct iob_s, io_data));
-  iob->io_free    = free_cb; /* Customer free callback */
-  iob->io_data    = (FAR uint8_t *)ALIGN_UP((uintptr_t)(iob + 1),
-                                            IOB_ALIGNMENT);
-  iob->io_bufsize = ((FAR uint8_t *)data + size) - iob->io_data;
-
-  return iob;
-}
-
-#endif

@@ -31,7 +31,8 @@
 #include <string.h>
 #include <assert.h>
 #include <nuttx/debug.h>
-#include <arch/armv7-a/cp14.h>
+
+#include "cp14.h"
 
 /****************************************************************************
  * Pre-processor Definitions

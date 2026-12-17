@@ -34,6 +34,7 @@
 
 #include <nuttx/arch.h>
 #include <nuttx/atomic.h>
+#include <nuttx/board.h>
 #include <nuttx/fs/procfs.h>
 #include <nuttx/list.h>
 #include <nuttx/mm/mm.h>
@@ -122,6 +123,10 @@ struct mm_heap_s
 
 #if defined(CONFIG_FS_PROCFS) && !defined(CONFIG_FS_PROCFS_EXCLUDE_MEMINFO)
   struct procfs_meminfo_entry_s *procfs;
+#endif
+
+#ifdef CONFIG_MM_HEAP_FORBID
+  atomic_t forbid;
 #endif
 
   atomic_t aordblks;
@@ -366,6 +371,31 @@ static bool free_delaylist(struct mm_heap_s *heap, bool force)
   return ret;
 }
 
+#ifndef CONFIG_MM_HEAP_FORBID
+#  define mm_skip_operation(heap, mem, size) false
+#else
+static inline_function bool mm_skip_operation(FAR struct mm_heap_s *heap,
+                                              FAR void *mem, size_t size)
+{
+  int mask = atomic_read(&heap->forbid);
+  int type;
+
+  if (mask == MM_FORBID_NONE)
+    {
+      return false;
+    }
+
+  type = MM_FORBID_TYPE(mem, size);
+
+  if ((mask & type) == 0)
+    {
+      return false;
+    }
+
+  return board_heap_forbid_hook(heap, mem, size);
+}
+#endif
+
 static void *reallocate(FAR struct mm_heap_s *heap, void *oldmem,
                         size_t alignment, size_t size)
 {
@@ -565,6 +595,11 @@ void umm_addregion(void *heapstart, size_t heapsize)
 
 void *malloc(size_t size)
 {
+  if (mm_skip_operation(g_mmheap, NULL, size))
+    {
+      return NULL;
+    }
+
   return reallocate(g_mmheap, NULL, 1, size);
 }
 
@@ -582,6 +617,11 @@ void free(void *mem)
   /* Protect against attempts to free a NULL reference */
 
   if (mem == NULL)
+    {
+      return;
+    }
+
+  if (mm_skip_operation(g_mmheap, mem, 0))
     {
       return;
     }
@@ -608,6 +648,11 @@ void umm_delayfreecb(void *mem, mm_delaycb_t cb)
   /* Protect against attempts to free a NULL reference */
 
   if (mem == NULL)
+    {
+      return;
+    }
+
+  if (mm_skip_operation(g_mmheap, mem, 0))
     {
       return;
     }
@@ -640,6 +685,11 @@ void umm_delayfreecb(void *mem, mm_delaycb_t cb)
 
 void *realloc(void *oldmem, size_t size)
 {
+  if (mm_skip_operation(g_mmheap, oldmem, size))
+    {
+      return NULL;
+    }
+
   return reallocate(g_mmheap, oldmem, 1, size);
 }
 
@@ -699,6 +749,11 @@ void *zalloc(size_t size)
 
 void *memalign(size_t alignment, size_t size)
 {
+  if (mm_skip_operation(g_mmheap, NULL, size))
+    {
+      return NULL;
+    }
+
   return reallocate(g_mmheap, NULL, alignment, size);
 }
 
@@ -861,12 +916,40 @@ void umm_initialize(void *heap_start, size_t heap_size)
   list_initialize(&g_mmheap->alloclist);
   spin_lock_init(&g_mmheap->lock);
 
+#ifdef CONFIG_MM_HEAP_FORBID
+  atomic_set(&g_mmheap->forbid, MM_FORBID_INIT);
+#endif
+
 #if defined(CONFIG_FS_PROCFS) && !defined(CONFIG_FS_PROCFS_EXCLUDE_MEMINFO)
   g_mmheap->procfs = procfs_register_meminfo("Umem", g_mmheap,
                                              mallinfo_callback,
                                              memdump_callback);
 #endif
 }
+
+/****************************************************************************
+ * Name: mm_heap_forbid
+ *
+ * Description:
+ *   Forbid or allow dynamic memory allocation and free.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_MM_HEAP_FORBID
+int mm_heap_forbid(FAR struct mm_heap_s *heap, int mask)
+{
+  DEBUGASSERT(heap != NULL);
+
+  return atomic_xchg(&heap->forbid, mask);
+}
+
+int mm_heap_is_forbid(FAR struct mm_heap_s *heap)
+{
+  DEBUGASSERT(heap != NULL);
+
+  return atomic_read(&heap->forbid);
+}
+#endif
 
 #else /* CONFIG_MM_UMM_CUSTOMIZE_MANAGER */
 

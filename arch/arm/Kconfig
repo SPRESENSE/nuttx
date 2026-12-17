@@ -212,8 +212,8 @@ config ARCH_CHIP_GD32H7
 	select ARCH_HAVE_TICKLESS
 	select ARM_HAVE_DSP
 	select ARM_HAVE_MPU_UNIFIED
-	select ARMV7M_HAVE_ICACHE
-	select ARMV7M_HAVE_DCACHE
+	select ARCH_HAVE_ICACHE
+	select ARCH_HAVE_DCACHE
 	select ARMV7M_HAVE_ITCM
 	select ARMV7M_HAVE_DTCM
 	select ARMV7M_HAVE_STACKCHECK
@@ -954,8 +954,8 @@ config ARCH_CHIP_MX8MP
 	select ARCH_HAVE_RAMFUNCS
 	select ARCH_HAVE_I2CRESET
 	select ARM_HAVE_MPU_UNIFIED
-	select ARMV7M_HAVE_ICACHE
-	select ARMV7M_HAVE_DCACHE
+	select ARCH_HAVE_ICACHE
+	select ARCH_HAVE_DCACHE
 	select ARMV7M_HAVE_ITCM
 	select ARMV7M_HAVE_DTCM
 	select ARMV7M_HAVE_STACKCHECK
@@ -1483,16 +1483,6 @@ config ARCH_ARM_M
 
 config ARCH_FAMILY
 	string
-	default "arm"		if ARCH_ARM7TDMI || ARCH_ARM920T || ARCH_ARM926EJS || ARCH_ARM1136J || ARCH_ARM1156T2 || ARCH_ARM1176JZ
-	default "armv6-m"	if ARCH_ARMV6M
-	default "armv7-a"	if ARCH_ARMV7A
-	default "armv7-m"	if ARCH_ARMV7M
-	default "armv7-r"	if ARCH_ARMV7R
-	default "armv8-m"	if ARCH_ARMV8M
-	default "armv8-r"	if ARCH_ARMV8R
-
-config ARCH_FAMILY_COMMON
-	string
 	default "arm_a_r"	if ARCH_ARM_A_R
 	default "arm_m"		if ARCH_ARM_M
 
@@ -1978,10 +1968,6 @@ config ARM_HAVE_PTM
 		Selected by the configuration tool if the architecture supports the
 		per-processor Private Timers (PTMs)
 
-config ARM_DCACHE_WRITETHROUGH
-	bool "Enable DCACHE Write-Through for __start or arm_m"
-	default n
-
 config ARM_GIC_EOIMODE
 	bool "Enable GIC EOImode"
 	default n
@@ -2194,29 +2180,22 @@ config ARM_HAVE_EL2
 		Selected by the configuration tool if the architecture supports
 		the ARM Exception Level 2 (EL2) execution mode.
 
+config ARM_AFE_ENABLE
+	bool "Enable Access Flag at __start"
+	default n
+
+config ARM_MONITOR_STACK_SIZE
+	int "monitor stack size"
+	default DEFAULT_TASK_STACKSIZE
+	depends on ARCH_TRUSTZONE_SECURE
+	---help---
+		The size of the monitor stack in armv7-a platform.
+
+if ARCH_ARM_A_R
+source "arch/arm/src/arm_a_r/Kconfig"
+endif
 if ARCH_ARM_M
 source "arch/arm/src/arm_m/Kconfig"
-endif
-if ARCH_ARMV6M
-source "arch/arm/src/armv6-m/Kconfig"
-endif
-if ARCH_ARMV7A
-source "arch/arm/src/armv7-a/Kconfig"
-endif
-if ARCH_ARMV7M
-source "arch/arm/src/armv7-m/Kconfig"
-endif
-if ARCH_ARMV7R
-source "arch/arm/src/armv7-r/Kconfig"
-endif
-if ARCH_ARMV8M
-source "arch/arm/src/armv8-m/Kconfig"
-endif
-if ARCH_ARMV8R
-source "arch/arm/src/armv8-r/Kconfig"
-endif
-if ARCH_ARM7TDMI || ARCH_ARM920T || ARCH_ARM926EJS || ARCH_ARM1136J || ARCH_ARM1156T2 || ARCH_ARM1176JZ
-source "arch/arm/src/arm/Kconfig"
 endif
 if ARCH_CHIP_A1X
 source "arch/arm/src/a1x/Kconfig"

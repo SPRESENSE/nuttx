@@ -76,48 +76,48 @@
  * the FIFO receives half this number of bytes.
  *
  * This buffer size should be an even multiple of the Cortex-M7 D-Cache line
- * size, ARMV7M_DCACHE_LINESIZE, so that it can be individually invalidated.
+ * size, ARCH_DCACHE_LINESIZE, so that it can be individually invalidated.
  *
- * Should there be a Cortex-M7 without a D-Cache, ARMV7M_DCACHE_LINESIZE
+ * Should there be a Cortex-M7 without a D-Cache, ARCH_DCACHE_LINESIZE
  * would be zero!
  */
 
-#  if !defined(ARMV7M_DCACHE_LINESIZE) || ARMV7M_DCACHE_LINESIZE == 0
-#    undef ARMV7M_DCACHE_LINESIZE
-#    define ARMV7M_DCACHE_LINESIZE 32
+#  if !defined(ARCH_DCACHE_LINESIZE) || ARCH_DCACHE_LINESIZE == 0
+#    undef ARCH_DCACHE_LINESIZE
+#    define ARCH_DCACHE_LINESIZE 32
 #  endif
 
 #  if !defined(CONFIG_S32K3XX_SERIAL_RXDMA_BUFFER_SIZE) || \
-      (CONFIG_S32K3XX_SERIAL_RXDMA_BUFFER_SIZE < ARMV7M_DCACHE_LINESIZE)
+      (CONFIG_S32K3XX_SERIAL_RXDMA_BUFFER_SIZE < ARCH_DCACHE_LINESIZE)
 #    undef CONFIG_S32K3XX_SERIAL_RXDMA_BUFFER_SIZE
-#    define CONFIG_S32K3XX_SERIAL_RXDMA_BUFFER_SIZE ARMV7M_DCACHE_LINESIZE
+#    define CONFIG_S32K3XX_SERIAL_RXDMA_BUFFER_SIZE ARCH_DCACHE_LINESIZE
 #  endif
 
-#  define RXDMA_BUFFER_MASK   (ARMV7M_DCACHE_LINESIZE - 1)
+#  define RXDMA_BUFFER_MASK   (ARCH_DCACHE_LINESIZE - 1)
 #  define RXDMA_BUFFER_SIZE   ((CONFIG_S32K3XX_SERIAL_RXDMA_BUFFER_SIZE \
                                 + RXDMA_BUFFER_MASK) & ~RXDMA_BUFFER_MASK)
 
 /* The DMA buffer size when using TX DMA.
  *
  * This TX buffer size should be an even multiple of the Cortex-M7 D-Cache
- * line size, ARMV7M_DCACHE_LINESIZE, so that it can be individually
+ * line size, ARCH_DCACHE_LINESIZE, so that it can be individually
  * invalidated.
  *
- * Should there be a Cortex-M7 without a D-Cache, ARMV7M_DCACHE_LINESIZE
+ * Should there be a Cortex-M7 without a D-Cache, ARCH_DCACHE_LINESIZE
  * would be zero!
  */
 
-#define TXDMA_BUFFER_MASK   (ARMV7M_DCACHE_LINESIZE - 1)
+#define TXDMA_BUFFER_MASK   (ARCH_DCACHE_LINESIZE - 1)
 #define TXDMA_BUFFER_SIZE   ((CONFIG_S32K3XX_SERIAL_RXDMA_BUFFER_SIZE \
                               + RXDMA_BUFFER_MASK) & ~RXDMA_BUFFER_MASK)
 
-/* If built with CONFIG_ARMV7M_DCACHE Buffers need to be aligned and
- * multiples of ARMV7M_DCACHE_LINESIZE
+/* If built with CONFIG_ARCH_DCACHE Buffers need to be aligned and
+ * multiples of ARCH_DCACHE_LINESIZE
  */
 
-#if defined(CONFIG_ARMV7M_DCACHE)
+#if defined(CONFIG_ARCH_DCACHE)
 #  define TXDMA_BUF_SIZE(b) (((b) + TXDMA_BUFFER_MASK) & ~TXDMA_BUFFER_MASK)
-#  define TXDMA_BUF_ALIGN   aligned_data(ARMV7M_DCACHE_LINESIZE);
+#  define TXDMA_BUF_ALIGN   aligned_data(ARCH_DCACHE_LINESIZE);
 #else
 #  define TXDMA_BUF_SIZE(b)  (b)
 #  define TXDMA_BUF_ALIGN
@@ -1344,7 +1344,7 @@ struct s32k3xx_uart_s
   DMACH_HANDLE       rxdma;         /* currently-open receive DMA stream */
   bool               rxenable;      /* DMA-based reception en/disable */
   uint32_t           rxdmanext;     /* Next byte in the DMA buffer to be read */
-#ifdef CONFIG_ARMV7M_DCACHE
+#ifdef CONFIG_ARCH_DCACHE
   uint32_t           rxdmaavail;    /* Number of bytes available without need to
                                      * to invalidate the data cache */
 #endif
@@ -1529,82 +1529,82 @@ const struct uart_ops_s *g_o1 = &g_lpuart_txdma_ops;
 
 #ifdef CONFIG_LPUART0_RXDMA
 static char g_lpuart0rxfifo[RXDMA_BUFFER_SIZE]
-  aligned_data(ARMV7M_DCACHE_LINESIZE);
+  aligned_data(ARCH_DCACHE_LINESIZE);
 #endif
 
 #ifdef CONFIG_LPUART1_RXDMA
 static char g_lpuart1rxfifo[RXDMA_BUFFER_SIZE]
-  aligned_data(ARMV7M_DCACHE_LINESIZE);
+  aligned_data(ARCH_DCACHE_LINESIZE);
 #endif
 
 # ifdef CONFIG_LPUART2_RXDMA
 static char g_lpuart2rxfifo[RXDMA_BUFFER_SIZE]
-  aligned_data(ARMV7M_DCACHE_LINESIZE);
+  aligned_data(ARCH_DCACHE_LINESIZE);
 #endif
 
 #ifdef CONFIG_LPUART3_RXDMA
 static char g_lpuart3rxfifo[RXDMA_BUFFER_SIZE]
-  aligned_data(ARMV7M_DCACHE_LINESIZE);
+  aligned_data(ARCH_DCACHE_LINESIZE);
 #endif
 
 #ifdef CONFIG_LPUART4_RXDMA
 static char g_lpuart4rxfifo[RXDMA_BUFFER_SIZE]
-  aligned_data(ARMV7M_DCACHE_LINESIZE);
+  aligned_data(ARCH_DCACHE_LINESIZE);
 #endif
 
 #ifdef CONFIG_LPUART5_RXDMA
 static char g_lpuart5rxfifo[RXDMA_BUFFER_SIZE]
-  aligned_data(ARMV7M_DCACHE_LINESIZE);
+  aligned_data(ARCH_DCACHE_LINESIZE);
 #endif
 
 #ifdef CONFIG_LPUART6_RXDMA
 static char g_lpuart6rxfifo[RXDMA_BUFFER_SIZE]
-  aligned_data(ARMV7M_DCACHE_LINESIZE);
+  aligned_data(ARCH_DCACHE_LINESIZE);
 #endif
 
 #ifdef CONFIG_LPUART7_RXDMA
 static char g_lpuart7rxfifo[RXDMA_BUFFER_SIZE]
-  aligned_data(ARMV7M_DCACHE_LINESIZE);
+  aligned_data(ARCH_DCACHE_LINESIZE);
 #endif
 
 #ifdef CONFIG_LPUART8_RXDMA
 static char g_lpuart8rxfifo[RXDMA_BUFFER_SIZE]
-  aligned_data(ARMV7M_DCACHE_LINESIZE);
+  aligned_data(ARCH_DCACHE_LINESIZE);
 #endif
 
 #ifdef CONFIG_LPUART9_RXDMA
 static char g_lpuart9rxfifo[RXDMA_BUFFER_SIZE]
-  aligned_data(ARMV7M_DCACHE_LINESIZE);
+  aligned_data(ARCH_DCACHE_LINESIZE);
 #endif
 
 #ifdef CONFIG_LPUART10_RXDMA
 static char g_lpuart10rxfifo[RXDMA_BUFFER_SIZE]
-  aligned_data(ARMV7M_DCACHE_LINESIZE);
+  aligned_data(ARCH_DCACHE_LINESIZE);
 #endif
 
 #ifdef CONFIG_LPUART11_RXDMA
 static char g_lpuart11rxfifo[RXDMA_BUFFER_SIZE]
-  aligned_data(ARMV7M_DCACHE_LINESIZE);
+  aligned_data(ARCH_DCACHE_LINESIZE);
 #endif
 
 #ifdef CONFIG_LPUART12_RXDMA
 static char g_lpuart12rxfifo[RXDMA_BUFFER_SIZE]
-  aligned_data(ARMV7M_DCACHE_LINESIZE);
+  aligned_data(ARCH_DCACHE_LINESIZE);
 #endif
 
 #ifdef CONFIG_LPUART13_RXDMA
 static char g_lpuart13rxfifo[RXDMA_BUFFER_SIZE]
-  aligned_data(ARMV7M_DCACHE_LINESIZE);
+  aligned_data(ARCH_DCACHE_LINESIZE);
 #endif
 
 #ifdef CONFIG_LPUART14_RXDMA
 static char g_lpuart14rxfifo[RXDMA_BUFFER_SIZE]
-  aligned_data(ARMV7M_DCACHE_LINESIZE);
+  aligned_data(ARCH_DCACHE_LINESIZE);
 #endif
 
 #ifdef CONFIG_LPUART15_RXDMA
 static char g_lpuart15rxfifo[RXDMA_BUFFER_SIZE]
-  aligned_data(ARMV7M_DCACHE_LINESIZE);
+  aligned_data(ARCH_DCACHE_LINESIZE);
 #endif
 
 #ifdef CONFIG_S32K3XX_LPUART0
@@ -2836,6 +2836,7 @@ static inline void s32k3xx_serialout(struct s32k3xx_uart_s *priv,
 static int s32k3xx_dma_nextrx(struct s32k3xx_uart_s *priv)
 {
   int dmaresidual = s32k3xx_dmach_getcount(priv->rxdma);
+
   DEBUGASSERT(dmaresidual <= RXDMA_BUFFER_SIZE);
 
   return (RXDMA_BUFFER_SIZE - dmaresidual) % RXDMA_BUFFER_SIZE;
@@ -2985,7 +2986,7 @@ static int s32k3xx_dma_setup(struct uart_dev_s *dev)
        */
 
       priv->rxdmanext = 0;
-#ifdef CONFIG_ARMV7M_DCACHE
+#ifdef CONFIG_ARCH_DCACHE
       priv->rxdmaavail = 0;
 #endif
 
@@ -3342,273 +3343,274 @@ static int s32k3xx_ioctl(struct file *filep, int cmd, unsigned long arg)
   switch (cmd)
     {
 #ifdef CONFIG_SERIAL_TIOCSERGSTRUCT
-    case TIOCSERGSTRUCT:
-      {
-         struct s32k3xx_uart_s *user = (struct s32k3xx_uart_s *)arg;
-         if (!user)
-           {
-             ret = -EINVAL;
-           }
-         else
-           {
-             memcpy(user, dev, sizeof(struct s32k3xx_uart_s));
-           }
-       }
-       break;
+      case TIOCSERGSTRUCT:
+        {
+          struct s32k3xx_uart_s *user = (struct s32k3xx_uart_s *)arg;
+
+          if (!user)
+            {
+              ret = -EINVAL;
+            }
+          else
+            {
+              memcpy(user, dev, sizeof(struct s32k3xx_uart_s));
+            }
+        }
+        break;
 #endif
 
 #ifdef CONFIG_SERIAL_TERMIOS
-    case TCGETS:
-      {
-        struct termios  *termiosp = (struct termios *)arg;
-        struct s32k3xx_uart_s *priv = (struct s32k3xx_uart_s *)dev->priv;
+      case TCGETS:
+        {
+          struct termios  *termiosp = (struct termios *)arg;
+          struct s32k3xx_uart_s *priv = (struct s32k3xx_uart_s *)dev->priv;
 
-        if (!termiosp)
-          {
-            ret = -EINVAL;
-            break;
-          }
+          if (!termiosp)
+            {
+              ret = -EINVAL;
+              break;
+            }
 
-        /* Return parity */
+          /* Return parity */
 
-        termiosp->c_cflag = ((priv->parity != 0) ? PARENB : 0) |
-                            ((priv->parity == 1) ? PARODD : 0);
+          termiosp->c_cflag = ((priv->parity != 0) ? PARENB : 0) |
+                              ((priv->parity == 1) ? PARODD : 0);
 
-        /* Return stop bits */
+          /* Return stop bits */
 
-        termiosp->c_cflag |= (priv->stopbits2) ? CSTOPB : 0;
+          termiosp->c_cflag |= (priv->stopbits2) ? CSTOPB : 0;
 
-        /* Return flow control */
+          /* Return flow control */
 
 #ifdef CONFIG_SERIAL_OFLOWCONTROL
-        termiosp->c_cflag |= ((priv->oflow) ? CCTS_OFLOW : 0);
+          termiosp->c_cflag |= ((priv->oflow) ? CCTS_OFLOW : 0);
 #endif
 #ifdef CONFIG_SERIAL_IFLOWCONTROL
-        termiosp->c_cflag |= ((priv->iflow) ? CRTS_IFLOW : 0);
+          termiosp->c_cflag |= ((priv->iflow) ? CRTS_IFLOW : 0);
 #endif
-        /* Return baud */
+          /* Return baud */
 
-        cfsetispeed(termiosp, priv->baud);
+          cfsetispeed(termiosp, priv->baud);
 
-        /* Return number of bits */
+          /* Return number of bits */
 
-        switch (priv->bits)
-          {
-          case 5:
-            termiosp->c_cflag |= CS5;
-            break;
+          switch (priv->bits)
+            {
+              case 5:
+                termiosp->c_cflag |= CS5;
+                break;
 
-          case 6:
-            termiosp->c_cflag |= CS6;
-            break;
+              case 6:
+                termiosp->c_cflag |= CS6;
+                break;
 
-          case 7:
-            termiosp->c_cflag |= CS7;
-            break;
+              case 7:
+                termiosp->c_cflag |= CS7;
+                break;
 
-          default:
-          case 8:
-            termiosp->c_cflag |= CS8;
-            break;
+              default:
+              case 8:
+                termiosp->c_cflag |= CS8;
+                break;
 
 #if defined(CS9)
-          case 9:
-            termiosp->c_cflag |= CS9;
-            break;
+              case 9:
+                termiosp->c_cflag |= CS9;
+                break;
 #endif
-          }
-      }
-      break;
+            }
+        }
+        break;
 
-    case TCSETS:
-      {
-        struct termios  *termiosp = (struct termios *)arg;
-        struct s32k3xx_uart_s *priv = (struct s32k3xx_uart_s *)dev->priv;
-        uint32_t baud;
-        uint32_t ie;
-        uint8_t parity;
-        uint8_t nbits;
-        bool stop2;
+      case TCSETS:
+        {
+          struct termios  *termiosp = (struct termios *)arg;
+          struct s32k3xx_uart_s *priv = (struct s32k3xx_uart_s *)dev->priv;
+          uint32_t baud;
+          uint32_t ie;
+          uint8_t parity;
+          uint8_t nbits;
+          bool stop2;
 
-        if ((!termiosp)
+          if ((!termiosp)
 #ifdef CONFIG_SERIAL_OFLOWCONTROL
-            || ((termiosp->c_cflag & CCTS_OFLOW) && (priv->cts_gpio == 0))
+              || ((termiosp->c_cflag & CCTS_OFLOW) && (priv->cts_gpio == 0))
 #endif
 #ifdef CONFIG_SERIAL_IFLOWCONTROL
-            || ((termiosp->c_cflag & CRTS_IFLOW) && (priv->rts_gpio == 0))
+              || ((termiosp->c_cflag & CRTS_IFLOW) && (priv->rts_gpio == 0))
 #endif
-           )
-          {
-            ret = -EINVAL;
-            break;
-          }
+             )
+            {
+              ret = -EINVAL;
+              break;
+            }
 
-        /* Decode baud. */
+          /* Decode baud. */
 
-        ret = OK;
-        baud = cfgetispeed(termiosp);
+          ret = OK;
+          baud = cfgetispeed(termiosp);
 
-        /* Decode number of bits */
+          /* Decode number of bits */
 
-        switch (termiosp->c_cflag & CSIZE)
-          {
-          case CS5:
-            nbits = 5;
-            break;
+          switch (termiosp->c_cflag & CSIZE)
+            {
+              case CS5:
+                nbits = 5;
+                break;
 
-          case CS6:
-            nbits = 6;
-            break;
+              case CS6:
+                nbits = 6;
+                break;
 
-          case CS7:
-            nbits = 7;
-            break;
+              case CS7:
+                nbits = 7;
+                break;
 
-          case CS8:
-            nbits = 8;
-            break;
+              case CS8:
+                nbits = 8;
+                break;
 
 #if defined(CS9)
-          case CS9:
-            nbits = 9;
-            break;
+              case CS9:
+                nbits = 9;
+                break;
 #endif
-          default:
-            ret = -EINVAL;
-            break;
-          }
+              default:
+                ret = -EINVAL;
+                break;
+            }
 
-        /* Decode parity */
+          /* Decode parity */
 
-        if ((termiosp->c_cflag & PARENB) != 0)
-          {
-            parity = (termiosp->c_cflag & PARODD) ? 1 : 2;
-          }
-        else
-          {
-            parity = 0;
-          }
+          if ((termiosp->c_cflag & PARENB) != 0)
+            {
+              parity = (termiosp->c_cflag & PARODD) ? 1 : 2;
+            }
+          else
+            {
+              parity = 0;
+            }
 
-        /* Decode stop bits */
+          /* Decode stop bits */
 
-        stop2 = (termiosp->c_cflag & CSTOPB) != 0;
+          stop2 = (termiosp->c_cflag & CSTOPB) != 0;
 
-        /* Verify that all settings are valid before committing */
+          /* Verify that all settings are valid before committing */
 
-        if (ret == OK)
-          {
-            /* Commit */
+          if (ret == OK)
+            {
+              /* Commit */
 
-            priv->baud      = baud;
-            priv->parity    = parity;
-            priv->bits      = nbits;
-            priv->stopbits2 = stop2;
+              priv->baud      = baud;
+              priv->parity    = parity;
+              priv->bits      = nbits;
+              priv->stopbits2 = stop2;
 #ifdef CONFIG_SERIAL_OFLOWCONTROL
-            priv->oflow     = (termiosp->c_cflag & CCTS_OFLOW) != 0;
+              priv->oflow     = (termiosp->c_cflag & CCTS_OFLOW) != 0;
 #endif
 #ifdef CONFIG_SERIAL_IFLOWCONTROL
-            priv->iflow     = (termiosp->c_cflag & CRTS_IFLOW) != 0;
+              priv->iflow     = (termiosp->c_cflag & CRTS_IFLOW) != 0;
 #endif
-            /* effect the changes immediately - note that we do not
-             * implement TCSADRAIN / TCSAFLUSH
-             */
+              /* effect the changes immediately - note that we do not
+               * implement TCSADRAIN / TCSAFLUSH
+               */
 
-            flags  = spin_lock_irqsave(&priv->lock);
-            s32k3xx_disableuartint(priv, &ie);
-            ret = dev->ops->setup(dev);
+              flags  = spin_lock_irqsave(&priv->lock);
+              s32k3xx_disableuartint(priv, &ie);
+              ret = dev->ops->setup(dev);
 
-            /* Restore the interrupt state */
+              /* Restore the interrupt state */
 
-            s32k3xx_restoreuartint(priv, ie);
-            priv->ie = ie;
-            spin_unlock_irqrestore(&priv->lock, flags);
-          }
-      }
-      break;
+              s32k3xx_restoreuartint(priv, ie);
+              priv->ie = ie;
+              spin_unlock_irqrestore(&priv->lock, flags);
+            }
+        }
+        break;
 #endif /* CONFIG_SERIAL_TERMIOS */
 
 #ifdef CONFIG_S32K3XX_LPUART_SINGLEWIRE
-    case TIOCSSINGLEWIRE:
-      {
-        uint32_t regval;
-        struct s32k3xx_uart_s *priv = (struct s32k3xx_uart_s *)dev->priv;
+      case TIOCSSINGLEWIRE:
+        {
+          uint32_t regval;
+          struct s32k3xx_uart_s *priv = (struct s32k3xx_uart_s *)dev->priv;
 
-        flags  = spin_lock_irqsave(&priv->lock);
-        regval   = s32k3xx_serialin(priv, S32K3XX_LPUART_CTRL_OFFSET);
+          flags  = spin_lock_irqsave(&priv->lock);
+          regval   = s32k3xx_serialin(priv, S32K3XX_LPUART_CTRL_OFFSET);
 
-        if ((arg & SER_SINGLEWIRE_ENABLED) != 0)
-          {
-            regval |= LPUART_CTRL_LOOPS | LPUART_CTRL_RSRC;
-          }
-        else
-          {
-            regval &= ~(LPUART_CTRL_LOOPS | LPUART_CTRL_RSRC);
-          }
+          if ((arg & SER_SINGLEWIRE_ENABLED) != 0)
+            {
+              regval |= LPUART_CTRL_LOOPS | LPUART_CTRL_RSRC;
+            }
+          else
+            {
+              regval &= ~(LPUART_CTRL_LOOPS | LPUART_CTRL_RSRC);
+            }
 
-        s32k3xx_serialout(priv, S32K3XX_LPUART_CTRL_OFFSET, regval);
+          s32k3xx_serialout(priv, S32K3XX_LPUART_CTRL_OFFSET, regval);
 
-        spin_unlock_irqrestore(&priv->lock, flags);
-      }
-      break;
+          spin_unlock_irqrestore(&priv->lock, flags);
+        }
+        break;
 #endif
 
 #ifdef CONFIG_S32K3XX_LPUART_INVERT
-    case TIOCSINVERT:
-      {
-        uint32_t ctrl;
-        uint32_t stat;
-        uint32_t regval;
-        struct s32k3xx_uart_s *priv = (struct s32k3xx_uart_s *)dev->priv;
+      case TIOCSINVERT:
+        {
+          uint32_t ctrl;
+          uint32_t stat;
+          uint32_t regval;
+          struct s32k3xx_uart_s *priv = (struct s32k3xx_uart_s *)dev->priv;
 
-        flags  = spin_lock_irqsave(&priv->lock);
-        ctrl   = s32k3xx_serialin(priv, S32K3XX_LPUART_CTRL_OFFSET);
-        stat   = s32k3xx_serialin(priv, S32K3XX_LPUART_STAT_OFFSET);
-        regval = ctrl;
+          flags  = spin_lock_irqsave(&priv->lock);
+          ctrl   = s32k3xx_serialin(priv, S32K3XX_LPUART_CTRL_OFFSET);
+          stat   = s32k3xx_serialin(priv, S32K3XX_LPUART_STAT_OFFSET);
+          regval = ctrl;
 
-        /* {R|T}XINV bit field can only be written when the receiver is
-        * disabled (RE=0).
-        */
+          /* {R|T}XINV bit field can only be written when the receiver is
+           * disabled (RE=0).
+           */
 
-        regval &= ~LPUART_CTRL_RE;
+          regval &= ~LPUART_CTRL_RE;
 
-        s32k3xx_serialout(priv, S32K3XX_LPUART_CTRL_OFFSET, regval);
+          s32k3xx_serialout(priv, S32K3XX_LPUART_CTRL_OFFSET, regval);
 
-        /* Enable/disable signal inversion. */
+          /* Enable/disable signal inversion. */
 
-        if (arg & SER_INVERT_ENABLED_RX)
-          {
-            stat |= LPUART_STAT_RXINV;
-          }
-        else
-          {
-            stat &= ~LPUART_STAT_RXINV;
-          }
+          if (arg & SER_INVERT_ENABLED_RX)
+            {
+              stat |= LPUART_STAT_RXINV;
+            }
+          else
+            {
+              stat &= ~LPUART_STAT_RXINV;
+            }
 
-        /* Do not invert TX when in TIOCSSINGLEWIRE */
+          /* Do not invert TX when in TIOCSSINGLEWIRE */
 
-        if ((arg & SER_INVERT_ENABLED_TX) &&
-            ((ctrl & LPUART_CTRL_LOOPS) != LPUART_CTRL_LOOPS))
-          {
-            ctrl |= LPUART_CTRL_TXINV;
-          }
-        else
-          {
-            ctrl &= ~LPUART_CTRL_TXINV;
-          }
+          if ((arg & SER_INVERT_ENABLED_TX) &&
+              ((ctrl & LPUART_CTRL_LOOPS) != LPUART_CTRL_LOOPS))
+            {
+              ctrl |= LPUART_CTRL_TXINV;
+            }
+          else
+            {
+              ctrl &= ~LPUART_CTRL_TXINV;
+            }
 
-        s32k3xx_serialout(priv, S32K3XX_LPUART_STAT_OFFSET, stat);
-        s32k3xx_serialout(priv, S32K3XX_LPUART_CTRL_OFFSET, ctrl);
+          s32k3xx_serialout(priv, S32K3XX_LPUART_STAT_OFFSET, stat);
+          s32k3xx_serialout(priv, S32K3XX_LPUART_CTRL_OFFSET, ctrl);
 
-        spin_unlock_irqrestore(&priv->lock, flags);
-      }
-      break;
+          spin_unlock_irqrestore(&priv->lock, flags);
+        }
+        break;
 #endif
 
-    case TIOCSBRK:  /* BSD compatibility: Turn break on, unconditionally */
-    case TIOCCBRK:  /* BSD compatibility: Turn break off, unconditionally */
-    default:
-      ret = -ENOTTY;
-      break;
+      case TIOCSBRK:  /* BSD compatibility: Turn break on, unconditionally */
+      case TIOCCBRK:  /* BSD compatibility: Turn break off, unconditionally */
+      default:
+        ret = -ENOTTY;
+        break;
     }
 
   return ret;
@@ -3811,7 +3813,7 @@ static int s32k3xx_dma_receive(struct uart_dev_s *dev, unsigned int *status)
 
   if (nextrx != priv->rxdmanext)
     {
-#ifdef CONFIG_ARMV7M_DCACHE
+#ifdef CONFIG_ARCH_DCACHE
       /* If the data cache is enabled, then we will also need to manage
        * cache coherency.  Are any bytes available in the currently coherent
        * region of the data cache?
@@ -3918,7 +3920,7 @@ static void s32k3xx_dma_reenable(struct s32k3xx_uart_s *priv)
    */
 
   priv->rxdmanext = 0;
-#ifdef CONFIG_ARMV7M_DCACHE
+#ifdef CONFIG_ARCH_DCACHE
   priv->rxdmaavail = 0;
 #endif
 
@@ -4114,6 +4116,7 @@ static void s32k3xx_dma_send(struct uart_dev_s *dev)
 static void s32k3xx_send(struct uart_dev_s *dev, int ch)
 {
   struct s32k3xx_uart_s *priv = (struct s32k3xx_uart_s *)dev->priv;
+
   s32k3xx_serialout(priv, S32K3XX_LPUART_DATA_OFFSET, (uint32_t)ch);
 }
 

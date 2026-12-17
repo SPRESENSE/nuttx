@@ -267,6 +267,11 @@ void mm_delayfreecb(FAR struct mm_heap_s *heap, FAR void *mem,
       return;
     }
 
+  if (mm_skip_operation(heap, mem, 0))
+    {
+      return;
+    }
+
   DEBUGASSERT(mm_heapmember(heap, mem));
   add_delaylist(heap, mem, cb, false);
 }
@@ -287,6 +292,11 @@ void mm_free(FAR struct mm_heap_s *heap, FAR void *mem)
   /* Protect against attempts to free a NULL reference */
 
   if (mem == NULL)
+    {
+      return;
+    }
+
+  if (mm_skip_operation(heap, mem, 0))
     {
       return;
     }
@@ -323,3 +333,65 @@ void mm_free(FAR struct mm_heap_s *heap, FAR void *mem)
   mm_forcefree(heap, mem);
 #endif
 }
+
+/****************************************************************************
+ * Name: mm_heap_forbid
+ *
+ * Description:
+ *   Set the forbid mask for a heap. Any alloc/free whose type is in the
+ *   mask will invoke board_heap_forbid_hook() when attempted.
+ *
+ * Parameters:
+ *   heap - The heap to control.
+ *   mask - Bitmask of MM_FORBID_ALLOC / MM_FORBID_FREE (MM_FORBID_NONE
+ *          to allow all).
+ *
+ * Return:
+ *   The previous forbid mask.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_MM_HEAP_FORBID
+int mm_heap_forbid(FAR struct mm_heap_s *heap, int mask)
+{
+  DEBUGASSERT(heap != NULL);
+
+  return atomic_xchg(&heap->mm_forbid, mask);
+}
+
+int mm_heap_is_forbid(FAR struct mm_heap_s *heap)
+{
+  DEBUGASSERT(heap != NULL);
+
+  return atomic_read(&heap->mm_forbid);
+}
+#endif
+
+/****************************************************************************
+ * Name: board_heap_forbid_hook
+ *
+ * Description:
+ *   Weak default for the board-level forbid policy: allow the operation.
+ *   A board that enforces heap sealing overrides this function and returns
+ *   true to skip the forbidden operation.
+ *
+ * Input Parameters:
+ *   heap - The heap the operation targets.
+ *   mem  - The address of the allocation or deallocation.
+ *   size - The size of the operation.
+ *
+ * Returned Value:
+ *   false - allow the operation to proceed.
+ *
+ ****************************************************************************/
+
+bool weak_function board_heap_forbid_hook(FAR struct mm_heap_s *heap,
+                                          FAR void *mem, size_t size)
+{
+  UNUSED(heap);
+  UNUSED(mem);
+  UNUSED(size);
+
+  return false;
+}
+

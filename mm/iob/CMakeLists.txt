@@ -37,7 +37,6 @@ if(CONFIG_MM_IOB)
       iob_pack.c
       iob_peek_queue.c
       iob_remove_queue.c
-      iob_statistics.c
       iob_trimhead.c
       iob_trimhead_queue.c
       iob_trimtail.c
@@ -59,6 +58,14 @@ if(CONFIG_MM_IOB)
 
   if(CONFIG_IOB_SECTION)
     target_compile_options(mm PRIVATE -DIOB_SECTION="${CONFIG_IOB_SECTION}")
+  endif()
+
+  if(CONFIG_IOB_SECTION2)
+    target_compile_options(mm PRIVATE -DIOB_SECTION2="${CONFIG_IOB_SECTION2}")
+  endif()
+
+  if(CONFIG_IOB_SECTION3)
+    target_compile_options(mm PRIVATE -DIOB_SECTION3="${CONFIG_IOB_SECTION3}")
   endif()
   target_sources(mm PRIVATE ${SRCS})
 

@@ -947,7 +947,8 @@ static uint32_t psock_send_eventhandler(FAR struct net_driver_s *dev,
             {
               /* alloc iob */
 
-              netdev_iob_prepare_dynamic(dev, sndlen + tcpip_hdrsize(conn));
+              netdev_iob_prepare_with_size(dev,
+                                           sndlen + tcpip_hdrsize(conn));
             }
 #endif
 
@@ -1081,7 +1082,9 @@ static unsigned int tcp_send_gettimeout(clock_t start, unsigned int timeout)
 
   if (timeout != UINT_MAX)
     {
-      elapse = TICK2MSEC(clock_systime_ticks() - start);
+      clock_t elapsed = clock_systime_ticks() - start;
+
+      elapse = TICK2MSEC(elapsed);
       if (elapse >= timeout)
         {
           timeout = 0;

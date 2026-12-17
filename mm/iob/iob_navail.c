@@ -29,6 +29,7 @@
 #include <stdbool.h>
 
 #include <nuttx/mm/iob.h>
+#include <nuttx/mm/mempool.h>
 
 #include "iob.h"
 
@@ -37,37 +38,23 @@
  ****************************************************************************/
 
 /****************************************************************************
- * Name: iob_navail
+ * Name: iob_navail_with_size
  *
  * Description:
  *   Return the number of available IOBs.
  *
  ****************************************************************************/
 
-int iob_navail(bool throttled)
+int iob_navail_with_size(size_t size, bool throttled)
 {
-  int ret;
+  FAR struct mempool_s *mempool;
+  int idx;
 
-#if CONFIG_IOB_NBUFFERS > 0
-  ret = g_iob_count;
-
-#if CONFIG_IOB_THROTTLE > 0
-  /* Subtract the throttle value is so requested */
-
-  if (throttled)
+  mempool = iob_find_mempool(size, &idx);
+  if (!mempool)
     {
-      ret -= CONFIG_IOB_THROTTLE;
-    }
-#endif
-
-  if (ret < 0)
-    {
-      ret = 0;
+      return -EINVAL;
     }
 
-#else
-  ret = 0;
-#endif
-
-  return ret;
+  return mempool_navail_throttled(mempool, throttled);
 }

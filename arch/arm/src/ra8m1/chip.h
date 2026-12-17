@@ -49,11 +49,11 @@
  * vector per ICU IELSR slot).
  */
 
-#define ARMV8M_PERIPHERAL_INTERRUPTS  RA_IRQ_NEXTINT
+#define ARM_PERIPHERAL_INTERRUPTS  RA_IRQ_NEXTINT
 
 /* The Cortex-M85 caches have 32 byte lines */
 
-#define ARMV8M_ICACHE_LINESIZE        32
-#define ARMV8M_DCACHE_LINESIZE        32
+#define ARCH_ICACHE_LINESIZE        32
+#define ARCH_DCACHE_LINESIZE        32
 
 #endif /* __ARCH_ARM_SRC_RA8M1_CHIP_H */

@@ -4008,9 +4008,13 @@ static void adc_sampletime_write(struct at32_adc_dev_s *dev)
             }
 
 #elif defined(AT32_ADC_SMPR1_OFFSET) && defined(AT32_ADC_SMPR2_OFFSET)
+          /* SMPR1 holds the sample times of channels 10 and above, SMPR2
+           * those of channels 0 to 9.
+           */
+
           case (ADC_CHANNELS_NUMBER - 1):
             {
-              adc_putreg(priv, AT32_ADC_SMPR2_OFFSET, value);
+              adc_putreg(priv, AT32_ADC_SMPR1_OFFSET, value);
               shift = 0;
               value = 0;
               break;
@@ -4018,7 +4022,7 @@ static void adc_sampletime_write(struct at32_adc_dev_s *dev)
 
           case 9:
             {
-              adc_putreg(priv, AT32_ADC_SMPR1_OFFSET, value);
+              adc_putreg(priv, AT32_ADC_SMPR2_OFFSET, value);
               shift = 0;
               value = 0;
               break;
@@ -4106,8 +4110,8 @@ static void adc_llops_dumpregs(struct at32_adc_dev_s *dev)
  *
  ****************************************************************************/
 
-static int adc_llops_multicfg(struct at32_adc_dev_s *dev, uint8_t mode)
 #if defined(HAVE_IP_ADC_V2)
+static int adc_llops_multicfg(struct at32_adc_dev_s *dev, uint8_t mode)
 {
   struct at32_dev_s *priv    = (struct at32_dev_s *)dev;
   int                 ret     = OK;
@@ -4160,6 +4164,7 @@ errout:
   return ret;
 }
 #elif defined(HAVE_IP_ADC_V1) && !defined(HAVE_BASIC_ADC)
+static int adc_llops_multicfg(struct at32_adc_dev_s *dev, uint8_t mode)
 {
   struct at32_dev_s *priv    = (struct at32_dev_s *)dev;
   int                 ret     = OK;
@@ -4234,6 +4239,7 @@ errout:
   return ret;
 }
 #else  /* ADV IPv1 BASIC */
+static int adc_llops_multicfg(struct at32_adc_dev_s *dev, uint8_t mode)
 {
   if (mode != ADC_MULTIMODE_INDEP)
     {

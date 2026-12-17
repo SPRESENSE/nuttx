@@ -193,7 +193,8 @@ static int imxrt_flexspi_fram_get_vendor_id(
                 const struct imxrt_flexspi_fram_dev_s *dev,
     uint8_t *vendor_id)
 {
-  uint8_t buffer[1] = {
+  uint8_t buffer[1] =
+  {
     0
   };
 
@@ -306,7 +307,8 @@ static int imxrt_flexspi_fram_erase_sector(
 {
   int stat;
   size_t remaining = FRAM_SECTOR_SIZE;
-  uint8_t buffer[FRAM_SECTOR_SIZE] = {
+  uint8_t buffer[FRAM_SECTOR_SIZE] =
+  {
     0xff
   };
 
@@ -343,7 +345,8 @@ static int imxrt_flexspi_fram_erase_chip(
   int stat;
   size_t remaining = FRAM_SIZE;
   size_t offset = 0;
-  uint8_t buffer[FRAM_SECTOR_SIZE] = {
+  uint8_t buffer[FRAM_SECTOR_SIZE] =
+  {
     0xff
   };
 
@@ -513,7 +516,7 @@ static ssize_t imxrt_flexspi_fram_bwrite(struct mtd_dev_s *dev,
   size_t len = nblocks * FRAM_PAGE_SIZE;
   off_t offset = startblock * FRAM_PAGE_SIZE;
   uint8_t *src = (uint8_t *) buffer;
-#ifdef CONFIG_ARMV7M_DCACHE
+#ifdef CONFIG_ARCH_DCACHE
   uint8_t *dst = priv->ahb_base + startblock * FRAM_PAGE_SIZE;
 #endif
   int i;
@@ -531,7 +534,7 @@ static ssize_t imxrt_flexspi_fram_bwrite(struct mtd_dev_s *dev,
       len -= i;
     }
 
-#ifdef CONFIG_ARMV7M_DCACHE
+#ifdef CONFIG_ARCH_DCACHE
   up_invalidate_dcache((uintptr_t)dst,
                        (uintptr_t)dst + nblocks * FRAM_PAGE_SIZE);
 #endif
@@ -546,7 +549,7 @@ static int imxrt_flexspi_fram_erase(struct mtd_dev_s *dev,
   struct imxrt_flexspi_fram_dev_s *priv =
                   (struct imxrt_flexspi_fram_dev_s *)dev;
   size_t blocksleft = nblocks;
-#ifdef CONFIG_ARMV7M_DCACHE
+#ifdef CONFIG_ARCH_DCACHE
   uint8_t *dst = priv->ahb_base + startblock * FRAM_SECTOR_SIZE;
 #endif
 
@@ -563,7 +566,7 @@ static int imxrt_flexspi_fram_erase(struct mtd_dev_s *dev,
       startblock++;
     }
 
-#ifdef CONFIG_ARMV7M_DCACHE
+#ifdef CONFIG_ARCH_DCACHE
   up_invalidate_dcache((uintptr_t)dst,
                        (uintptr_t)dst + nblocks * FRAM_SECTOR_SIZE);
 #endif
@@ -616,6 +619,7 @@ static int imxrt_flexspi_fram_ioctl(struct mtd_dev_s *dev,
         {
           struct partition_info_s *info =
             (struct partition_info_s *)arg;
+
           if (info != NULL)
             {
               info->numsectors  = (FRAM_SIZE / FRAM_SECTOR_SIZE);

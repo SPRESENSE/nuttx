@@ -110,6 +110,17 @@ static ssize_t memdump_write(FAR struct file *filep, FAR const char *buffer,
 static ssize_t meminfo_read(FAR struct file *filep, FAR char *buffer,
                             size_t buflen);
 
+#ifdef CONFIG_MM_HEAP_FORBID
+static int     mmforbid_open(FAR struct file *filep,
+                             FAR const char *relpath, int oflags,
+                             mode_t mode);
+static int     mmforbid_close(FAR struct file *filep);
+static ssize_t mmforbid_read(FAR struct file *filep,
+                             FAR char *buffer, size_t buflen);
+static ssize_t mmforbid_write(FAR struct file *filep,
+                              FAR const char *buffer, size_t buflen);
+#endif
+
 /****************************************************************************
  * Public Data
  ****************************************************************************/
@@ -133,6 +144,16 @@ const struct procfs_operations g_memdump_operations =
   meminfo_close,  /* close */
   memdump_read,   /* read */
   memdump_write,  /* write */
+};
+#endif
+
+#ifdef CONFIG_MM_HEAP_FORBID
+const struct procfs_operations g_mmforbid_operations =
+{
+  mmforbid_open,   /* open */
+  mmforbid_close,  /* close */
+  mmforbid_read,   /* read */
+  mmforbid_write,  /* write */
 };
 #endif
 
@@ -812,4 +833,164 @@ void procfs_unregister_meminfo(FAR struct procfs_meminfo_entry_s *entry)
   meminfo_release_entry_locked(entry);
   spin_unlock_irqrestore(&g_procfs_meminfo_lock, flags);
 }
+
+/****************************************************************************
+ * Name: mmforbid_open
+ *
+ * Description:
+ *   Snapshot the current heap forbid state into the line buffer so that
+ *   mmforbid_read only needs to copy it out.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_MM_HEAP_FORBID
+static int mmforbid_open(FAR struct file *filep,
+                         FAR const char *relpath,
+                         int oflags, mode_t mode)
+{
+  FAR struct meminfo_file_s *procfile;
+  int mask;
+
+  procfile = fs_heap_zalloc(sizeof(struct meminfo_file_s));
+  if (procfile == NULL)
+    {
+      return -ENOMEM;
+    }
+
+  /* Report the forbid mask of the general-purpose heaps only. These are
+   * the fixed USR_HEAP and, when a separate kernel heap exists, KNR_HEAP.
+   * Dedicated heaps (filesystem, loadable modules, device-specific, ...)
+   * are never sealed by mmforbid_write and so are not considered here.
+   *
+   * When both heaps exist the reported mask is the intersection (bits set
+   * only when forbidden on both heaps).
+   */
+
+  mask = mm_heap_is_forbid(USR_HEAP);
+#ifdef CONFIG_MM_KERNEL_HEAP
+  mask &= mm_heap_is_forbid(KNR_HEAP);
+#endif
+
+  procfile->linesize = procfs_snprintf(procfile->line, MEMINFO_LINELEN,
+                                       "%d\n", mask);
+
+  filep->f_priv = procfile;
+  return OK;
+}
+
+/****************************************************************************
+ * Name: mmforbid_close
+ ****************************************************************************/
+
+static int mmforbid_close(FAR struct file *filep)
+{
+  FAR struct meminfo_file_s *procfile;
+
+  procfile = filep->f_priv;
+  DEBUGASSERT(procfile);
+  fs_heap_free(procfile);
+  filep->f_priv = NULL;
+  return OK;
+}
+
+/****************************************************************************
+ * Name: mmforbid_read
+ *
+ * Description:
+ *   Return the line prepared in mmforbid_open: "1\n" if the general-purpose
+ *   heaps are forbidden, "0\n" otherwise.
+ *
+ ****************************************************************************/
+
+static ssize_t mmforbid_read(FAR struct file *filep,
+                             FAR char *buffer, size_t buflen)
+{
+  FAR struct meminfo_file_s *procfile;
+  off_t offset;
+  ssize_t ret;
+
+  procfile = filep->f_priv;
+  DEBUGASSERT(procfile);
+
+  offset = filep->f_pos;
+  ret = procfs_memcpy(procfile->line, procfile->linesize,
+                      buffer, buflen, &offset);
+
+  if (ret > 0)
+    {
+      filep->f_pos += ret;
+    }
+
+  return ret;
+}
+
+/****************************************************************************
+ * Name: mmforbid_write
+ *
+ * Description:
+ *   Write a forbid mask value to seal/unseal dynamic memory operations on
+ *   the general-purpose heaps. Accepts a single decimal digit:
+ *     0 = allow all (MM_FORBID_NONE)
+ *     1 = forbid alloc (MM_FORBID_ALLOC)
+ *     2 = forbid free  (MM_FORBID_FREE)
+ *     3 = forbid both  (MM_FORBID_BOTH)
+ *   Only the general-purpose user/kernel heaps are affected; dedicated
+ *   heaps (filesystem, loadable modules, device-specific, ...) are left
+ *   untouched so that procfs/file operations and other subsystems keep
+ *   working while the general heap is sealed.
+ *
+ ****************************************************************************/
+
+static ssize_t mmforbid_write(FAR struct file *filep,
+                              FAR const char *buffer, size_t buflen)
+{
+  size_t i;
+  int mask;
+
+  /* Skip leading whitespace/newlines. Shell redirection (e.g.
+   * "echo 1 > /proc/mmforbid") may split the payload into multiple writes,
+   * delivering the trailing '\n' as a separate call.
+   */
+
+  for (i = 0; i < buflen; i++)
+    {
+      if (buffer[i] != ' ' && buffer[i] != '\t' &&
+          buffer[i] != '\r' && buffer[i] != '\n')
+        {
+          break;
+        }
+    }
+
+  if (i == buflen)
+    {
+      /* Whitespace-only (or empty) write: ignore, keep current state. */
+
+      return buflen;
+    }
+
+  /* Parse a single decimal digit into a forbid mask. */
+
+  if (buffer[i] >= '0' && buffer[i] <= '3')
+    {
+      mask = buffer[i] - '0';
+    }
+  else
+    {
+      return -EINVAL;
+    }
+
+  /* Seal only the general-purpose heaps: the fixed USR_HEAP and, when a
+   * separate kernel heap exists, KNR_HEAP. Dedicated heaps (filesystem,
+   * loadable modules, device-specific, ...) are left untouched.
+   */
+
+  mm_heap_forbid(USR_HEAP, mask);
+#ifdef CONFIG_MM_KERNEL_HEAP
+  mm_heap_forbid(KNR_HEAP, mask);
+#endif
+
+  return buflen;
+}
+#endif /* CONFIG_MM_HEAP_FORBID */
+
 #endif /* !CONFIG_FS_PROCFS_EXCLUDE_MEMINFO */

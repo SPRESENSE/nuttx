@@ -32,11 +32,14 @@
 #include <nuttx/debug.h>
 #include <execinfo.h>
 #include <sched.h>
+#include <nuttx/atomic.h>
 #include <stdio.h>
 #include <string.h>
+#include <syslog.h>
 #include <sys/param.h>
 
 #include <nuttx/arch.h>
+#include <nuttx/board.h>
 #include <nuttx/fs/procfs.h>
 #include <nuttx/lib/lib.h>
 #include <nuttx/mutex.h>
@@ -44,6 +47,7 @@
 #include <nuttx/mm/mm.h>
 #include <nuttx/mm/kasan.h>
 #include <nuttx/mm/mempool.h>
+#include <nuttx/sched.h>
 #include <nuttx/sched_note.h>
 #include <nuttx/pgalloc.h>
 
@@ -166,15 +170,23 @@ struct mm_heap_s
 
   /* Free delay list, for some situation can't do free immediately */
 
-  mm_delaylist_t delay;
+  mm_delaylist_t mm_delay;
 
 #if defined(CONFIG_FS_PROCFS) && !defined(CONFIG_FS_PROCFS_EXCLUDE_MEMINFO)
   FAR struct procfs_meminfo_entry_s *mm_procfs;
 #endif
 
+#ifdef CONFIG_MM_HEAP_FORBID
+  atomic_t mm_forbid;
+#endif
+
   /* Kasan is disable or enable for this heap */
 
   bool mm_nokasan;
+
+  /* The heap structure itself is allocated by this manager */
+
+  bool mm_allocheap;
 
 #ifdef CONFIG_MM_TASK_HEAP
   /* Number of task groups sharing this heap */
@@ -232,6 +244,37 @@ static void mm_unlock(FAR struct mm_heap_s *heap);
 /****************************************************************************
  * Private Functions
  ****************************************************************************/
+
+#ifndef CONFIG_MM_HEAP_FORBID
+#  define mm_skip_operation(heap, mem, size) false
+#else
+static inline_function bool mm_skip_operation(FAR struct mm_heap_s *heap,
+                                              FAR void *mem, size_t size)
+{
+  int mask = atomic_read(&heap->mm_forbid);
+  int type;
+
+  if (mask == MM_FORBID_NONE)
+    {
+      return false;
+    }
+
+  /* Classify the operation by its (mem, size) encoding:
+   *   free:     (mem != NULL && size == 0)     -> MM_FORBID_FREE
+   *   alloc:    (mem == NULL && size != 0)     -> MM_FORBID_ALLOC
+   *   realloc:  (mem != NULL && size != 0)     -> MM_FORBID_BOTH
+   */
+
+  type = MM_FORBID_TYPE(mem, size);
+
+  if ((mask & type) == 0)
+    {
+      return false;
+    }
+
+  return board_heap_forbid_hook(heap, mem, size);
+}
+#endif
 
 #ifdef CONFIG_MM_HEAP_MEMPOOL
 static inline_function
@@ -400,7 +443,7 @@ static void memdump_backtrace(FAR struct mm_heap_s *heap,
 static inline_function
 FAR struct mm_delayhead_s *get_delayhead(FAR struct mm_heap_s *heap)
 {
-  return &heap->delay[CPU_SETSIZE > 1 ? this_cpu() : 0];
+  return &heap->mm_delay[CPU_SETSIZE > 1 ? this_cpu() : 0];
 }
 
 /****************************************************************************
@@ -1140,6 +1183,11 @@ void mm_free(FAR struct mm_heap_s *heap, FAR void *mem)
       return;
     }
 
+  if (mm_skip_operation(heap, mem, 0))
+    {
+      return;
+    }
+
   DEBUGASSERT(mm_heapmember(heap, mem));
 
 #ifdef CONFIG_MM_HEAP_MEMPOOL
@@ -1193,8 +1241,74 @@ void mm_delayfreecb(FAR struct mm_heap_s *heap, FAR void *mem,
       return;
     }
 
+  if (mm_skip_operation(heap, mem, 0))
+    {
+      return;
+    }
+
   DEBUGASSERT(mm_heapmember(heap, mem));
   add_delaylist(heap, mem, cb, false);
+}
+
+/****************************************************************************
+ * Name: mm_heap_forbid
+ *
+ * Description:
+ *   Set the forbid mask for a heap. Any alloc/free whose type is in the
+ *   mask will invoke board_heap_forbid_hook() when attempted.
+ *
+ * Parameters:
+ *   heap - The heap to control.
+ *   mask - Bitmask of MM_FORBID_ALLOC / MM_FORBID_FREE (MM_FORBID_NONE
+ *          to allow all).
+ *
+ * Return:
+ *   The previous forbid mask.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_MM_HEAP_FORBID
+int mm_heap_forbid(FAR struct mm_heap_s *heap, int mask)
+{
+  DEBUGASSERT(heap != NULL);
+
+  return atomic_xchg(&heap->mm_forbid, mask);
+}
+
+int mm_heap_is_forbid(FAR struct mm_heap_s *heap)
+{
+  DEBUGASSERT(heap != NULL);
+
+  return atomic_read(&heap->mm_forbid);
+}
+#endif
+
+/****************************************************************************
+ * Name: board_heap_forbid_hook
+ *
+ * Description:
+ *   Weak default for the board-level forbid policy: allow the operation.
+ *   A board that enforces heap sealing overrides this function and returns
+ *   true to skip the forbidden operation.
+ *
+ * Input Parameters:
+ *   heap - The heap the operation targets.
+ *   mem  - The address of the allocation or deallocation.
+ *   size - The size of the operation.
+ *
+ * Returned Value:
+ *   false - allow the operation to proceed.
+ *
+ ****************************************************************************/
+
+bool weak_function board_heap_forbid_hook(FAR struct mm_heap_s *heap,
+                                          FAR void *mem, size_t size)
+{
+  UNUSED(heap);
+  UNUSED(mem);
+  UNUSED(size);
+
+  return false;
 }
 
 /****************************************************************************
@@ -1304,6 +1418,7 @@ void mm_initialize_heap(FAR const struct mm_heap_config_s *config,
     }
 
   (*heap)->mm_nokasan = config->nokasan;
+  (*heap)->mm_allocheap = config->allocheap;
 
 #ifdef CONFIG_MM_TASK_HEAP
   (*heap)->mm_refs = 1;
@@ -1703,6 +1818,11 @@ FAR void *mm_malloc(FAR struct mm_heap_s *heap, size_t size)
   size_t nodesize;
   FAR void *ret;
 
+  if (mm_skip_operation(heap, NULL, size))
+    {
+      return NULL;
+    }
+
   /* In case of zero-length allocations allocate the minimum size object */
 
   if (size < 1)
@@ -1802,6 +1922,11 @@ FAR void *mm_memalign(FAR struct mm_heap_s *heap, size_t alignment,
 {
   size_t nodesize;
   FAR void *ret;
+
+  if (mm_skip_operation(heap, NULL, size))
+    {
+      return NULL;
+    }
 
   /* Treat zero as a request for the natural malloc alignment.  Some
    * internal callers pass zero when no extra alignment is required.
@@ -1915,6 +2040,11 @@ FAR void *mm_realloc(FAR struct mm_heap_s *heap, FAR void *oldmem,
   FAR void *oldstack;
 #  endif
 #endif
+
+  if (mm_skip_operation(heap, oldmem, size))
+    {
+      return NULL;
+    }
 
   /* If oldmem is NULL, then realloc is equivalent to malloc */
 
@@ -2082,6 +2212,11 @@ void mm_uninitialize(FAR struct mm_heap_s *heap)
   nxmutex_destroy(&heap->mm_brklock);
 #endif
   tlsf_destroy(&heap->mm_tlsf);
+
+  if (heap->mm_allocheap)
+    {
+      lib_free(heap);
+    }
 }
 
 /****************************************************************************

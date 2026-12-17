@@ -48,12 +48,12 @@
  * arch/stm32h7/chip.h header file.
  */
 
-#define ARMV7M_PERIPHERAL_INTERRUPTS STM32_IRQ_NEXTINTS
+#define ARM_PERIPHERAL_INTERRUPTS STM32_IRQ_NEXTINTS
 
 /* Cache line sizes (in bytes)for the STM32H7 */
 
-#define ARMV7M_DCACHE_LINESIZE 32  /* 32 bytes (8 words) */
-#define ARMV7M_ICACHE_LINESIZE 32  /* 32 bytes (8 words) */
+#define ARCH_DCACHE_LINESIZE 32  /* 32 bytes (8 words) */
+#define ARCH_ICACHE_LINESIZE 32  /* 32 bytes (8 words) */
 
 /* SPI kernel clock and SPI clock limits.  On the H7R/S (RM0477) SPI1 is
  * limited to 130 MHz and the others to 200 MHz, SPI6 has a 16-byte FIFO.

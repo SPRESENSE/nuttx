@@ -89,6 +89,7 @@
 
 #include <nuttx/config.h>
 
+#include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
 
@@ -892,6 +893,39 @@ int board_usbhost_select_configuration(FAR struct usbhost_hubport_s *hport,
                                  FAR const struct usb_devdesc_s *devdesc,
                                  FAR const struct usbhost_id_s *id);
 #endif /* CONFIG_USBHOST_CONFIGURATION_SELECTION */
+
+/****************************************************************************
+ * Name: board_heap_forbid_hook
+ *
+ * Description:
+ *   Called when malloc/free is attempted while the heap is in forbid state.
+ *   The board layer decides whether to skip the operation or not.
+ *
+ *   Support for this function is required by board-level logic if
+ *   CONFIG_MM_HEAP_FORBID is selected.
+ *
+ * Input Parameters:
+ *   heap    - The heap instance
+ *   mem     - Memory pointer (non-NULL for free/realloc, NULL for alloc)
+ *   size    - Requested size (0 for free, non-zero for alloc/realloc)
+ *
+ *   Use the helper macros in <nuttx/mm/mm.h> to determine the operation
+ *   type:
+ *     MM_FORBID_IS_FREE(mem, size)    - true when the operation is free
+ *     MM_FORBID_IS_ALLOC(mem, size)   - true when the operation is alloc
+ *     MM_FORBID_IS_REALLOC(mem, size) - true when the operation is realloc
+ *
+ * Returned Value:
+ *   true  - skip (abort) the operation
+ *   false - allow the operation to proceed
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_MM_HEAP_FORBID
+struct mm_heap_s; /* Forward reference */
+bool board_heap_forbid_hook(FAR struct mm_heap_s *heap, FAR void *mem,
+                            size_t size);
+#endif
 
 #ifdef __cplusplus
 }
