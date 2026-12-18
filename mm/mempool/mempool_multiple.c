@@ -79,8 +79,16 @@ mempool_multiple_find(FAR struct mempool_multiple_s *mpool, size_t size)
             }
           else
             {
-              mid = (size - left + mpool->delta - 1u) / mpool->delta;
-              ret = mid < right ? &mpool->pools[mid] : NULL;
+              if (size - left > SIZE_MAX - (mpool->delta - 1u))
+                {
+                  ret = NULL;
+                }
+              else
+                {
+                  mid = (size - left + mpool->delta - 1u) /
+                        mpool->delta;
+                  ret = mid < right ? &mpool->pools[mid] : NULL;
+                }
             }
         }
       else
@@ -134,7 +142,9 @@ mempool_multiple_alloc_chunk(FAR struct mempool_multiple_s *mpool,
                                                             align);
         }
 
-      while (chunk == NULL || (FAR char *)chunk->end < ret + size)
+      while (chunk == NULL || ret == NULL ||
+             (FAR char *)chunk->end < ret ||
+             size > (size_t)((FAR char *)chunk->end - ret))
         {
           size_t chunksize;
           FAR char *tmp;
@@ -223,25 +233,44 @@ static FAR void *mempool_multiple_alloc_callback(FAR struct mempool_s *pool,
         {
           row = mpool->dict_used >> mpool->dict_col_num_log2;
 
-          /* There is no new pointer address to store the dictionaries */
-
-          DEBUGASSERT(mpool->dict_row_num > row);
-
-          col = mpool->dict_used - (row << mpool->dict_col_num_log2);
-
-          if (mpool->dict[row] == NULL)
+          if (row >= mpool->dict_row_num)
             {
-              mpool->dict[row] =
-                mempool_multiple_alloc_chunk(mpool, sizeof(uintptr_t),
-                                            (1u << mpool->dict_col_num_log2)
-                                            * sizeof(struct mpool_dict_s));
-            }
+              /* No dictionary row is left for another allocation */
 
-          mpool->dict[row][col].pool = pool;
-          mpool->dict[row][col].addr = ret;
-          mpool->dict[row][col].size = mpool->minpoolsize + size;
-          *(FAR size_t *)ret = mpool->dict_used++;
-          ret = (FAR char *)ret + mpool->minpoolsize;
+              mempool_multiple_free_chunk(mpool, ret);
+              ret = NULL;
+            }
+          else
+            {
+              col = mpool->dict_used - (row << mpool->dict_col_num_log2);
+
+              if (mpool->dict[row] == NULL)
+                {
+                  mpool->dict[row] =
+                    mempool_multiple_alloc_chunk(
+                      mpool, sizeof(uintptr_t),
+                      (1u << mpool->dict_col_num_log2) *
+                      sizeof(struct mpool_dict_s));
+                }
+
+              if (mpool->dict[row] == NULL)
+                {
+                  /* The dictionary entry cannot be recorded, give the
+                   * allocated chunk back instead of dereferencing NULL.
+                   */
+
+                  mempool_multiple_free_chunk(mpool, ret);
+                  ret = NULL;
+                }
+              else
+                {
+                  mpool->dict[row][col].pool = pool;
+                  mpool->dict[row][col].addr = ret;
+                  mpool->dict[row][col].size = mpool->minpoolsize + size;
+                  *(FAR size_t *)ret = mpool->dict_used++;
+                  ret = (FAR char *)ret + mpool->minpoolsize;
+                }
+            }
         }
 
       nxrmutex_unlock(&mpool->lock);
@@ -378,11 +407,30 @@ mempool_multiple_init(FAR const char *name,
   size_t mempoolsize;
   size_t i;
 
+  if (config == NULL || config->poolsize == NULL || config->npools == 0u)
+    {
+      return NULL;
+    }
+
   if (!(config->expandsize & (config->expandsize - 1u)))
     {
+      if (config->expandsize == 0u ||
+          config->dict_expandsize < sizeof(struct mpool_dict_s))
+        {
+          return NULL;
+        }
+
       minpoolsize = config->poolsize[0];
       for (i = 0; i < config->npools; i++)
         {
+          if (i > 0u &&
+              config->poolsize[i] < config->poolsize[i - 1u])
+            {
+              /* The delta calculation below assumes increasing sizes. */
+
+              return NULL;
+            }
+
           if (minpoolsize > config->poolsize[i])
             {
               minpoolsize = config->poolsize[i];
@@ -397,6 +445,22 @@ mempool_multiple_init(FAR const char *name,
       if (minpoolsize < sizeof(size_t))
         {
           minpoolsize = sizeof(size_t);
+        }
+
+      if (config->npools >
+          (SIZE_MAX - sizeof(struct mempool_multiple_s)) /
+          sizeof(struct mempool_s))
+        {
+          return NULL;
+        }
+
+      /* Subtracting minpoolsize from an expandsize smaller than it would
+       * underflow pools[i].expandsize.
+       */
+
+      if (config->expandsize < minpoolsize)
+        {
+          return NULL;
         }
 
       mempoolsize = sizeof(struct mempool_multiple_s) +
@@ -590,8 +654,27 @@ FAR void *mempool_multiple_realloc(FAR struct mempool_multiple_s *mpool,
               blk = mempool_multiple_alloc(mpool, size);
               if (blk != NULL && oldblk != NULL)
                 {
-                  size = MIN(size, dict->pool->blocksize);
-                  memcpy(blk, oldblk, size);
+                  size_t blocksize = MEMPOOL_REALBLOCKSIZE(
+                                       dict->pool->blocksize);
+                  size_t offset;
+
+                  /* A block returned by mempool_multiple_memalign() starts
+                   * inside its pool block.  Copy only the rest of that
+                   * block so the read stays inside the allocation.
+                   */
+
+                  offset = (size_t)((FAR char *)kasan_clear_tag(oldblk) -
+                           ((FAR char *)kasan_clear_tag(dict->addr) +
+                            mpool->minpoolsize)) % blocksize;
+#ifdef CONFIG_MM_RECORD
+                  offset -= MEMPOOL_RECORD_SIZE;
+#endif
+                  if (offset < dict->pool->blocksize)
+                    {
+                      size = MIN(size, dict->pool->blocksize - offset);
+                      memcpy(blk, oldblk, size);
+                    }
+
                   mempool_multiple_free(mpool, oldblk);
                 }
             }
@@ -708,7 +791,15 @@ FAR void *mempool_multiple_memalign(FAR struct mempool_multiple_s *mpool,
   FAR struct mempool_s *pool;
   FAR char *ret = NULL;
 
-  DEBUGASSERT((alignment & (alignment - 1u)) == 0u);
+  /* Validate the alignment here as well, because this function is public
+   * and callers other than the heap backends can reach it directly.
+   */
+
+  if (alignment == 0u || alignment >= (SIZE_MAX / 2) ||
+      (alignment & (alignment - 1u)) != 0u)
+    {
+      return NULL;
+    }
 
   /* Guard against size + alignment wrapping around, which would select a
    * pool whose blocks are too small for the caller.
@@ -801,7 +892,15 @@ mempool_multiple_mallinfo(FAR struct mempool_multiple_s *mpool)
                 }
             }
 
-          info.uordblks += mpool->alloced - info.fordblks;
+          /* An allocator may not report the size of its chunks; alloced
+           * then stays zero while fordblks still counts the free blocks,
+           * and the subtraction below would wrap.
+           */
+
+          if (mpool->alloced > info.fordblks)
+            {
+              info.uordblks += mpool->alloced - info.fordblks;
+            }
         }
     }
 

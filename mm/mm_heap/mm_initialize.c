@@ -190,6 +190,20 @@ void mm_addregion(FAR struct mm_heap_s *heap, FAR void *heapstart,
 
   heapbase = MM_ALIGN_UP((uintptr_t)heapstart + 2 * MM_SIZEOF_ALLOCNODE) -
              2 * MM_SIZEOF_ALLOCNODE;
+
+  /* A region that cannot hold the aligned base and the two guard nodes has
+   * no usable space: subtracting the adjustment below would wrap heapsize
+   * and the free node would cover the whole address space.
+   */
+
+  if (heapsize <= heapbase - (uintptr_t)heapstart +
+                 2 * MM_SIZEOF_ALLOCNODE)
+    {
+      kasan_bypass(bypass);
+      mm_unlock(heap);
+      return;
+    }
+
   heapsize = MM_ALIGN_DOWN(heapsize - (heapbase - (uintptr_t)heapstart));
 
   /* Register KASan for access rights check. We need to register after
@@ -202,6 +216,7 @@ void mm_addregion(FAR struct mm_heap_s *heap, FAR void *heapstart,
     }
 
   heapend  = MM_ALIGN_DOWN((uintptr_t)heapbase + (uintptr_t)heapsize);
+  heap->mm_regionsize[idx] = heapsize;
   heapsize = heapend - heapbase;
 
 #if defined(CONFIG_FS_PROCFS) && \
@@ -348,7 +363,7 @@ void mm_initialize_heap(FAR const struct mm_heap_config_s *config,
   mm_addregion(*heap, heapstart, heapsize);
 
 #if defined(CONFIG_FS_PROCFS) && !defined(CONFIG_FS_PROCFS_EXCLUDE_MEMINFO)
-#  if defined(CONFIG_BUILD_FLAT) || defined(__KERNEL__)
+#  if !defined(CONFIG_BUILD_KERNEL) || defined(__KERNEL__)
   (*heap)->mm_procfs = procfs_register_meminfo(name, *heap, NULL, NULL);
 #  endif
 #endif
@@ -473,7 +488,8 @@ void mm_uninitialize(FAR struct mm_heap_s *heap)
     {
       if (!heap->mm_nokasan)
         {
-          kasan_unregister(heap->mm_heapstart[i]);
+          kasan_unregister(heap->mm_heapstart[i],
+                           heap->mm_regionsize[i]);
         }
 
       sched_note_heap_remove(heap, heap->mm_heapstart[i],
@@ -482,9 +498,10 @@ void mm_uninitialize(FAR struct mm_heap_s *heap)
                              heap->mm_curused);
     }
 
-#if defined(CONFIG_FS_PROCFS) && (defined(CONFIG_BUILD_FLAT) || \
-    defined(__KERNEL__)) && !defined(CONFIG_FS_PROCFS_EXCLUDE_MEMINFO)
+#if defined(CONFIG_FS_PROCFS) && !defined(CONFIG_FS_PROCFS_EXCLUDE_MEMINFO)
+#  if !defined(CONFIG_BUILD_KERNEL) || defined(__KERNEL__)
   procfs_unregister_meminfo(heap->mm_procfs);
+#  endif
 #endif
   nxmutex_destroy(&heap->mm_lock);
 #ifdef CONFIG_BUILD_KERNEL

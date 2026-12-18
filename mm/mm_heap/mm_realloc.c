@@ -180,7 +180,7 @@ FAR void *mm_realloc(FAR struct mm_heap_s *heap, FAR void *oldmem,
           heap->mm_curused += newsize - oldsize;
           mm_shrinkchunk(heap, oldnode, newsize);
           kasan_poison((FAR char *)oldnode + MM_SIZEOF_NODE(oldnode) +
-                       sizeof(mmsize_t) - CONFIG_MM_NODE_GUARDSIZE,
+                       MM_SIZEOF_ALLOCNODE - MM_ALLOCNODE_OVERHEAD,
                        oldsize - MM_SIZEOF_NODE(oldnode));
         }
 
@@ -288,7 +288,19 @@ FAR void *mm_realloc(FAR struct mm_heap_s *heap, FAR void *oldmem,
            * there may not be a successor node.
            */
 
-          DEBUGASSERT(prev && prev->blink);
+          if (prev == NULL || prev->blink == NULL)
+            {
+              /* The previous free chunk cannot be removed from the free
+               * list.  Bail out with an error instead of dereferencing a
+               * NULL pointer; nothing has been modified yet, so the
+               * original allocation is left in place as realloc requires.
+               */
+
+              kasan_bypass(bypass);
+              mm_unlock(heap);
+              return NULL;
+            }
+
           prev->blink->flink = prev->flink;
           if (prev->flink)
             {

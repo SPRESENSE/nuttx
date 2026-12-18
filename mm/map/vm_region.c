@@ -30,6 +30,8 @@
 #include <nuttx/pgalloc.h>
 #include <nuttx/debug.h>
 
+#include <errno.h>
+
 /****************************************************************************
  * Public Functions
  ****************************************************************************/
@@ -110,21 +112,33 @@ FAR void *vm_map_region(FAR struct mm_map_s *mm,
 
   DEBUGASSERT(paddr);
 
+  /* Account for the offset of paddr in the first page without wrapping. */
+
+  if (size > SIZE_MAX - (paddr & MM_PGMASK))
+    {
+      return NULL;
+    }
+
   size += (paddr & MM_PGMASK);
   npages = MM_NPAGES(size);
-  DEBUGASSERT(npages);
+  if (npages == 0u)
+    {
+      return NULL;
+    }
 
   vaddr = vm_alloc_region(mm, 0, size);
-  if (vaddr)
+  if (vaddr == NULL)
     {
-      tvaddr = (uintptr_t)vaddr;
-      for (; i < npages; i++, tvaddr += MM_PGSIZE, tpaddr += MM_PGSIZE)
+      return NULL;
+    }
+
+  tvaddr = (uintptr_t)vaddr;
+  for (; i < npages; i++, tvaddr += MM_PGSIZE, tpaddr += MM_PGSIZE)
+    {
+      ret = up_shmat(&tpaddr, 1, tvaddr);
+      if (ret)
         {
-          ret = up_shmat(&tpaddr, 1, tvaddr);
-          if (ret)
-            {
-              goto error;
-            }
+          goto error;
         }
     }
 
@@ -150,6 +164,14 @@ int vm_unmap_region(FAR struct mm_map_s *mm,
   int ret;
 
   DEBUGASSERT(size && vaddr);
+
+  /* Account for the offset of vaddr in the first page without wrapping. */
+
+  if (size > SIZE_MAX - ((uintptr_t)vaddr & MM_PGMASK))
+    {
+      return -EINVAL;
+    }
+
   size += ((uintptr_t)vaddr & MM_PGMASK);
   vaddr = (FAR void *)MM_PGALIGNDOWN(vaddr);
   ret = up_shmdt((uintptr_t)vaddr, MM_NPAGES(size));

@@ -49,6 +49,7 @@
 #include <nuttx/mm/mempool.h>
 #include <nuttx/sched.h>
 #include <nuttx/sched_note.h>
+#include <nuttx/trace.h>
 #include <nuttx/pgalloc.h>
 
 #include "tlsf/tlsf.h"
@@ -514,6 +515,17 @@ static void forcefree(FAR struct mm_heap_s *heap, FAR void *mem)
       return;
     }
 
+  /* Sanity check against double-frees */
+
+  if (tlsf_block_is_free(mem))
+    {
+      mm_trace_diag(DIAG_MM_FREE_FAIL, "address:%p, reason:%s",
+                    mem, "double-free");
+      mm_unlock(heap);
+      DEBUGPANIC();
+      return;
+    }
+
   size = mm_malloc_size(heap, mem);
 #ifdef CONFIG_MM_RECORD_STACK
   backtrace_remove(((FAR struct memdump_record_s *)
@@ -883,6 +895,15 @@ void mm_addregion(FAR struct mm_heap_s *heap, FAR void *heapstart,
       return;
     }
 
+  /* Reject a region that would wrap the region end or the total heap size. */
+
+  if (heapsize > SIZE_MAX - (uintptr_t)heapstart ||
+      heapsize > SIZE_MAX - heap->mm_heapsize)
+    {
+      mm_unlock(heap);
+      return;
+    }
+
   minfo("Region %d: base=%p size=%zu\n", idx + 1, heapstart, heapsize);
 
   /* Add the size of this region to the total size of the heap */
@@ -999,6 +1020,13 @@ int mm_sbrk(FAR struct mm_heap_s *heap, intptr_t incr, FAR void **mem)
       /* Convert the increment to multiples of the page size */
 
       pgincr = MM_NPAGES(incr);
+      if (pgincr != MM_NPAGES(incr))
+        {
+          /* The page count does not fit in pgalloc() */
+
+          ret = -ENOMEM;
+          goto out;
+        }
 
       /* Allocate the requested number of pages and map them to the
        * break address.
@@ -1016,7 +1044,7 @@ int mm_sbrk(FAR struct mm_heap_s *heap, intptr_t incr, FAR void **mem)
        * move.
        */
 
-      bytesize = pgincr << MM_PGSHIFT;
+      bytesize = (size_t)pgincr << MM_PGSHIFT;
       mm_extend(heap, (FAR void *)allocbase, bytesize, 0);
       if ((uintptr_t)mm_brkaddr(heap, 0) == brkaddr)
         {
@@ -1147,6 +1175,15 @@ void mm_extend(FAR struct mm_heap_s *heap, FAR void *mem, size_t size,
 
   if (mm_lock(heap) < 0)
     {
+      return;
+    }
+
+  /* Reject an extension that would wrap the heap size or region end. */
+
+  if (size > SIZE_MAX - heap->mm_heapsize ||
+      size > SIZE_MAX - (uintptr_t)heap->mm_heapend[region])
+    {
+      mm_unlock(heap);
       return;
     }
 
@@ -1445,7 +1482,7 @@ void mm_initialize_heap(FAR const struct mm_heap_config_s *config,
   mm_addregion(*heap, heapstart, heapsize);
 
 #if defined(CONFIG_FS_PROCFS) && !defined(CONFIG_FS_PROCFS_EXCLUDE_MEMINFO)
-#if defined(CONFIG_BUILD_FLAT) || defined(__KERNEL__)
+#if !defined(CONFIG_BUILD_KERNEL) || defined(__KERNEL__)
   (*heap)->mm_procfs = procfs_register_meminfo(name, *heap, NULL, NULL);
 #endif
 #endif
@@ -1830,6 +1867,17 @@ FAR void *mm_malloc(FAR struct mm_heap_s *heap, size_t size)
       size = 1;
     }
 
+#ifdef CONFIG_MM_RECORD
+  /* The record header is allocated on top of the user size; reject a size
+   * whose addition would wrap.
+   */
+
+  if (size > SIZE_MAX - sizeof(struct memdump_record_s))
+    {
+      return NULL;
+    }
+#endif
+
 #ifdef CONFIG_MM_HEAP_MEMPOOL
   if (heap->mm_mpool)
     {
@@ -1901,6 +1949,11 @@ FAR void *mm_malloc(FAR struct mm_heap_s *heap, size_t size)
     }
 #endif
 
+  else if (MM_INTERNAL_HEAP(heap))
+    {
+      mm_trace_diag(DIAG_MM_ALLOC_FAIL, "Size:%zu", size);
+    }
+
   return ret;
 }
 
@@ -1912,8 +1965,8 @@ FAR void *mm_malloc(FAR struct mm_heap_s *heap, size_t size)
  *   within that chunk that meets the alignment request and then frees any
  *   leading or trailing space.
  *
- *   The alignment argument must be a power of two (not checked).  8-byte
- *   alignment is guaranteed by normal malloc calls.
+ *   The alignment argument must be a power of two.  8-byte alignment is
+ *   guaranteed by normal malloc calls.
  *
  ****************************************************************************/
 
@@ -1928,6 +1981,15 @@ FAR void *mm_memalign(FAR struct mm_heap_s *heap, size_t alignment,
       return NULL;
     }
 
+  /* Like mm_malloc() and mm_realloc(), allocate the minimum object for a
+   * zero-length request instead of failing.
+   */
+
+  if (size < 1)
+    {
+      size = 1;
+    }
+
   /* Treat zero as a request for the natural malloc alignment.  Some
    * internal callers pass zero when no extra alignment is required.
    */
@@ -1936,6 +1998,28 @@ FAR void *mm_memalign(FAR struct mm_heap_s *heap, size_t alignment,
     {
       alignment = MM_ALIGN;
     }
+
+  /* Make sure that alignment is less than half max size_t and that it is
+   * a power of two, so the alignment arithmetic cannot wrap or misalign
+   * the result.
+   */
+
+  if (alignment >= (SIZE_MAX / 2) ||
+      (alignment & (alignment - 1u)) != 0u)
+    {
+      return NULL;
+    }
+
+#ifdef CONFIG_MM_RECORD
+  /* The record header is allocated on top of the user size; reject a size
+   * whose addition would wrap.
+   */
+
+  if (size > SIZE_MAX - sizeof(struct memdump_record_s))
+    {
+      return NULL;
+    }
+#endif
 
 #ifdef CONFIG_MM_HEAP_MEMPOOL
   if (heap->mm_mpool)
@@ -2062,23 +2146,45 @@ FAR void *mm_realloc(FAR struct mm_heap_s *heap, FAR void *oldmem,
       size = 1;
     }
 
+#ifdef CONFIG_MM_RECORD
+  /* The record header is allocated on top of the user size; reject a size
+   * whose addition would wrap.
+   */
+
+  if (size > SIZE_MAX - sizeof(struct memdump_record_s))
+    {
+      return NULL;
+    }
+#endif
+
 #ifdef CONFIG_MM_HEAP_MEMPOOL
   if (heap->mm_mpool)
     {
+      bool from_mpool;
+
+      from_mpool = mempool_multiple_alloc_size(heap->mm_mpool, oldmem) >= 0;
+
       newmem = mempool_multiple_realloc(heap->mm_mpool, oldmem, size);
       if (newmem != NULL)
         {
           return newmem;
         }
-      else if (size <= heap->mm_threshold ||
-               mempool_multiple_alloc_size(heap->mm_mpool, oldmem) >= 0)
+      else if (size <= heap->mm_threshold || from_mpool)
         {
           newmem = mm_malloc(heap, size);
           if (newmem != 0)
             {
-              memcpy(newmem, oldmem, size);
+              memcpy(newmem, oldmem,
+                     MIN(size, mm_malloc_size(heap, oldmem)));
               mm_free(heap, oldmem);
               return newmem;
+            }
+
+          if (from_mpool)
+            {
+              /* Do not send a mempool pointer to tlsf_realloc(). */
+
+              return NULL;
             }
         }
     }
@@ -2194,7 +2300,9 @@ void mm_uninitialize(FAR struct mm_heap_s *heap)
     {
       if (!heap->mm_nokasan)
         {
-          kasan_unregister(heap->mm_heapstart[i]);
+          kasan_unregister(heap->mm_heapstart[i],
+                           (uintptr_t)heap->mm_heapend[i] -
+                           (uintptr_t)heap->mm_heapstart[i]);
         }
 
       sched_note_heap_remove(heap, heap->mm_heapstart[i],
@@ -2203,9 +2311,10 @@ void mm_uninitialize(FAR struct mm_heap_s *heap)
                              heap->mm_curused);
     }
 
-#if defined(CONFIG_FS_PROCFS) && (defined(CONFIG_BUILD_FLAT) || \
-    defined(__KERNEL__)) && !defined(CONFIG_FS_PROCFS_EXCLUDE_MEMINFO)
+#if defined(CONFIG_FS_PROCFS) && !defined(CONFIG_FS_PROCFS_EXCLUDE_MEMINFO)
+#  if !defined(CONFIG_BUILD_KERNEL) || defined(__KERNEL__)
   procfs_unregister_meminfo(heap->mm_procfs);
+#  endif
 #endif
   nxmutex_destroy(&heap->mm_lock);
 #ifdef CONFIG_BUILD_KERNEL
@@ -2257,7 +2366,8 @@ size_t mm_heapfree(FAR struct mm_heap_s *heap)
  * Name: mm_heapfree_largest
  *
  * Description:
- *   Return the largest chunk of contiguous memory in the heap
+ *   Return the largest size that can be allocated from the heap in a single
+ *   mm_malloc call.
  *
  ****************************************************************************/
 

@@ -253,6 +253,7 @@ static int pulsecount_ioctl(FAR struct file *filep, int cmd,
         {
           FAR const struct pulsecount_info_s *info =
             (FAR const struct pulsecount_info_s *)((uintptr_t)arg);
+
           DEBUGASSERT(info != NULL);
 
           if (info->high_ns == 0 || info->low_ns == 0 ||
@@ -277,6 +278,7 @@ static int pulsecount_ioctl(FAR struct file *filep, int cmd,
         {
           FAR struct pulsecount_info_s *info =
             (FAR struct pulsecount_info_s *)((uintptr_t)arg);
+
           DEBUGASSERT(info != NULL);
 
           memcpy(info, &upper->info, sizeof(struct pulsecount_info_s));
@@ -301,6 +303,17 @@ static int pulsecount_ioctl(FAR struct file *filep, int cmd,
               upper->started = false;
               upper->waiting = false;
             }
+        }
+        break;
+
+      case PULSECOUNTIOC_GETSTATUS:
+        {
+          FAR struct pulsecount_status_s *status =
+            (FAR struct pulsecount_status_s *)((uintptr_t)arg);
+
+          DEBUGASSERT(status != NULL);
+
+          status->started = upper->started;
         }
         break;
 

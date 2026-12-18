@@ -87,7 +87,7 @@ def compare_dump_line(dump_line_list, str):
 
     find = 0
     for line in dump_line_list:
-        if line.mem == t.mem and line.size == t.size and t.mem != []:
+        if line.pid == t.pid and line.mem == t.mem and line.size == t.size and t.mem:
             find = 1
             line.cnt += 1
             break
@@ -125,8 +125,11 @@ class addr2line_db:
         ]
 
     def parse_all(self):
+        if not self.mem:
+            return
+
         cmds = []
-        batch_cnt = len(self.mem) // self.ncpu
+        batch_cnt = max(1, len(self.mem) // self.ncpu)
         if batch_cnt > self.batch_max:
             batch_cnt = self.batch_max
         segments = self.split_array(self.mem, batch_cnt)
@@ -157,9 +160,7 @@ if __name__ == "__main__":
         description=program_description, formatter_class=argparse.RawTextHelpFormatter
     )
     parser.add_argument("-f", "--file", help="dump file", nargs=1, required=True)
-    parser.add_argument(
-        "-p", "--prefix", help="addr2line program prefix", nargs=1, default=""
-    )
+    parser.add_argument("-p", "--prefix", help="addr2line program prefix", default="")
     parser.add_argument(
         "-j",
         "--ncpu",
@@ -173,7 +174,6 @@ if __name__ == "__main__":
         "--elffile",
         default="",
         help="elf file,use it can output stack info",
-        nargs=1,
     )
 
     parser.add_argument("-o", "--output", help="output file, default output shell")
@@ -219,7 +219,9 @@ if __name__ == "__main__":
     if ncpu == 0:
         ncpu = os.cpu_count()
 
-    db = addr2line_db(mem=mems, ncpu=ncpu, prefix=args.prefix[0], file=args.elffile[0])
+    db = None
+    if args.elffile and mems:
+        db = addr2line_db(mem=mems, ncpu=ncpu, prefix=args.prefix, file=args.elffile)
     for t in lines:
         addr2line_str = ""
         log.output(
@@ -230,7 +232,8 @@ if __name__ == "__main__":
             continue
         for mem in t.mem:
             log.output("%s " % mem)
-            addr2line_str += db.parse(mem)
+            if db is not None:
+                addr2line_str += db.parse(mem)
         log.output("\n")
         if addr2line_str != "":
             log.output(addr2line_str)

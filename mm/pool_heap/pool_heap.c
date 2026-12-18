@@ -27,6 +27,7 @@
 #include <nuttx/config.h>
 #include <nuttx/nuttx.h>
 #include <nuttx/atomic.h>
+#include <nuttx/board.h>
 
 #include <string.h>
 #include <assert.h>
@@ -51,6 +52,36 @@
  * Pre-processor Definitions
  ****************************************************************************/
 
+/* Paired format/argument macros for the optional dump header columns.
+ * syslog() is a function-like macro, so a #ifdef inside its argument list
+ * is UB and MSVC rejects it; keep the call site free of preprocessor
+ * directives.
+ */
+
+#ifdef CONFIG_MM_RECORD_PID
+#  define MM_DUMP_PID_HFMT    "%6s"
+#  define MM_DUMP_PID_HARG    "PID",
+#else
+#  define MM_DUMP_PID_HFMT    ""
+#  define MM_DUMP_PID_HARG
+#endif
+
+#ifdef CONFIG_MM_RECORD_SEQNO
+#  define MM_DUMP_SEQNO_HFMT   "%12s"
+#  define MM_DUMP_SEQNO_HARG   "Sequence",
+#else
+#  define MM_DUMP_SEQNO_HFMT   ""
+#  define MM_DUMP_SEQNO_HARG
+#endif
+
+#ifdef CONFIG_MM_RECORD_STACK
+#  define MM_DUMP_STACK_HFMT   "%s"
+#  define MM_DUMP_STACK_HARG   , " Backtrace"
+#else
+#  define MM_DUMP_STACK_HFMT   ""
+#  define MM_DUMP_STACK_HARG
+#endif
+
 /****************************************************************************
  * Private Types
  ****************************************************************************/
@@ -74,6 +105,10 @@ struct mm_heap_s
   FAR struct procfs_meminfo_entry_s *mm_procfs;
 #endif
 
+#ifdef CONFIG_MM_HEAP_FORBID
+  atomic_t mm_forbid;
+#endif
+
   /* Kasan is disable or enable for this heap */
 
   bool mm_nokasan;
@@ -89,6 +124,46 @@ struct mm_heap_s
 /****************************************************************************
  * Private Functions
  ****************************************************************************/
+
+/****************************************************************************
+ * Name: mm_skip_operation
+ *
+ * Description:
+ *   Check if the current heap operation should be skipped due to forbid
+ *   state. When enforced, dispatches to board_heap_forbid_hook().
+ *
+ ****************************************************************************/
+
+#ifndef CONFIG_MM_HEAP_FORBID
+#  define mm_skip_operation(heap, mem, size) false
+#else
+static inline_function bool mm_skip_operation(FAR struct mm_heap_s *heap,
+                                              FAR void *mem, size_t size)
+{
+  int mask = atomic_read(&heap->mm_forbid);
+  int type;
+
+  if (mask == MM_FORBID_NONE)
+    {
+      return false;
+    }
+
+  /* Classify the operation by its (mem, size) encoding:
+   *   free:    (mem != NULL && size == 0) -> MM_FORBID_FREE
+   *   alloc:   (mem == NULL && size != 0) -> MM_FORBID_ALLOC
+   *   realloc: (mem != NULL && size != 0) -> MM_FORBID_BOTH
+   */
+
+  type = MM_FORBID_TYPE(mem, size);
+
+  if ((mask & type) == 0)
+    {
+      return false;
+    }
+
+  return board_heap_forbid_hook(heap, mem, size);
+}
+#endif
 
 /****************************************************************************
  * Name: mempool_memalign
@@ -108,9 +183,16 @@ static FAR void *mempool_memalign(FAR void *arg, size_t alignment,
   DEBUGVERIFY(nxrmutex_lock(&heap->mm_lock));
   for (i = 0; i < CONFIG_MM_REGIONS; i++)
     {
-      ret = (void *)ALIGN_UP((uintptr_t)(char *)heap->mm_heapnext[i],
-                              alignment);
-      if (ret + size <= (char *)heap->mm_heapend[i])
+      FAR char *end = (FAR char *)heap->mm_heapend[i];
+
+      ret = (FAR char *)ALIGN_UP((uintptr_t)heap->mm_heapnext[i],
+                                 alignment);
+
+      /* Check the remaining space without adding ret and size, which can
+       * wrap when size is close to SIZE_MAX.
+       */
+
+      if (ret != NULL && ret <= end && size <= (size_t)(end - ret))
         {
           heap->mm_heapnext[i] = ret + size;
           heap->mm_curused += size;
@@ -191,10 +273,11 @@ void mm_addregion(FAR struct mm_heap_s *heap, FAR void *heapstart,
 
   minfo("Region %d: base=%p size=%zu\n", idx + 1, heapstart, heapsize);
 
-  /* Save the start and end of the heap */
+  /* Save the start, end and allocation cursor of the heap */
 
   heap->mm_heapstart[idx] = heapstart;
   heap->mm_heapend[idx]   = heapstart + heapsize;
+  heap->mm_heapnext[idx]  = heapstart;
 
 #undef idx
 
@@ -356,7 +439,9 @@ void mm_uninitialize(FAR struct mm_heap_s *heap)
 
       if (!heap->mm_nokasan)
         {
-          kasan_unregister(heap->mm_heapstart[i]);
+          kasan_unregister(heap->mm_heapstart[i],
+                           (uintptr_t)heap->mm_heapend[i] -
+                           (uintptr_t)heap->mm_heapstart[i]);
         }
 
       sched_note_heap_remove(heap, heap->mm_heapstart[i],
@@ -459,6 +544,11 @@ bool mm_heapmember(FAR struct mm_heap_s *heap, FAR void *mem)
 
 FAR void *mm_malloc(FAR struct mm_heap_s *heap, size_t size)
 {
+  if (mm_skip_operation(heap, NULL, size))
+    {
+      return NULL;
+    }
+
   return mempool_multiple_alloc(heap->mm_mpool, size);
 }
 
@@ -478,6 +568,34 @@ FAR void *mm_malloc(FAR struct mm_heap_s *heap, size_t size)
 FAR void *mm_memalign(FAR struct mm_heap_s *heap, size_t alignment,
                       size_t size)
 {
+  if (mm_skip_operation(heap, NULL, size))
+    {
+      return NULL;
+    }
+
+  /* Treat zero as a request for the natural malloc alignment.  Some
+   * internal callers pass zero when no extra alignment is required.
+   */
+
+  if (alignment == 0)
+    {
+      alignment = MM_ALIGN;
+    }
+
+  /* Make sure that alignment is less than half max size_t */
+
+  if (alignment >= (SIZE_MAX / 2))
+    {
+      return NULL;
+    }
+
+  /* Make sure that alignment is a power of 2 */
+
+  if ((alignment & (alignment - 1u)) != 0u)
+    {
+      return NULL;
+    }
+
   return mempool_multiple_memalign(heap->mm_mpool, alignment, size);
 }
 
@@ -527,6 +645,11 @@ FAR void *mm_zalloc(FAR struct mm_heap_s *heap, size_t size)
 FAR void *mm_realloc(FAR struct mm_heap_s *heap, FAR void *oldmem,
                      size_t size)
 {
+  if (mm_skip_operation(heap, oldmem, size))
+    {
+      return NULL;
+    }
+
   return mempool_multiple_realloc(heap->mm_mpool, oldmem, size);
 }
 
@@ -571,6 +694,11 @@ FAR void *mm_calloc(FAR struct mm_heap_s *heap, size_t n, size_t elem_size)
 
 void mm_free(FAR struct mm_heap_s *heap, FAR void *mem)
 {
+  if (mm_skip_operation(heap, mem, 0))
+    {
+      return;
+    }
+
   /* Free mempool blk */
 
   mempool_multiple_free(heap->mm_mpool, mem);
@@ -592,6 +720,11 @@ void mm_delayfreecb(FAR struct mm_heap_s *heap, FAR void *mem,
                     mm_delaycb_t cb)
 {
   if (mem == NULL)
+    {
+      return;
+    }
+
+  if (mm_skip_operation(heap, mem, 0))
     {
       return;
     }
@@ -652,7 +785,8 @@ size_t mm_heapfree(FAR struct mm_heap_s *heap)
  * Name: mm_heapfree_largest
  *
  * Description:
- *   Return the largest chunk of contiguous memory in the heap
+ *   Return the largest size that can be allocated from the heap in a single
+ *   mm_malloc call.
  *
  ****************************************************************************/
 
@@ -735,31 +869,15 @@ void mm_memdump(FAR struct mm_heap_s *heap,
     }
 
   syslog(LOG_INFO,
-#ifdef CONFIG_MM_RECORD_PID
-                   "%6s"
-#endif
-                   "%12s%9s"
-#  ifdef CONFIG_MM_RECORD_SEQNO
-                   "%12s"
-#  endif
-                   "%*s "
-#ifdef CONFIG_MM_RECORD_STACK
-                   "%s"
-#endif
-                   "\n",
-#ifdef CONFIG_MM_RECORD_PID
-                   "PID",
-#endif
-                   "Size", "Overhead",
-#ifdef CONFIG_MM_RECORD_SEQNO
-                   "Sequence",
-#  endif
-                    BACKTRACE_PTR_FMT_WIDTH,
-                   "Address"
-#ifdef CONFIG_MM_RECORD_STACK
-                   , " Backtrace"
-#endif
-                  );
+         MM_DUMP_PID_HFMT "%12s%9s" MM_DUMP_SEQNO_HFMT "%*s "
+         MM_DUMP_STACK_HFMT "\n",
+         MM_DUMP_PID_HARG
+         "Size", "Overhead",
+         MM_DUMP_SEQNO_HARG
+         BACKTRACE_PTR_FMT_WIDTH,
+         "Address"
+         MM_DUMP_STACK_HARG
+        );
 
   if (info.aordblks > 0)
     {
@@ -794,6 +912,14 @@ void mm_extend(FAR struct mm_heap_s *heap, FAR void *mem, size_t size,
   /* Take the memory manager mutex */
 
   DEBUGVERIFY(nxrmutex_lock(&heap->mm_lock));
+
+  /* Reject an extension that would wrap the region end. */
+
+  if (size > SIZE_MAX - (uintptr_t)heap->mm_heapend[region])
+    {
+      DEBUGVERIFY(nxrmutex_unlock(&heap->mm_lock));
+      return;
+    }
 
   /* Save the new size */
 
@@ -900,3 +1026,56 @@ int mm_sbrk(FAR struct mm_heap_s *heap, intptr_t incr, FAR void **mem)
 }
 
 #endif
+
+/****************************************************************************
+ * Name: mm_heap_forbid / mm_heap_is_forbid
+ *
+ * Description:
+ *   Set the forbid mask for a heap. Any alloc/free whose type is in the
+ *   mask will invoke board_heap_forbid_hook() when attempted.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_MM_HEAP_FORBID
+int mm_heap_forbid(FAR struct mm_heap_s *heap, int mask)
+{
+  DEBUGASSERT(heap != NULL);
+
+  return atomic_xchg(&heap->mm_forbid, mask);
+}
+
+int mm_heap_is_forbid(FAR struct mm_heap_s *heap)
+{
+  DEBUGASSERT(heap != NULL);
+
+  return atomic_read(&heap->mm_forbid);
+}
+#endif
+
+/****************************************************************************
+ * Name: board_heap_forbid_hook
+ *
+ * Description:
+ *   Weak default for the board-level forbid policy: allow the operation.
+ *   A board that enforces heap sealing overrides this function and returns
+ *   true to skip the forbidden operation.
+ *
+ * Input Parameters:
+ *   heap - The heap the operation targets.
+ *   mem  - The address of the allocation or deallocation.
+ *   size - The size of the operation.
+ *
+ * Returned Value:
+ *   false - allow the operation to proceed.
+ *
+ ****************************************************************************/
+
+bool weak_function board_heap_forbid_hook(FAR struct mm_heap_s *heap,
+                                          FAR void *mem, size_t size)
+{
+  UNUSED(heap);
+  UNUSED(mem);
+  UNUSED(size);
+
+  return false;
+}

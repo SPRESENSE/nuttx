@@ -29,6 +29,7 @@
 #include <sys/shm.h>
 #include <sys/ipc.h>
 #include <unistd.h>
+#include <stdint.h>
 #include <string.h>
 #include <nuttx/debug.h>
 #include <errno.h>
@@ -179,10 +180,17 @@ static int shm_extend(int shmid, size_t size)
 {
   FAR struct shm_region_s *region = &g_shminfo.si_region[shmid];
   FAR uintptr_t *pages;
-  unsigned int pgalloc;
-  unsigned int pgneeded;
+  size_t pgalloc;
+  size_t pgneeded;
 
   /* This is the number of pages that are needed to satisfy the allocation */
+
+  if (size > UINTPTR_MAX - MM_PGMASK)
+    {
+      /* Adding the page mask below would wrap and understate the size */
+
+      return -EINVAL;
+    }
 
   pgneeded = MM_NPAGES(size);
   if (pgneeded > CONFIG_ARCH_SHM_NPAGES)

@@ -268,11 +268,23 @@ void kasan_register(FAR void *addr, FAR size_t *size)
 {
   FAR struct kasan_region_s *region;
   uintptr_t start = (uintptr_t)kasan_clear_tag(addr);
-  uintptr_t end = start + *size;
+  uintptr_t end;
   irqstate_t flags;
   size_t count = atomic_read(&g_region_count);
   size_t i;
   size_t idx;
+
+  /* The region keeps its metadata and shadow at its end, so a range that is
+   * smaller than that metadata, or one whose end wraps the address space,
+   * cannot be registered.
+   */
+
+  if (*size < KASAN_REGION_SIZE(*size) || *size > UINTPTR_MAX - start)
+    {
+      return;
+    }
+
+  end = start + *size;
 
   for (i = 0; i < count; i++)
     {
@@ -322,7 +334,7 @@ void kasan_register(FAR void *addr, FAR size_t *size)
   *size -= KASAN_REGION_SIZE(*size);
 }
 
-void kasan_unregister(FAR void *addr)
+void kasan_unregister(FAR void *addr, size_t size)
 {
   irqstate_t flags;
   size_t i;
@@ -332,14 +344,11 @@ void kasan_unregister(FAR void *addr)
     {
       if (g_region[i] && g_region[i]->begin == (uintptr_t)addr)
         {
-          size_t size = g_region[i]->end - g_region[i]->begin;
-
           g_region[i] = NULL;
-          spin_unlock_irqrestore(&g_lock, flags);
-          kasan_unpoison(addr, size);
-          return;
+          break;
         }
     }
 
   spin_unlock_irqrestore(&g_lock, flags);
+  kasan_unpoison(addr, size);
 }

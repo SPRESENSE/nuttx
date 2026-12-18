@@ -89,6 +89,10 @@
   ((1ULL << NOTE_SPINLOCK_LOCK) | (1ULL << NOTE_SPINLOCK_LOCKED) | \
    (1ULL << NOTE_SPINLOCK_UNLOCK) | (1ULL << NOTE_SPINLOCK_ABORT))
 
+#define NOTE_FILTER_MODE_FLAG_WDOG                            \
+  ((1ULL << NOTE_WDOG_START) | (1ULL << NOTE_WDOG_CANCEL) |   \
+   (1ULL << NOTE_WDOG_ENTER) | (1ULL << NOTE_WDOG_LEAVE))
+
 #define NOTE_FILTER_MODE_FLAG_HEAP                            \
   ((1ULL << NOTE_HEAP_ADD) | (1ULL << NOTE_HEAP_REMOVE) |     \
    (1ULL << NOTE_HEAP_ALLOC) | (1ULL << NOTE_HEAP_FREE))
@@ -508,6 +512,12 @@ size_t note_driver_event_ip(FAR struct note_driver_s *driver, uint8_t tag,
  ****************************************************************************/
 
 int note_driver_register(FAR struct note_driver_s *driver);
+
+/****************************************************************************
+ * Name: note_driver_unregister
+ ****************************************************************************/
+
+void note_driver_unregister(FAR struct note_driver_s *driver);
 
 /****************************************************************************
  * Name: note_filter_mode

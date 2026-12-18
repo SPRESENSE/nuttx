@@ -40,6 +40,14 @@
  * Pre-processor Definitions
  ****************************************************************************/
 
+/* Whether a chain head is also its tail.  A queued chain has a non-NULL
+ * io_flink -- the link to the chain behind -- so only IOB_CHAIN_END tells
+ * the two apart.
+ */
+
+#define IOB_IS_SINGLE(iob) (IOB_FLAG_TEST(iob, IOB_CHAIN_END) || \
+                            IOB_LINK_GET(iob) == NULL)
+
 /****************************************************************************
  * Public Data
  ****************************************************************************/
@@ -77,6 +85,26 @@ void iob_notifier_signal(void);
 #endif
 
 /****************************************************************************
+ * Name: iob_chain_next
+ *
+ * Description:
+ *   Step to the buffer behind this one within the same chain.  io_flink is
+ *   not that on its own: on the last buffer of a queued chain it links to
+ *   the chain behind, so a walk that follows it there reads buffers another
+ *   chain owns.
+ *
+ * Returned Value:
+ *   The next buffer of this chain, or NULL if this one ends it.
+ *
+ ****************************************************************************/
+
+static inline_function
+FAR struct iob_s *iob_chain_next(FAR struct iob_s *iob)
+{
+  return IOB_IS_SINGLE(iob) ? NULL : IOB_LINK_GET(iob);
+}
+
+/****************************************************************************
  * Name: iob_find_mempool
  *
  * Description:
@@ -84,7 +112,6 @@ void iob_notifier_signal(void);
  *
  * Input Parameters:
  *   size - Requested buffer size.
- *   idx  - Location to return the index of the selected pool.
  *
  * Returned Value:
  *   The mempool on success; NULL if no pool can serve the size.
@@ -93,7 +120,7 @@ void iob_notifier_signal(void);
 
 static inline_function
 FAR struct mempool_s *
-iob_find_mempool(size_t size, FAR int *idx)
+iob_find_mempool(size_t size)
 {
   int i = CONFIG_IOB_NPOOLS - 1;
 
@@ -103,7 +130,6 @@ iob_find_mempool(size_t size, FAR int *idx)
     }
   else if (CONFIG_IOB_NPOOLS == 1)
     {
-      *idx = 0;
       return g_iob_pool[0];
     }
 
@@ -111,7 +137,6 @@ iob_find_mempool(size_t size, FAR int *idx)
     {
       if (IOB_ALIGN_SIZE(size) <= g_iob_pool[i]->blocksize)
         {
-          *idx = i;
           return g_iob_pool[i];
         }
     }

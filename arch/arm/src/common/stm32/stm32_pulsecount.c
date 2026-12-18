@@ -101,7 +101,8 @@ struct stm32_out_s
   uint8_t  in_use:1;
   uint8_t  pol:1;
   uint8_t  idle:1;
-  uint8_t  _res:5;
+  uint8_t  nout:1;    /* The complementary output (CHxN) of the channel */
+  uint8_t  _res:4;
   uint32_t pincfg;
 };
 
@@ -164,7 +165,7 @@ static int pulsecount_ccr_update(struct pulsecount_lowerhalf_s *dev,
 static int pulsecount_duty_update(struct pulsecount_lowerhalf_s *dev,
                                   uint8_t channel, ub16_t duty);
 static int pulsecount_frequency_update(struct pulsecount_lowerhalf_s *dev,
-                                       uint32_t frequency);
+                                       uint64_t period_ns);
 static int pulsecount_timer_configure(struct stm32_tim_s *priv);
 static int pulsecount_channel_configure(struct pulsecount_lowerhalf_s *dev,
                                         uint8_t channel);
@@ -221,7 +222,12 @@ static struct stm32_tim_s g_pulsecount1dev =
       .in_use  = 1,
       .pol     = CONFIG_STM32_TIM1_PULSECOUNT_POL,
       .idle    = CONFIG_STM32_TIM1_PULSECOUNT_IDLE,
+#ifdef CONFIG_STM32_TIM1_PULSECOUNT_NOUT
+      .nout    = 1,
+      .pincfg  = GPIO_TIM1_CH1NOUT,
+#else
       .pincfg  = GPIO_TIM1_CH1OUT,
+#endif
     },
 #elif CONFIG_STM32_TIM1_PULSECOUNT_CHANNEL == 2
     .out1 =
@@ -229,7 +235,12 @@ static struct stm32_tim_s g_pulsecount1dev =
       .in_use  = 1,
       .pol     = CONFIG_STM32_TIM1_PULSECOUNT_POL,
       .idle    = CONFIG_STM32_TIM1_PULSECOUNT_IDLE,
+#ifdef CONFIG_STM32_TIM1_PULSECOUNT_NOUT
+      .nout    = 1,
+      .pincfg  = GPIO_TIM1_CH2NOUT,
+#else
       .pincfg  = GPIO_TIM1_CH2OUT,
+#endif
     },
 #elif CONFIG_STM32_TIM1_PULSECOUNT_CHANNEL == 3
     .out1 =
@@ -237,7 +248,12 @@ static struct stm32_tim_s g_pulsecount1dev =
       .in_use  = 1,
       .pol     = CONFIG_STM32_TIM1_PULSECOUNT_POL,
       .idle    = CONFIG_STM32_TIM1_PULSECOUNT_IDLE,
+#ifdef CONFIG_STM32_TIM1_PULSECOUNT_NOUT
+      .nout    = 1,
+      .pincfg  = GPIO_TIM1_CH3NOUT,
+#else
       .pincfg  = GPIO_TIM1_CH3OUT,
+#endif
     },
 #elif CONFIG_STM32_TIM1_PULSECOUNT_CHANNEL == 4
     .out1 =
@@ -272,7 +288,12 @@ static struct stm32_tim_s g_pulsecount8dev =
       .in_use  = 1,
       .pol     = CONFIG_STM32_TIM8_PULSECOUNT_POL,
       .idle    = CONFIG_STM32_TIM8_PULSECOUNT_IDLE,
+#ifdef CONFIG_STM32_TIM8_PULSECOUNT_NOUT
+      .nout    = 1,
+      .pincfg  = GPIO_TIM8_CH1NOUT,
+#else
       .pincfg  = GPIO_TIM8_CH1OUT,
+#endif
     },
 #elif CONFIG_STM32_TIM8_PULSECOUNT_CHANNEL == 2
     .out1 =
@@ -280,7 +301,12 @@ static struct stm32_tim_s g_pulsecount8dev =
       .in_use  = 1,
       .pol     = CONFIG_STM32_TIM8_PULSECOUNT_POL,
       .idle    = CONFIG_STM32_TIM8_PULSECOUNT_IDLE,
+#ifdef CONFIG_STM32_TIM8_PULSECOUNT_NOUT
+      .nout    = 1,
+      .pincfg  = GPIO_TIM8_CH2NOUT,
+#else
       .pincfg  = GPIO_TIM8_CH2OUT,
+#endif
     },
 #elif CONFIG_STM32_TIM8_PULSECOUNT_CHANNEL == 3
     .out1 =
@@ -288,7 +314,12 @@ static struct stm32_tim_s g_pulsecount8dev =
       .in_use  = 1,
       .pol     = CONFIG_STM32_TIM8_PULSECOUNT_POL,
       .idle    = CONFIG_STM32_TIM8_PULSECOUNT_IDLE,
+#ifdef CONFIG_STM32_TIM8_PULSECOUNT_NOUT
+      .nout    = 1,
+      .pincfg  = GPIO_TIM8_CH3NOUT,
+#else
       .pincfg  = GPIO_TIM8_CH3OUT,
+#endif
     },
 #elif CONFIG_STM32_TIM8_PULSECOUNT_CHANNEL == 4
     .out1 =
@@ -619,10 +650,13 @@ static int pulsecount_duty_update(struct pulsecount_lowerhalf_s *dev,
 
   /* Duty cycle:
    *
-   * duty cycle = ccr / reload (fractional value)
+   * duty cycle = high / reload (fractional value)
+   *
+   * The output is in PWM mode 2: inactive while the counter is below CCR,
+   * so the low time comes first and the pulse ends at the update event.
    */
 
-  ccr = b16toi(duty * reload + b16HALF);
+  ccr = reload + 1 - b16toi(duty * reload + b16HALF);
 
   _info("ccr: %" PRIu32 "\n", ccr);
 
@@ -640,9 +674,10 @@ static int pulsecount_duty_update(struct pulsecount_lowerhalf_s *dev,
  ****************************************************************************/
 
 static int pulsecount_frequency_update(struct pulsecount_lowerhalf_s *dev,
-                                       uint32_t frequency)
+                                       uint64_t period_ns)
 {
   struct stm32_tim_s *priv = (struct stm32_tim_s *)dev;
+  uint64_t cycles    = 0;
   uint32_t reload    = 0;
   uint32_t timclk    = 0;
   uint32_t prescaler = 0;
@@ -678,9 +713,15 @@ static int pulsecount_frequency_update(struct pulsecount_lowerhalf_s *dev,
    *            = 6,000,000
    *  reload    = 6,000,000 / 100
    *            = 60,000
+   *
+   * pclk / frequency is the period in cycles of pclk.  It is computed from
+   * the period in ns, not from a frequency rounded to a whole Hz.
    */
 
-  prescaler = (priv->pclk / frequency + 65534) / 65535;
+  cycles = ((uint64_t)priv->pclk * period_ns + NSEC_PER_SEC / 2) /
+           NSEC_PER_SEC;
+
+  prescaler = (cycles + 65534) / 65535;
   if (prescaler < 1)
     {
       prescaler = 1;
@@ -692,7 +733,7 @@ static int pulsecount_frequency_update(struct pulsecount_lowerhalf_s *dev,
 
   timclk = priv->pclk / prescaler;
 
-  reload = timclk / frequency;
+  reload = (cycles + prescaler / 2) / prescaler;
   if (reload < 2)
     {
       reload = 1;
@@ -706,10 +747,10 @@ static int pulsecount_frequency_update(struct pulsecount_lowerhalf_s *dev,
       reload--;
     }
 
-  _info("TIM%u PCLK: %" PRIu32" frequency: %" PRIu32
+  _info("TIM%u PCLK: %" PRIu32" period: %" PRIu64 " ns"
           " TIMCLK: %" PRIu32 " "
           "prescaler: %" PRIu32 " reload: %" PRIu32 "\n",
-          priv->timid, priv->pclk, frequency, timclk, prescaler, reload);
+          priv->timid, priv->pclk, period_ns, timclk, prescaler, reload);
 
   /* Set the reload and prescaler values */
 
@@ -773,7 +814,7 @@ static int pulsecount_channel_configure(struct pulsecount_lowerhalf_s *dev,
 
   /* Configure output compare mode */
 
-  chanmode = GTIM_CCMR_MODE_PWM1;
+  chanmode = GTIM_CCMR_MODE_PWM2;
 
   /* Get CCMR offset */
 
@@ -877,6 +918,8 @@ static int pulsecount_output_configure(struct stm32_tim_s *priv,
 {
   uint32_t cr2  = 0;
   uint32_t ccer = 0;
+  uint32_t polbit  = 0;
+  uint32_t idlebit = 0;
   uint8_t  channel = 0;
 
   /* Get channel */
@@ -888,19 +931,36 @@ static int pulsecount_output_configure(struct stm32_tim_s *priv,
   cr2  = pulsecount_getreg(priv, STM32_GTIM_CR2_OFFSET);
   ccer = pulsecount_getreg(priv, STM32_GTIM_CCER_OFFSET);
 
-  /* | OISx | IDLE | advanced timers | CR2 register
-   * | CCxP | POL  | all pulsecount timers | CCER register
+  /* | OISx  | IDLE | advanced timers | CR2 register
+   * | CCxP  | POL  | all pulsecount timers | CCER register
+   * | OISxN | IDLE | advanced timers, complementary output | CR2 register
+   * | CCxNP | POL  | advanced timers, complementary output | CCER register
+   *
+   * With only the complementary output enabled (CCxE = 0, CCxNE = 1) that
+   * output is the output reference XOR CCxNP, so POL and IDLE mean the
+   * same on both outputs.
    */
+
+  if (chan->out1.nout)
+    {
+      polbit  = (ATIM_CCER_CC1NP << ((channel - 1) * 4));
+      idlebit = (ATIM_CR2_OIS1N << ((channel - 1) * 2));
+    }
+  else
+    {
+      polbit  = (GTIM_CCER_CC1P << ((channel - 1) * 4));
+      idlebit = (ATIM_CR2_OIS1 << ((channel - 1) * 2));
+    }
 
   /* Configure output polarity (all pulsecount timers) */
 
   if (chan->out1.pol == PULSECOUNT_POL_NEG)
     {
-      ccer |= (GTIM_CCER_CC1P << ((channel - 1) * 4));
+      ccer |= polbit;
     }
   else
     {
-      ccer &= ~(GTIM_CCER_CC1P << ((channel - 1) * 4));
+      ccer &= ~polbit;
     }
 
   if (priv->timtype == TIMTYPE_ADVANCED)
@@ -909,11 +969,11 @@ static int pulsecount_output_configure(struct stm32_tim_s *priv,
 
       if (chan->out1.idle == PULSECOUNT_IDLE_ACTIVE)
         {
-          cr2 |= (ATIM_CR2_OIS1 << ((channel - 1) * 2));
+          cr2 |= idlebit;
         }
       else
         {
-          cr2 &= ~(ATIM_CR2_OIS1 << ((channel - 1) * 2));
+          cr2 &= ~idlebit;
         }
     }
 
@@ -958,6 +1018,12 @@ static int pulsecount_outputs_enable(struct pulsecount_lowerhalf_s *dev,
   regval |= ((outputs & (1 << 2))  ? GTIM_CCER_CC2E  : 0);
   regval |= ((outputs & (1 << 4))  ? GTIM_CCER_CC3E  : 0);
   regval |= ((outputs & (1 << 6))  ? GTIM_CCER_CC4E  : 0);
+
+  /* The complementary outputs (advanced timers) */
+
+  regval |= ((outputs & (1 << 1))  ? ATIM_CCER_CC1NE : 0);
+  regval |= ((outputs & (1 << 3))  ? ATIM_CCER_CC2NE : 0);
+  regval |= ((outputs & (1 << 5))  ? ATIM_CCER_CC3NE : 0);
 
   if (state == true)
     {
@@ -1017,7 +1083,11 @@ pulsecount_outputs_from_channels(struct stm32_tim_s *priv, uint8_t selected)
   if (channel != 0 && (selected == 0 || channel == selected) &&
       priv->channel.out1.in_use == 1)
     {
-      outputs = (1 << ((channel - 1) * 2));
+      /* Bit 2(n-1) is the output of channel n, bit 2(n-1)+1 is its
+       * complementary output.
+       */
+
+      outputs = (1 << ((channel - 1) * 2 + priv->channel.out1.nout));
     }
 
   return outputs;
@@ -1128,7 +1198,7 @@ static int pulsecount_timer(struct pulsecount_lowerhalf_s *dev,
 
   /* Set timer frequency */
 
-  ret = pulsecount_frequency_update(dev, pulsecount_frequency(info));
+  ret = pulsecount_frequency_update(dev, pulsecount_period_ns(info));
   if (ret < 0)
     {
       goto errout;
@@ -1174,6 +1244,13 @@ static int pulsecount_timer(struct pulsecount_lowerhalf_s *dev,
       priv->count = info->count;
       priv->curr  = pulsecount_count(info->count - priv->prev);
       pulsecount_putreg(priv, STM32_ATIM_RCR_OFFSET, priv->curr - 1);
+
+      /* One pulse mode in the last batch: the timer stops itself at the
+       * update event that ends the last pulse.
+       */
+
+      pulsecount_modifyreg(priv, STM32_GTIM_CR1_OFFSET, GTIM_CR1_OPM,
+                           priv->curr == 0 ? GTIM_CR1_OPM : 0);
     }
 
   /* Otherwise, just clear the repetition counter */
@@ -1305,6 +1382,12 @@ static int pulsecount_interrupt(struct pulsecount_lowerhalf_s *dev)
       priv->prev = priv->curr;
       priv->curr = pulsecount_count(priv->count - priv->prev);
       pulsecount_putreg(priv, STM32_ATIM_RCR_OFFSET, priv->curr - 1);
+
+      if (priv->curr == 0)
+        {
+          pulsecount_modifyreg(priv, STM32_GTIM_CR1_OFFSET, 0,
+                               GTIM_CR1_OPM);
+        }
     }
 
   /* Now all of the time critical stuff is done so we can do some debug

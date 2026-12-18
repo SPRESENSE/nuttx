@@ -1,5 +1,5 @@
 /****************************************************************************
- * arch/tricore/src/common/tricore_libc.c
+ * drivers/devfreq/devfreq_rpmsg.h
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -20,6 +20,9 @@
  *
  ****************************************************************************/
 
+#ifndef __DRIVERS_DEVFREQ_DEVFREQ_RPMSG_H
+#define __DRIVERS_DEVFREQ_DEVFREQ_RPMSG_H
+
 /****************************************************************************
  * Included Files
  ****************************************************************************/
@@ -28,56 +31,33 @@
 #include <stdint.h>
 
 /****************************************************************************
- * Public Functions
+ * Pre-processor Definitions
  ****************************************************************************/
 
-/* The implementation of libc is introduced by default in the Tricore
- * toolchain, in nuttx we made a fake libc_fpu.a library to bypass
- * this issue, but the linker will still generate markup code,
- * add a few definitions to fool the linker.
- */
+#define DEVFREQ_RPMSG_EPT_PREFIX      "rpmsg-devfreq-"
+#define DEVFREQ_RPMSG_EPT_PREFIX_LEN  (sizeof(DEVFREQ_RPMSG_EPT_PREFIX) - 1)
 
-void __printf_float(void)
+#define DEVFREQ_RPMSG_TARGET          0
+#define DEVFREQ_RPMSG_GET_FREQ        1
+#define DEVFREQ_RPMSG_SUSPEND         2
+#define DEVFREQ_RPMSG_RESUME          3
+
+/****************************************************************************
+ * Public Types
+ ****************************************************************************/
+
+begin_packed_struct struct devfreq_rpmsg_header_s
 {
-}
+  uint32_t command;
+  int32_t result;
+  uint64_t cookie;
+  uint32_t response;
+} end_packed_struct;
 
-void __printf_int(void)
+begin_packed_struct struct devfreq_rpmsg_target_s
 {
-}
+  struct devfreq_rpmsg_header_s header;
+  uint32_t freq;
+} end_packed_struct;
 
-void __printf_llong(void)
-{
-}
-
-void __scanf_float(void)
-{
-}
-
-void __scanf_int(void)
-{
-}
-
-void __scanf_llong(void)
-{
-}
-
-void _main(void)
-{
-}
-
-void _doexit(void)
-{
-}
-
-/* BUG, Workaround for tasking compiler:
- *
- * ltc E106: unresolved external: regulator_gpio_init -
- *                                (drivers_initialize.o)
- * ltc F019: unrecoverable error: fatal link error
- *
- */
-
-int regulator_gpio_init(void *iodev, void *desc)
-{
-  return 0;
-}
+#endif /* __DRIVERS_DEVFREQ_DEVFREQ_RPMSG_H */

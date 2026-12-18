@@ -254,6 +254,16 @@ void mm_addregion(FAR struct mm_heap_s *heap, FAR void *start, size_t size)
 
   heap->regions[idx].start = start;
   heap->regions[idx].end   = (FAR char *)start + size;
+
+  /* If the previous regions were already exhausted, heap->region names
+   * this new region; start allocating at its base.
+   */
+
+  if (idx == heap->region)
+    {
+      heap->next = start;
+    }
+
   heap->nregions = idx + 1;
 #else
   heap->regions[0].start = start;
@@ -273,7 +283,11 @@ void mm_addregion(FAR struct mm_heap_s *heap, FAR void *start, size_t size)
 
 FAR void *mm_malloc(FAR struct mm_heap_s *heap, size_t size)
 {
-  return mm_memalign(heap, MM_ALIGN, size);
+  /* Like the other heap backends, a zero-length request allocates the
+   * minimum object instead of failing.
+   */
+
+  return mm_memalign(heap, MM_ALIGN, size > 0 ? size : 1);
 }
 
 /****************************************************************************
@@ -294,7 +308,26 @@ FAR void *mm_memalign(FAR struct mm_heap_s *heap,
   FAR char *end;
   size_t remaining;
 
-  if (size == 0 || alignment == 0)
+  if (size == 0)
+    {
+      return NULL;
+    }
+
+  /* Treat zero as a request for the natural malloc alignment.  Some
+   * internal callers pass zero when no extra alignment is required.
+   */
+
+  if (alignment == 0)
+    {
+      alignment = MM_ALIGN;
+    }
+
+  /* Make sure that alignment is less than half max size_t and that it is
+   * a power of two, so ALIGN_UP() cannot wrap or misalign the result.
+   */
+
+  if (alignment >= (SIZE_MAX / 2) ||
+      (alignment & (alignment - 1u)) != 0u)
     {
       return NULL;
     }
@@ -681,6 +714,16 @@ void mm_extend(FAR struct mm_heap_s *heap, FAR void *mem, size_t size,
         }
 
       heap->regions[last].end += size;
+
+#if CONFIG_MM_REGIONS > 1
+      /* Re-activate the last region if all regions were exhausted */
+
+      if (heap->region == heap->nregions)
+        {
+          heap->region = last;
+        }
+#endif
+
       spin_unlock_irqrestore(&heap->lock, flags);
       return;
     }
@@ -843,6 +886,14 @@ int mm_sbrk(FAR struct mm_heap_s *heap, intptr_t incr, FAR void **mem)
     }
 
   flags = spin_lock_irqsave(&heap->lock);
+
+#if CONFIG_MM_REGIONS > 1
+  if (heap->region >= heap->nregions)
+    {
+      spin_unlock_irqrestore(&heap->lock, flags);
+      return -ENOMEM;
+    }
+#endif
 
   end = mm_bump_region_end(heap);
 

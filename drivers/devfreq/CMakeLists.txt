@@ -1,6 +1,8 @@
 # ##############################################################################
 # drivers/devfreq/CMakeLists.txt
 #
+# SPDX-License-Identifier: Apache-2.0
+#
 # Licensed to the Apache Software Foundation (ASF) under one or more contributor
 # license agreements.  See the NOTICE file distributed with this work for
 # additional information regarding copyright ownership.  The ASF licenses this
@@ -27,6 +29,14 @@ if(CONFIG_DEVFREQ)
 
   if(CONFIG_DEVFREQ_GOV_ONDEMAND)
     list(APPEND SRCS devfreq_ondemand.c)
+  endif()
+
+  if(CONFIG_DEVFREQ_RPMSG)
+    list(APPEND SRCS devfreq_rpmsg.c)
+  endif()
+
+  if(CONFIG_DEVFREQ_RPMSG_SERVER)
+    list(APPEND SRCS devfreq_rpmsg_server.c)
   endif()
 
   target_sources(drivers PRIVATE ${SRCS})

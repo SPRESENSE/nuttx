@@ -43,8 +43,7 @@
  * Pre-processor Definitions
  ****************************************************************************/
 
-#define MEMPOOL_HEADER_SIZE        (sizeof(sq_entry_t) + \
-                                    (size_t)CONFIG_MM_NODE_GUARDSIZE)
+#define MEMPOOL_HEADER_SIZE        ALIGN_UP(sizeof(sq_entry_t), MM_ALIGN)
 
 #ifdef CONFIG_MM_RECORD
 #  define MEMPOOL_RECORD_SIZE         (ALIGN_UP( \
@@ -72,10 +71,10 @@
 #define MEMPOOL_DEFINE_WITH_THROTTLE_ALIGN_ATTR(name, priv, blksize, \
                                                prealloc, maxalloc, \
                                                dynalloc, throttle, \
-                                               alignsize, attr) \
-  static char CONCATENATE(name, _buffer) \
-  [(prealloc) * MEMPOOL_REALBLOCKSIZE(blksize) + MEMPOOL_HEADER_SIZE] \
-  aligned_data(alignsize) attr; \
+                                               alignsize, alloc_func, \
+                                               free_func, attr) \
+  attr aligned_data(alignsize) static char CONCATENATE(name, _buffer) \
+  [(prealloc) * MEMPOOL_REALBLOCKSIZE(blksize) + MEMPOOL_HEADER_SIZE]; \
   static struct mempool_s name = \
     { \
       CONCATENATE(name, _buffer), \
@@ -87,8 +86,8 @@
       true, \
       priv, \
       STRINGIFY(name), \
-      NULL, \
-      NULL, \
+      alloc_func, \
+      free_func, \
       NULL, \
     }
 
@@ -97,7 +96,7 @@
                                            alignsize) \
   MEMPOOL_DEFINE_WITH_THROTTLE_ALIGN_ATTR(name, priv, blksize, prealloc, \
                                           maxalloc, dynalloc, throttle, \
-                                          alignsize, )
+                                          alignsize, NULL, NULL, )
 
 #define MEMPOOL_DEFINE_WITH_THROTTLE_ALIGN_SECTION(name, priv, blksize, \
                                                    prealloc, maxalloc, \
@@ -105,11 +104,18 @@
                                                    alignsize, section) \
   MEMPOOL_DEFINE_WITH_THROTTLE_ALIGN_ATTR(name, priv, blksize, prealloc, \
                                           maxalloc, dynalloc, throttle, \
-                                          alignsize, locate_data(section))
+                                          alignsize, NULL, NULL, \
+                                          locate_data(section))
 
 #define MEMPOOL_DEFINE(name, blksize, prealloc, maxalloc, dynalloc) \
   MEMPOOL_DEFINE_WITH_THROTTLE_ALIGN(name, NULL, blksize, prealloc, \
                                      maxalloc, dynalloc, 0, MM_ALIGN)
+
+#define MEMPOOL_DEFINE_WITH_ALLOC(name, blksize, prealloc, maxalloc, \
+                                  dynalloc, alloc_func, free_func) \
+  MEMPOOL_DEFINE_WITH_THROTTLE_ALIGN_ATTR(name, NULL, blksize, prealloc, \
+                                          maxalloc, dynalloc, 0, \
+                                          MM_ALIGN, alloc_func, free_func, )
 
 /* Static mempool definition related macros for bmp mode, in which:
  *   name:     The name of the static mempool
@@ -126,10 +132,11 @@
 #define MEMPOOL_DEFINE_BMP_WITH_THROTTLE_ALIGN_ATTR(name, priv, blksize, \
                                                    prealloc, maxalloc, \
                                                    dynalloc, throttle, \
-                                                   alignsize, attr) \
+                                                   alignsize, alloc_func, \
+                                                   free_func, attr) \
+  attr aligned_data(alignsize) \
   static DEFINE_PER_CPU_BSS_BMP(char, CONCATENATE(name, _buffer) \
-  [(prealloc) * MEMPOOL_REALBLOCKSIZE(blksize) + MEMPOOL_HEADER_SIZE]) \
-  aligned_data(alignsize) attr; \
+  [(prealloc) * MEMPOOL_REALBLOCKSIZE(blksize) + MEMPOOL_HEADER_SIZE]); \
   static DEFINE_PER_CPU_BMP(struct mempool_s, name) = \
     { \
       CONCATENATE(name, _buffer), \
@@ -141,8 +148,8 @@
       true, \
       priv, \
       "bmp_" STRINGIFY(name), \
-      NULL, \
-      NULL, \
+      alloc_func, \
+      free_func, \
       NULL, \
     }
 
@@ -151,7 +158,7 @@
                                               alignsize) \
   MEMPOOL_DEFINE_BMP_WITH_THROTTLE_ALIGN_ATTR(name, priv, blksize, prealloc, \
                                               maxalloc, dynalloc, throttle, \
-                                              alignsize, )
+                                              alignsize, NULL, NULL, )
 
 #define MEMPOOL_DEFINE_BMP_WITH_THROTTLE_ALIGN_SECTION(name, priv, blksize, \
                                                        prealloc, maxalloc, \
@@ -159,7 +166,8 @@
                                                        alignsize, section) \
   MEMPOOL_DEFINE_BMP_WITH_THROTTLE_ALIGN_ATTR(name, priv, blksize, prealloc, \
                                               maxalloc, dynalloc, throttle, \
-                                              alignsize, locate_data(section))
+                                              alignsize, NULL, NULL, \
+                                              locate_data(section))
 
 #define MEMPOOL_DEFINE_BMP(name, blksize, prealloc, maxalloc, dynalloc) \
   MEMPOOL_DEFINE_BMP_WITH_THROTTLE_ALIGN(name, NULL, blksize, prealloc, \
@@ -502,6 +510,26 @@ FAR void *mempool_zallocate(FAR struct mempool_s *pool,
 void mempool_release(FAR struct mempool_s *pool, FAR void *blk);
 
 /****************************************************************************
+ * Name: mempool_member
+ *
+ * Description:
+ *   Test whether 'blk' was handed out by this pool: it lies within the
+ *   initial static region or, for an expandable pool, within one of the
+ *   heap chunks recorded on expansion.  Lets a caller tell a pool block
+ *   from memory obtained elsewhere using only the pointer.
+ *
+ * Input Parameters:
+ *   pool - Address of the memory pool to be used.
+ *   blk  - The pointer to test.
+ *
+ * Returned Value:
+ *   true if 'blk' belongs to the pool, false otherwise.
+ *
+ ****************************************************************************/
+
+bool mempool_member(FAR struct mempool_s *pool, FAR void *blk);
+
+/****************************************************************************
  * Name: mempool_navail_throttled
  *
  * Description:
@@ -669,7 +697,7 @@ FAR struct mempool_multiple_s *
 mempool_multiple_init(FAR const char *name,
                       FAR const struct mm_pool_config_s *config,
                       mempool_multiple_alloc_t alloc,
-                      mempool_multiple_alloc_size_t alloc_size,
+                      mempool_multiple_alloc_size_t allocsize,
                       mempool_multiple_free_t free, FAR void *arg);
 
 /****************************************************************************

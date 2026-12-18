@@ -149,8 +149,8 @@
  * previous freenode
  */
 
-#define MM_ALLOCNODE_OVERHEAD (CONFIG_MM_NODE_GUARDSIZE + \
-                               MM_SIZEOF_ALLOCNODE - sizeof(mmsize_t))
+#define MM_ALLOCNODE_OVERHEAD ALIGN_UP(MM_SIZEOF_ALLOCNODE \
+                               - sizeof(mmsize_t), MM_ALIGN)
 
 /* Get the node size */
 
@@ -272,6 +272,7 @@ struct mm_heap_s
 
   FAR struct mm_allocnode_s *mm_heapstart[CONFIG_MM_REGIONS];
   FAR struct mm_allocnode_s *mm_heapend[CONFIG_MM_REGIONS];
+  size_t mm_regionsize[CONFIG_MM_REGIONS];
 
 #if CONFIG_MM_REGIONS > 1
   int mm_nregions;

@@ -97,10 +97,6 @@
 #define note_vprintf(drv, tag, level, ip, type, fmt, va)                                \
   ((drv)->ops->vprintf && ((drv)->ops->vprintf(drv, tag, level, ip, type, fmt, va), true))
 
-#define BUFFER_SIZE 256
-static_assert(BUFFER_SIZE >= sizeof(struct note_event_s),
-              "Buffer size too small");
-
 /****************************************************************************
  * Private Types
  ****************************************************************************/
@@ -171,10 +167,7 @@ FAR static struct note_driver_s *
 static struct note_taskname_s g_note_taskname;
 #endif
 
-#if defined(CONFIG_SCHED_INSTRUMENTATION_FILTER) || \
-    defined(CONFIG_SCHED_INSTRUMENTATION_PREEMPTION)
 static spinlock_t g_note_lock;
-#endif
 
 #if CONFIG_DRIVERS_NOTE_CLOCKID >= 0
 static clock_t g_note_perf_offset;
@@ -183,72 +176,6 @@ static clock_t g_note_perf_offset;
 /****************************************************************************
  * Private Functions
  ****************************************************************************/
-
-/****************************************************************************
- * Name: note_common
- *
- * Description:
- *   Fill in some of the common fields in the note structure.
- *
- * Input Parameters:
- *   tcb    - The TCB containing the information
- *   note   - The common note structure to use
- *   length - The total lengthof the note structure
- *   type   - The type of the note
- *
- * Returned Value:
- *   None
- *
- ****************************************************************************/
-
-static void note_common(FAR struct tcb_s *tcb,
-                        FAR struct note_common_s *note,
-                        uint8_t length, uint8_t type)
-{
-  clock_t perftime;
-
-  /* Save all of the common fields */
-
-  note->nc_length = length;
-  note->nc_type   = type;
-
-#ifdef CONFIG_DRIVERS_NOTE_CPUID
-  note->nc_cpu    = CONFIG_DRIVERS_NOTE_CPUID;
-#else
-  note->nc_cpu    = this_cpu();
-#endif
-
-  if (tcb == NULL)
-    {
-      note->nc_priority = CONFIG_INIT_PRIORITY;
-      note->nc_pid = 0;
-    }
-  else
-    {
-      note->nc_priority = tcb->sched_priority;
-      note->nc_pid = tcb->pid;
-    }
-
-  perftime = NOTE_PERF_GETTIME();
-#if CONFIG_DRIVERS_NOTE_CLOCKID >= 0
-  if (g_note_perf_offset == 0 && OSINIT_HW_READY())
-    {
-      struct timespec ts;
-      unsigned long freq;
-
-      clock_gettime(CONFIG_DRIVERS_NOTE_CLOCKID, &ts);
-      freq = perf_getfreq();
-
-      g_note_perf_offset =
-        clkcnt_delta_time2cnt(ts.tv_nsec, freq, NSEC_PER_SEC) +
-        ts.tv_sec * freq - perftime;
-    }
-
-  note->nc_systime = perftime + g_note_perf_offset;
-#else
-  note->nc_systime = perftime;
-#endif
-}
 
 /****************************************************************************
  * Name: note_isenabled
@@ -593,6 +520,71 @@ static void note_record_taskname(pid_t pid, FAR const char *name)
 /****************************************************************************
  * Public Functions
  ****************************************************************************/
+
+/****************************************************************************
+ * Name: note_common
+ *
+ * Description:
+ *   Fill in some of the common fields in the note structure.
+ *
+ * Input Parameters:
+ *   tcb    - The TCB containing the information
+ *   note   - The common note structure to use
+ *   length - The total lengthof the note structure
+ *   type   - The type of the note
+ *
+ * Returned Value:
+ *   None
+ *
+ ****************************************************************************/
+
+void note_common(FAR struct tcb_s *tcb, FAR struct note_common_s *note,
+                 uint8_t length, uint8_t type)
+{
+  clock_t perftime;
+
+  /* Save all of the common fields */
+
+  note->nc_length = length;
+  note->nc_type   = type;
+
+#ifdef CONFIG_DRIVERS_NOTE_CPUID
+  note->nc_cpu    = CONFIG_DRIVERS_NOTE_CPUID;
+#else
+  note->nc_cpu    = this_cpu();
+#endif
+
+  if (tcb == NULL)
+    {
+      note->nc_priority = CONFIG_INIT_PRIORITY;
+      note->nc_pid = 0;
+    }
+  else
+    {
+      note->nc_priority = tcb->sched_priority;
+      note->nc_pid = tcb->pid;
+    }
+
+  perftime = NOTE_PERF_GETTIME();
+#if CONFIG_DRIVERS_NOTE_CLOCKID >= 0
+  if (g_note_perf_offset == 0 && OSINIT_HW_READY())
+    {
+      struct timespec ts;
+      unsigned long freq;
+
+      clock_gettime(CONFIG_DRIVERS_NOTE_CLOCKID, &ts);
+      freq = perf_getfreq();
+
+      g_note_perf_offset =
+        clkcnt_delta_time2cnt(ts.tv_nsec, freq, NSEC_PER_SEC) +
+        ts.tv_sec * freq - perftime;
+    }
+
+  note->nc_systime = perftime + g_note_perf_offset;
+#else
+  note->nc_systime = perftime;
+#endif
+}
 
 #ifdef CONFIG_SCHED_INSTRUMENTATION
 
@@ -1349,6 +1341,11 @@ void sched_note_wdog(uint8_t event, FAR void *handler, FAR const void *arg)
   flags = enter_critical_section_notrace();
   for (driver = g_note_drivers; *driver; driver++)
     {
+      if (!note_isenabled_type(*driver, event))
+        {
+          continue;
+        }
+
       if (note_wdog(*driver, event, handler, arg))
         {
           continue;
@@ -1470,7 +1467,7 @@ size_t note_driver_event_ip(FAR struct note_driver_s *driver, uint8_t tag,
 {
   FAR struct tcb_s *tcb = running_task();
   FAR struct note_event_s *note;
-  char data[BUFFER_SIZE];
+  char data[NOTE_BUFFER_SIZE];
   unsigned int length = 0;
 
   if (note_event(driver, tag, level, ip, event, buf, len))
@@ -1513,7 +1510,7 @@ void note_driver_vprintf_ip(FAR struct note_driver_s *driver, uint8_t tag,
 {
   FAR struct tcb_s *tcb = running_task();
   FAR struct note_printf_s *note;
-  uint8_t data[BUFFER_SIZE];
+  uint8_t data[NOTE_BUFFER_SIZE];
   size_t length = 0;
 
   /* Format the note */
@@ -1676,12 +1673,16 @@ void sched_note_vprintf_ip(uint8_t tag, uint8_t level, uintptr_t ip,
 
   for (driver = g_note_drivers; *driver; driver++)
     {
+      va_list copy;
+
       if (!note_isenabled_dump(*driver, tag, level, NOTE_DUMP_PRINTF))
         {
           continue;
         }
 
-      note_driver_vprintf_ip(*driver, tag, level, ip, type, fmt, va);
+      va_copy(copy, *va);
+      note_driver_vprintf_ip(*driver, tag, level, ip, type, fmt, &copy);
+      va_end(copy);
     }
 }
 #endif /* CONFIG_SCHED_INSTRUMENTATION_DUMP */
@@ -2007,17 +2008,45 @@ FAR char *note_get_taskname(pid_t pid, FAR char *buf, size_t len)
 
 int note_driver_register(FAR struct note_driver_s *driver)
 {
+  int ret = -ENOMEM;
+  irqstate_t flags;
   int i;
 
   DEBUGASSERT(driver);
+  flags = spin_lock_irqsave_notrace(&g_note_lock);
   for (i = 0; i < CONFIG_DRIVERS_NOTE_MAX; i++)
     {
       if (g_note_drivers[i] == NULL)
         {
           g_note_drivers[i] = driver;
-          return OK;
+          ret = 0;
+          break;
         }
     }
 
-  return -ENOMEM;
+  spin_unlock_irqrestore_notrace(&g_note_lock, flags);
+  return ret;
+}
+
+/****************************************************************************
+ * Name: note_driver_unregister
+ ****************************************************************************/
+
+void note_driver_unregister(FAR struct note_driver_s *driver)
+{
+  irqstate_t flags;
+  int i;
+
+  DEBUGASSERT(driver);
+  flags = spin_lock_irqsave_notrace(&g_note_lock);
+  for (i = 0; i < CONFIG_DRIVERS_NOTE_MAX; i++)
+    {
+      if (g_note_drivers[i] == driver)
+        {
+          g_note_drivers[i] = NULL;
+          break;
+        }
+    }
+
+  spin_unlock_irqrestore_notrace(&g_note_lock, flags);
 }
