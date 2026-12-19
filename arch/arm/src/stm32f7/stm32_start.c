@@ -104,7 +104,7 @@ const uintptr_t g_idle_topstack = HEAP_BASE;
  * Private Functions
  ****************************************************************************/
 
-#ifdef CONFIG_ARMV7M_STACKCHECK
+#ifdef CONFIG_ARM_STACKCHECK
 /* we need to get r10 set before we can allow instrumentation calls */
 
 void __start(void) noinstrument_function;
@@ -134,7 +134,7 @@ static inline void stm32_tcmenable(void)
 
   /* Enabled/disabled ITCM */
 
-#ifdef CONFIG_ARMV7M_ITCM
+#ifdef CONFIG_ARCH_ITCM
   regval  = NVIC_TCMCR_EN | NVIC_TCMCR_RMW | NVIC_TCMCR_RETEN;
 #else
   regval  = getreg32(NVIC_ITCMCR);
@@ -144,7 +144,7 @@ static inline void stm32_tcmenable(void)
 
   /* Enabled/disabled DTCM */
 
-#ifdef CONFIG_ARMV7M_DTCM
+#ifdef CONFIG_ARCH_DTCM
   /* As DTCM RAM on STM32F7 does not have ECC, so do not enable
    * read-modify-write.
    */
@@ -158,7 +158,7 @@ static inline void stm32_tcmenable(void)
 
   UP_MB();
 
-#ifdef CONFIG_ARMV7M_ITCM
+#ifdef CONFIG_ARCH_ITCM
   /* Copy TCM code from flash to ITCM */
 
 #warning Missing logic
@@ -183,7 +183,7 @@ void __start(void)
   const uint32_t *src;
   uint32_t *dest;
 
-#ifdef CONFIG_ARMV7M_STACKCHECK
+#ifdef CONFIG_ARM_STACKCHECK
   /* Set the stack limit before we attempt to call any functions */
 
   __asm__ volatile("sub r10, sp, %0" : :
@@ -232,7 +232,7 @@ void __start(void)
     }
 #endif
 
-#ifdef CONFIG_ARMV7M_STACKCHECK
+#ifdef CONFIG_ARM_STACKCHECK
   arm_stack_check_init();
 #endif
 

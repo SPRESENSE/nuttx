@@ -47,6 +47,7 @@
 #include <nuttx/sched.h>
 #include <nuttx/signal.h>
 #include <nuttx/kmalloc.h>
+#include <nuttx/mm/mempool.h>
 #include <nuttx/fs/fs.h>
 #include <nuttx/fs/procfs.h>
 
@@ -379,8 +380,80 @@ struct procfs_level1_s
 };
 
 /****************************************************************************
+ * Private Data
+ ****************************************************************************/
+
+#if CONFIG_FS_PROCFS_PREALLOC_LEVEL0 > 0
+
+#define PROCFS_LEVEL0_BLKSIZE \
+    (sizeof(struct procfs_level0_s) + \
+     sizeof(pid_t) * CONFIG_FS_PROCFS_LEVEL0_MAX_PIDS)
+
+/* Static mempool: prealloc slots, no dynamic expansion, per-CPU on BMP.
+ * Requests that cannot be served fall back to the heap.
+ */
+
+MEMPOOL_DEFINE_BMP_WITH_ALLOC(g_procfs_level0_pool,
+                              PROCFS_LEVEL0_BLKSIZE,
+                              CONFIG_FS_PROCFS_PREALLOC_LEVEL0,
+                              CONFIG_FS_PROCFS_PREALLOC_LEVEL0,
+                              0, NULL, NULL);
+#define g_procfs_level0_pool this_cpu_var_bmp(g_procfs_level0_pool)
+
+#endif /* CONFIG_FS_PROCFS_PREALLOC_LEVEL0 > 0 */
+
+/****************************************************************************
  * Private Functions
  ****************************************************************************/
+
+/****************************************************************************
+ * Name: procfs_level0_alloc
+ *
+ * Description:
+ *   Allocate a zeroed level0 directory structure that can hold num PIDs.
+ *   Use the pre-allocated pool when the request fits and a slot is free,
+ *   otherwise fall back to the heap.
+ *
+ ****************************************************************************/
+
+static FAR struct procfs_level0_s *procfs_level0_alloc(size_t num)
+{
+#if CONFIG_FS_PROCFS_PREALLOC_LEVEL0 > 0
+  FAR struct procfs_level0_s *level0;
+
+  if (num <= CONFIG_FS_PROCFS_LEVEL0_MAX_PIDS)
+    {
+      level0 = mempool_tryallocate(&g_procfs_level0_pool);
+      if (level0 != NULL)
+        {
+          memset(level0, 0, PROCFS_LEVEL0_BLKSIZE);
+          return level0;
+        }
+    }
+
+  fwarn("WARNING: level0 falls back to heap, num=%zu\n", num);
+#endif
+
+  return fs_heap_zalloc(sizeof(struct procfs_level0_s) +
+                        sizeof(pid_t) * num);
+}
+
+/****************************************************************************
+ * Name: procfs_level0_free
+ ****************************************************************************/
+
+static void procfs_level0_free(FAR struct procfs_level0_s *level0)
+{
+#if CONFIG_FS_PROCFS_PREALLOC_LEVEL0 > 0
+  if (mempool_member(&g_procfs_level0_pool, level0))
+    {
+      mempool_release(&g_procfs_level0_pool, level0);
+      return;
+    }
+#endif
+
+  fs_heap_free(level0);
+}
 
 #ifndef CONFIG_FS_PROCFS_EXCLUDE_PROCESS
 
@@ -784,8 +857,7 @@ static int procfs_opendir(FAR struct inode *mountpt, FAR const char *relpath,
       num = g_npidhash;
 #endif
 
-      level0 = (FAR struct procfs_level0_s *)
-      fs_heap_zalloc(sizeof(struct procfs_level0_s) + sizeof(pid_t) * num);
+      level0 = procfs_level0_alloc(num);
       if (!level0)
         {
           ferr("ERROR: Failed to allocate the level0 directory structure\n");
@@ -930,6 +1002,10 @@ static int procfs_closedir(FAR struct inode *mountpt,
       dirpriv->procfsentry->ops->closedir != NULL)
     {
       ret = dirpriv->procfsentry->ops->closedir(dir);
+    }
+  else if (dirpriv->level == 0)
+    {
+      procfs_level0_free((FAR struct procfs_level0_s *)dir);
     }
   else
     {

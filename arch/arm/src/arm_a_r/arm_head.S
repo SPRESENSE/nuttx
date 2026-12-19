@@ -32,6 +32,11 @@
 #include "sctlr.h"
 #include "arm_internal.h"
 
+#ifdef CONFIG_ARM_BUSY_WAIT
+#  include "mpcore.h"
+#  include "gic.h"
+#endif
+
 #ifdef CONFIG_ARCH_HAVE_MMU
 #  include "mmu.h"
 #  include "chip.h"
@@ -42,6 +47,7 @@
 #  endif
 #else
 #  include "cp15_cacheops.h"
+#  include "chip.h"
 #endif
 
 #if __ARM_ARCH < 7
@@ -258,16 +264,23 @@ __start:
 	beq		__cpu0_start
 
 #ifdef CONFIG_ARM_BUSY_WAIT
-	ldr		r2, =CONFIG_ARM_BUSY_WAIT_FLAG_ADDR
+
+	/* Wait until the boot SGI is pending on this CPU; the pending state is
+	 * kept per CPU, so a release signalled earlier is still observed here.
+	 */
+
+	cpsid		if
+	ldr		r2, =(CHIP_MPCORE_VBASE + MPCORE_ICD_OFFSET)
 1:
-	ldr		r1, [r2, #0]
-	cmp		r1, #0
+	yield				/* Let single-threaded TCG run other vCPUs */
+	ldr		r1, [r2, #0x200]
+	tst		r1, #(1 << GIC_CPU_CALL)
 	beq		1b
-#else
-	wfe
+
+	mov		r1, #0xff
+	strb		r1, [r2, #(0xf10 + GIC_CPU_CALL)]
 #endif
 
-	cpsid		if			/* Disable IRQs and FIQs */
 	mov		fp, #0			/* Clear frame pointer */
 	ldr		r1, =cpu1_start
 	ldr		r1, [r1]
@@ -921,8 +934,7 @@ __cpu0_start:
 	.type	.Lvstart, %function
 
 .Lvstart:
-
-#ifdef CONFIG_ARCH_TRUSTZONE_SECURE
+#if defined(CONFIG_ARCH_TRUSTZONE_SECURE) && !defined(CONFIG_ARM_HAVE_EL3_MONITOR)
 	/* Perform init the secure monitor runtime. As the following arm_boot may
 	 * using smc to perform psci related func, so the secure monitor init
 	 * procedure should be placed before arm_boot
@@ -931,20 +943,29 @@ __cpu0_start:
 	bl		arm_sm_init
 #endif
 
+	/* Initialize FIQ mode stack pointer (sp_fiq) so that the FIQ handler
+	 * does not need to reload it on every entry.  sp_fiq is banked and
+	 * will not be modified by code running in other modes.
+	 *
+	 * UP: use g_fiqstacktop directly (single shared FIQ stack).
+	 * SMP: use the per-CPU setfiqstack macro from chip.h.
+	 */
+
+#if defined(CONFIG_ARCH_HIPRI_INTERRUPT) && CONFIG_ARCH_INTERRUPTSTACK > 7
+	cps		#PSR_MODE_FIQ
+#  ifdef CONFIG_UP
+	ldr		sp, =g_fiqstacktop
+#  else
+	setfiqstack	r0, r1
+#  endif
+	cps		#PSR_MODE_SYS
+#endif
+
 	/* Perform early C-level, platform-specific initialization.  Logic
 	 * within arm_boot() must configure SDRAM and call arm_data_initialize().
 	 */
 
 	bl		arm_boot
-
-	/* finish busy wait */
-
-#ifdef CONFIG_ARM_BUSY_WAIT
-	ldr		r0, =CONFIG_ARM_BUSY_WAIT_FLAG_ADDR
-	mov		r1, #1
-	str		r1, [r0]
-	dsb		sy
-#endif
 
 	/* Finally branch to the OS entry point */
 

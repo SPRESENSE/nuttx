@@ -39,6 +39,8 @@
 #include <nuttx/kmalloc.h>
 #include <nuttx/circbuf.h>
 #include <nuttx/crc32.h>
+#include <nuttx/list.h>
+#include <nuttx/nuttx.h>
 #include <nuttx/rpmsg/rpmsg.h>
 #include <nuttx/mutex.h>
 #include <nuttx/percpu.h>
@@ -59,9 +61,8 @@
  * Pre-processor Definitions
  ****************************************************************************/
 
-#define RPMSG_SOCKET_CMD_SYNC           1
-#define RPMSG_SOCKET_CMD_DATA           2
-#define RPMSG_SOCKET_CMD_SHUTDOWN       3
+#define RPMSG_SOCKET_CMD_DATA           1
+#define RPMSG_SOCKET_CMD_SHUTDOWN       2
 #define RPMSG_SOCKET_NAME_PREFIX        "s:"
 #define RPMSG_SOCKET_NAME_PREFIX_LEN    2
 #define RPMSG_SOCKET_NAME_LEN           10
@@ -70,9 +71,13 @@
  * Private Types
  ****************************************************************************/
 
-begin_packed_struct struct rpmsg_socket_sync_s
+/* Handshake carried by the name service extra data.  Both NS_CREATE and
+ * NS_CREATE_ACK carry it, so a connection is usable once the bind / bound
+ * callback returns.
+ */
+
+begin_packed_struct struct rpmsg_socket_extra_s
 {
-  uint32_t                       cmd;
   uint32_t                       size;
   uint32_t                       pid;
   uint32_t                       uid;
@@ -107,6 +112,12 @@ struct rpmsg_socket_conn_s
 
   struct sockaddr_rpmsg          rpaddr;
   char                           nameid[RPMSG_SOCKET_NAME_LEN];
+
+  /* crefs says when to tear the connection down.  What keeps the conn in
+   * memory is counted by the endpoint inside it: the descriptors, the
+   * rpmsg device, and a listener queue holding a child.
+   */
+
   uint16_t                       crefs;
   uint32_t                       how;
 
@@ -123,24 +134,20 @@ struct rpmsg_socket_conn_s
   uint32_t                       recvlen;
   FAR struct circbuf_s           recvbuf;
 
-  FAR struct rpmsg_socket_conn_s *server;
-  FAR struct rpmsg_socket_conn_s *next;
-
-  /* Connections that have been created by rpmsg_socket_ns_bind() but have
-   * not yet sent their SYNC message, so are not on the accept queue yet.
-   * The listening socket owns this list so that it can detach them if it
-   * is closed first.  Only valid on a listening socket (backlog > 0).
+  /* A child is linked by node into the ready queue of its listener,
+   * where it waits for accept().
    */
 
-  FAR struct rpmsg_socket_conn_s *pendlist;
-  FAR struct rpmsg_socket_conn_s *pendnext;
+  struct list_node               node;
+  struct list_node               ready;
 
   /* Entry in g_rpmsg_socket_server while the socket is listening */
 
   struct dq_entry_s              snode;
 
   /* server listen-scoket listening: backlog > 0;
-   * others: backlog = 0;
+   * others: backlog = 0, which close() also restores so that a name
+   * service bind outliving it finds no room and gives up;
    * pending is current number of pending connections;
    */
 
@@ -173,14 +180,9 @@ struct rpmsg_socket_conn_s
  * Private Function Prototypes
  ****************************************************************************/
 
+static void       rpmsg_socket_ept_release(FAR struct rpmsg_endpoint *ept);
 static int        rpmsg_socket_setup(FAR struct socket *psock);
 static sockcaps_t rpmsg_socket_sockcaps(FAR struct socket *psock);
-static void       rpmsg_socket_pend_add(
-                    FAR struct rpmsg_socket_conn_s *server,
-                    FAR struct rpmsg_socket_conn_s *conn);
-static bool       rpmsg_socket_pend_remove(
-                    FAR struct rpmsg_socket_conn_s *server,
-                    FAR struct rpmsg_socket_conn_s *conn);
 static void       rpmsg_socket_addref(FAR struct socket *psock);
 static int        rpmsg_socket_bind(FAR struct socket *psock,
                                     FAR const struct sockaddr *addr,
@@ -324,6 +326,16 @@ static FAR struct rpmsg_socket_conn_s *rpmsg_socket_alloc(void)
   nxsem_init(&conn->sendsem, 0, 0);
   nxsem_init(&conn->recvsem, 0, 0);
 
+  list_initialize(&conn->ready);
+
+  /* Held by the builder.  A conn must be releasable before it reaches
+   * rpmsg_create_ept(), which a listener never does.
+   */
+
+  rpmsg_ept_incref(&conn->ept);
+  conn->ept.priv = conn;
+  conn->ept.release_cb = rpmsg_socket_ept_release;
+
   conn->recvsize = CONFIG_NET_RPMSG_RXBUF_SIZE;
   conn->crefs = 1;
   conn->priority = CONFIG_NET_RPMSG_EPT_PRIORITY;
@@ -339,6 +351,37 @@ static void rpmsg_socket_free(FAR struct rpmsg_socket_conn_s *conn)
   conn_uninit(&conn->sconn);
 
   kmm_free(conn);
+}
+
+/****************************************************************************
+ * Name: rpmsg_socket_remove_child
+ *
+ * Description:
+ *   Take the child at the head of a listener's ready queue off it, and
+ *   return it, or NULL once the queue is empty.  Leaving the queue means
+ *   giving up the backlog slot that went with it, so that the two stay in
+ *   step wherever a child comes off.  The reference the queue held is left
+ *   to the caller.  The listener's lock may not be held on the way in.
+ *
+ ****************************************************************************/
+
+static FAR struct rpmsg_socket_conn_s *
+rpmsg_socket_remove_child(FAR struct rpmsg_socket_conn_s *server,
+                          FAR struct list_node *queue)
+{
+  FAR struct rpmsg_socket_conn_s *child;
+  irqstate_t flags;
+
+  flags = spin_lock_irqsave(&server->recvlock);
+  child = list_remove_head_type(queue, struct rpmsg_socket_conn_s, node);
+  if (child != NULL)
+    {
+      server->pending--;
+    }
+
+  spin_unlock_irqrestore(&server->recvlock, flags);
+
+  return child;
 }
 
 static int rpmsg_socket_wakeup(FAR struct rpmsg_socket_conn_s *conn)
@@ -412,82 +455,28 @@ static int rpmsg_socket_ept_cb(FAR struct rpmsg_endpoint *ept,
                                FAR void *priv)
 {
   FAR struct rpmsg_socket_conn_s *conn = ept->priv;
-  FAR struct rpmsg_socket_sync_s *head = data;
-  FAR struct rpmsg_socket_conn_s *server;
+  FAR struct rpmsg_socket_data_s *head = data;
   irqstate_t flags;
 
-  if (head->cmd == RPMSG_SOCKET_CMD_SYNC)
-    {
-      flags = spin_lock_irqsave_nopreempt(&conn->sendlock);
-      conn->sendsize = head->size;
-      conn->cred.pid = head->pid;
-      conn->cred.uid = head->uid;
-      conn->cred.gid = head->gid;
-
-      conn->sconn.s_flags &= ~_SF_CONNECTING;
-      conn->sconn.s_flags |= _SF_CONNECTED;
-      _SO_CONN_SETERRNO(conn, OK);
-
-      /* SYNC means the peer (re)established the connection.  Clear any
-       * stale unbind flag left by a previous NS_DESTROY so that connect()
-       * does not wrongly fail.
-       */
-
-      atomic_set_release(&conn->unbind, 0);
-      rpmsg_socket_post(&conn->sendsem);
-      rpmsg_socket_poll_notify(conn, POLLOUT);
-      spin_unlock_irqrestore_nopreempt(&conn->sendlock, flags);
-
-      /* Accept new connection and complete the final handshake.
-       *
-       * conn->server is only valid while the listening socket still owns
-       * this connection on its pending list.  Take recvlock and re-check
-       * that we are still on that list: if the listener was closed (or the
-       * remote unbound) in the meantime it has already detached us and
-       * conn->server is NULL.
-       */
-
-      flags = spin_lock_irqsave_nopreempt(&conn->recvlock);
-      server = conn->server;
-      spin_unlock_irqrestore_nopreempt(&conn->recvlock, flags);
-
-      if (server != NULL)
-        {
-          FAR struct rpmsg_socket_conn_s *tmp;
-
-          flags = spin_lock_irqsave_nopreempt(&server->recvlock);
-          if (!rpmsg_socket_pend_remove(server, conn))
-            {
-              /* Already detached by the listener. */
-
-              spin_unlock_irqrestore_nopreempt(&server->recvlock, flags);
-              return 0;
-            }
-
-          for (tmp = server; tmp->next; tmp = tmp->next);
-          tmp->next = conn;
-          rpmsg_socket_post(&server->recvsem);
-          rpmsg_socket_poll_notify(server, POLLIN);
-          spin_unlock_irqrestore_nopreempt(&server->recvlock, flags);
-
-          /* The listener no longer owns this connection, so drop the back
-           * pointer:  the listening socket may be closed and freed at any
-           * time from now on, and rpmsg_socket_ns_unbind() must not take
-           * its recvlock afterwards.
-           */
-
-          flags = spin_lock_irqsave_nopreempt(&conn->recvlock);
-          conn->server = NULL;
-          spin_unlock_irqrestore_nopreempt(&conn->recvlock, flags);
-        }
-    }
-  else if (head->cmd == RPMSG_SOCKET_CMD_DATA)
+  if (head->cmd == RPMSG_SOCKET_CMD_DATA)
     {
       FAR struct rpmsg_socket_data_s *msg = data;
       FAR uint8_t *buf = msg->data;
 
       flags = spin_lock_irqsave_nopreempt(&conn->sendlock);
-      conn->ackpos = msg->pos;
+
+      /* msg->pos is read before the payload is copied and sent, so an
+       * explicit ack sent meanwhile may arrive first.  pos is a
+       * cumulative ack, so an older one carries nothing new: only move
+       * ackpos forward.  An ack past sendpos cannot come from that race.
+       */
+
+      DEBUGASSERT((int32_t)(conn->sendpos - msg->pos) >= 0);
+      if ((int32_t)(msg->pos - conn->ackpos) > 0)
+        {
+          conn->ackpos = msg->pos;
+        }
+
       if (rpmsg_socket_get_space(conn) > 0)
         {
           rpmsg_socket_post(&conn->sendsem);
@@ -595,114 +584,70 @@ static inline void rpmsg_socket_destroy_ept(
 }
 
 /****************************************************************************
- * Name: rpmsg_socket_pend_add
+ * Name: rpmsg_socket_get_extra
  *
  * Description:
- *   Track a connection that is waiting for its SYNC message on the
- *   listening socket, so that the listener can detach it if it is closed
- *   before the SYNC arrives.
- *
- * Assumptions:
- *   server->recvlock is held by the caller.
+ *   Provide the handshake announced with NS_CREATE / NS_CREATE_ACK.  Runs
+ *   from rpmsg_create_ept(), so recvbuf has to be sized first.
  *
  ****************************************************************************/
 
-static void rpmsg_socket_pend_add(FAR struct rpmsg_socket_conn_s *server,
-                                  FAR struct rpmsg_socket_conn_s *conn)
+static size_t rpmsg_socket_get_extra(FAR struct rpmsg_endpoint *ept,
+                                     FAR void *extra)
 {
-  conn->pendnext   = server->pendlist;
-  server->pendlist = conn;
+  FAR struct rpmsg_socket_conn_s *conn = ept->priv;
+  FAR struct rpmsg_socket_extra_s *msg = extra;
+
+  msg->size = circbuf_size(&conn->recvbuf);
+  msg->pid  = nxsched_getpid();
+  msg->uid  = getuid();
+  msg->gid  = getgid();
+
+  return sizeof(*msg);
 }
 
 /****************************************************************************
- * Name: rpmsg_socket_pend_remove
+ * Name: rpmsg_socket_ns_bound
  *
  * Description:
- *   Take a connection off the listening socket's waiting-for-SYNC list.
- *   Returns true if it was found, i.e. if the listener had not already
- *   detached it.
- *
- * Assumptions:
- *   server->recvlock is held by the caller.
+ *   Take the peer's handshake, announced with NS_CREATE / NS_CREATE_ACK,
+ *   and mark the connection established.  Both sides always announce it,
+ *   so the payload is expected to be there.
  *
  ****************************************************************************/
 
-static bool rpmsg_socket_pend_remove(FAR struct rpmsg_socket_conn_s *server,
-                                     FAR struct rpmsg_socket_conn_s *conn)
-{
-  FAR struct rpmsg_socket_conn_s **pp;
-
-  for (pp = &server->pendlist; *pp != NULL; pp = &(*pp)->pendnext)
-    {
-      if (*pp == conn)
-        {
-          *pp = conn->pendnext;
-          conn->pendnext = NULL;
-          return true;
-        }
-    }
-
-  return false;
-}
-
-static void rpmsg_socket_ns_bound(struct rpmsg_endpoint *ept)
+static void rpmsg_socket_ns_bound(FAR struct rpmsg_endpoint *ept,
+                                  FAR const void *extra, size_t len)
 {
   FAR struct rpmsg_socket_conn_s *conn = ept->priv;
-  FAR struct rpmsg_socket_sync_s *msg;
-  uint32_t len = sizeof(*msg);
+  FAR const struct rpmsg_socket_extra_s *msg = extra;
   irqstate_t flags;
 
-  if (!ept->rdev)
-    {
-      return;
-    }
+  DEBUGASSERT(extra != NULL && len == sizeof(*msg));
 
-  /* Reserve the tx buffer without holding recvlock, since it may block
-   * waiting for a free vring buffer.
-   */
+  flags = spin_lock_irqsave_nopreempt(&conn->sendlock);
 
-  msg = rpmsg_get_tx_payload_buffer(ept, &len, true);
-  if (msg == NULL)
-    {
-      return;
-    }
+  conn->sendsize = msg->size;
+  conn->cred.pid = msg->pid;
+  conn->cred.uid = msg->uid;
+  conn->cred.gid = msg->gid;
 
-  DEBUGASSERT(len >= sizeof(*msg));
+  conn->sconn.s_flags &= ~_SF_CONNECTING;
+  conn->sconn.s_flags |= _SF_CONNECTED;
+  _SO_CONN_SETERRNO(conn, OK);
 
-  msg->cmd = RPMSG_SOCKET_CMD_SYNC;
-  msg->pid = nxsched_getpid();
-  msg->uid = getuid();
-  msg->gid = getgid();
+  /* Clear a stale unbind flag left by a previous NS_DESTROY */
 
-  flags = spin_lock_irqsave(&conn->recvlock);
+  atomic_set_release(&conn->unbind, 0);
 
-  /* This runs in the rx callback context, where a blocking rpmsg_send()
-   * on an endpoint unregistered meanwhile would wait the whole
-   * RPMSG_TICK_COUNT and stall every inbound message.
-   *
-   * conn->unbind is not checked:  a stale flag left by an earlier
-   * NS_DESTROY is cleared only when a SYNC is received, so bailing out on
-   * it would leave a reconnecting peer without our recvbuf size.
-   */
-
-  if (!is_rpmsg_ept_ready(ept))
-    {
-      spin_unlock_irqrestore(&conn->recvlock, flags);
-      rpmsg_release_tx_buffer(ept, msg);
-      return;
-    }
-
-  msg->size = circbuf_size(&conn->recvbuf);
-  rpmsg_send_offchannel_nocopy(ept, ept->addr, ept->dest_addr,
-                               msg, sizeof(*msg));
-
-  spin_unlock_irqrestore(&conn->recvlock, flags);
+  rpmsg_socket_post(&conn->sendsem);
+  rpmsg_socket_poll_notify(conn, POLLOUT);
+  spin_unlock_irqrestore_nopreempt(&conn->sendlock, flags);
 }
 
 static void rpmsg_socket_ns_unbind(FAR struct rpmsg_endpoint *ept)
 {
   FAR struct rpmsg_socket_conn_s *conn = ept->priv;
-  FAR struct rpmsg_socket_conn_s *server;
   irqstate_t flags;
 
   /* A non-blocking connect learns the result from SO_ERROR once polled,
@@ -719,60 +664,19 @@ static void rpmsg_socket_ns_unbind(FAR struct rpmsg_endpoint *ept)
   spin_unlock_irqrestore_nopreempt(&conn->sendlock, flags);
 
   flags = spin_lock_irqsave_nopreempt(&conn->recvlock);
-  server = conn->server;
-  conn->server = NULL;
   atomic_set_release(&conn->unbind, 1);
   rpmsg_socket_post(&conn->sendsem);
   rpmsg_socket_post(&conn->recvsem);
   rpmsg_socket_poll_notify(conn, POLLIN | POLLOUT | POLLHUP | POLLERR);
 
   spin_unlock_irqrestore_nopreempt(&conn->recvlock, flags);
-
-  /* If the remote unbound before sending its SYNC, this connection is
-   * still owned by the listener and will never be accepted.  Release its
-   * backlog slot and drop it.
-   */
-
-  if (server != NULL)
-    {
-      flags = spin_lock_irqsave_nopreempt(&server->recvlock);
-      if (rpmsg_socket_pend_remove(server, conn))
-        {
-          server->pending--;
-          spin_unlock_irqrestore_nopreempt(&server->recvlock, flags);
-
-          /* conn->ept is still registered:  openamp drops its reference
-           * after this callback returns, and release_cb then frees the
-           * connection.  Clear crefs so that it actually does, and do not
-           * free here.
-           */
-
-          conn->crefs = 0;
-          rpmsg_destroy_ept(&conn->ept);
-          return;
-        }
-
-      spin_unlock_irqrestore_nopreempt(&server->recvlock, flags);
-    }
 }
 
 static void rpmsg_socket_ept_release(FAR struct rpmsg_endpoint *ept)
 {
-  FAR struct rpmsg_socket_conn_s *conn = ept->priv;
+  /* Nothing needs the conn any more */
 
-  /* Detach the ept from its rpmsg device: the conn may outlive the device
-   * when a file descriptor is still open, and a stale rdev would keep all
-   * the "if (conn->ept.rdev)" guards passing on freed memory.
-   */
-
-  ept->rdev = NULL;
-
-  /* Release conn only when close is called */
-
-  if (!conn->crefs)
-    {
-      rpmsg_socket_free(conn);
-    }
+  rpmsg_socket_free(container_of(ept, struct rpmsg_socket_conn_s, ept));
 }
 
 static void rpmsg_socket_format_name(FAR struct rpmsg_socket_conn_s *conn,
@@ -808,9 +712,8 @@ static void rpmsg_socket_device_created(FAR struct rpmsg_device *rdev,
 
   if (strcmp(conn->rpaddr.rp_cpu, rpmsg_get_cpuname(rdev)) == 0)
     {
-      conn->ept.priv = conn;
-      conn->ept.ns_bound_cb = rpmsg_socket_ns_bound;
-      conn->ept.release_cb = rpmsg_socket_ept_release;
+      conn->ept.ns_bound_extra_cb = rpmsg_socket_ns_bound;
+      conn->ept.ns_get_extra_cb = rpmsg_socket_get_extra;
       rpmsg_socket_format_name(conn, namebuf);
 
       rpmsg_set_priority(&conn->ept, conn->priority);
@@ -867,6 +770,9 @@ rpmsg_socket_find_server(FAR struct rpmsg_device *rdev,
           continue;
         }
 
+      /* Hold it: close() may run while the child is being built */
+
+      rpmsg_ept_incref(&server->ept);
       return server;
     }
 
@@ -890,7 +796,8 @@ static void rpmsg_socket_ns_destroy(FAR struct rpmsg_device *rdev,
 
 static void rpmsg_socket_ns_accept(FAR struct rpmsg_socket_conn_s *server,
                                    FAR struct rpmsg_device *rdev,
-                                   FAR const char *name, uint32_t dest)
+                                   FAR const char *name, uint32_t dest,
+                                   FAR const void *extra, size_t extra_len)
 {
   FAR struct rpmsg_socket_conn_s *new;
   irqstate_t flags;
@@ -899,20 +806,27 @@ static void rpmsg_socket_ns_accept(FAR struct rpmsg_socket_conn_s *server,
   new = rpmsg_socket_alloc();
   if (!new)
     {
+      rpmsg_ept_decref(&server->ept);
       return;
     }
 
   ret = circbuf_resize(&new->recvbuf, server->recvsize);
   if (ret < 0)
     {
-      rpmsg_socket_free(new);
+      rpmsg_ept_decref(&new->ept);
+      rpmsg_ept_decref(&server->ept);
       return;
     }
 
-  new->server   = server;
   new->priority = server->priority;
-  new->ept.priv = new;
-  new->ept.release_cb = rpmsg_socket_ept_release;
+
+  ret = rpmsg_set_priority(&new->ept, server->priority);
+  if (ret < 0)
+    {
+      rpmsg_ept_decref(&new->ept);
+      rpmsg_ept_decref(&server->ept);
+      return;
+    }
 
   new->rpaddr.rp_family = AF_RPMSG;
   strlcpy(new->rpaddr.rp_cpu, rpmsg_get_cpuname(rdev),
@@ -920,86 +834,80 @@ static void rpmsg_socket_ns_accept(FAR struct rpmsg_socket_conn_s *server,
   strlcpy(new->rpaddr.rp_name, name + RPMSG_SOCKET_NAME_PREFIX_LEN,
           sizeof(new->rpaddr.rp_name));
 
-  /* Take the backlog slot and join the listener's pending list before the
-   * endpoint exists.  rpmsg_create_ept() sends the NS ack, after which the
-   * remote may answer with its SYNC at once;  the handler must already be
-   * able to find this connection on the list.
+  /* Reserve a backlog slot before acknowledging the announcement.  close()
+   * zeroes the backlog, so a closed listener rejects here as well.
    */
 
   flags = spin_lock_irqsave(&server->recvlock);
   if (server->pending >= server->backlog)
     {
-      /* Reject the connection.  The endpoint has to be created even so:
-       * destroying it is what sends NS_DESTROY to the client, which is how
-       * the client learns the connection was refused.  Without it connect()
-       * would block until its send timeout expires.  Drop the back pointer
-       * first, this connection never joins the listener's pending list.
-       */
+      /* Reject the connection by sending NS_DESTROY to the client */
 
       nerr("Reject the connection from %s (ept:%s), max listen %d\n",
            rpmsg_get_cpuname(rdev), name, server->backlog);
       spin_unlock_irqrestore(&server->recvlock, flags);
-
-      new->server = NULL;
-      if (rpmsg_create_ept(&new->ept, rdev, name, RPMSG_ADDR_ANY, dest,
-                           rpmsg_socket_ept_cb,
-                           rpmsg_socket_ns_unbind) >= 0)
-        {
-          rpmsg_destroy_ept(&new->ept);
-        }
-
-      rpmsg_socket_free(new);
+      rpmsg_socket_ns_destroy(rdev, name, dest);
+      rpmsg_ept_decref(&new->ept);
+      rpmsg_ept_decref(&server->ept);
       return;
     }
 
-  /* The slot is released by accept(), by rpmsg_socket_ns_unbind() or when
-   * the listening socket is closed.
-   */
-
   server->pending++;
-  rpmsg_socket_pend_add(server, new);
   spin_unlock_irqrestore(&server->recvlock, flags);
 
-  /* The accepted connection inherits the listener's priority, so that
-   * getsockopt(SO_PRIORITY) on it reports the priority actually in use.
-   */
-
-  ret = rpmsg_set_priority(&new->ept, new->priority);
-  if (ret < 0)
-    {
-      goto errout_with_pending;
-    }
-
+  new->ept.ns_get_extra_cb = rpmsg_socket_get_extra;
   ret = rpmsg_create_ept(&new->ept, rdev, name,
                          RPMSG_ADDR_ANY, dest,
                          rpmsg_socket_ept_cb, rpmsg_socket_ns_unbind);
   if (ret < 0)
     {
-      goto errout_with_pending;
+      flags = spin_lock_irqsave(&server->recvlock);
+      server->pending--;
+      spin_unlock_irqrestore(&server->recvlock, flags);
+      rpmsg_ept_decref(&new->ept);
+      rpmsg_ept_decref(&server->ept);
+      return;
     }
 
-  rpmsg_socket_ns_bound(&new->ept);
-  return;
-
-errout_with_pending:
-
-  /* The endpoint was never created, so nothing will call release_cb.
-   * Give the backlog slot back and drop the connection.
+  /* The peer handshake came with the announcement, so the connection is
+   * established before it goes on the queue below: accept() has no half
+   * connected state to hand out.
    */
 
-  flags = spin_lock_irqsave(&server->recvlock);
-  if (rpmsg_socket_pend_remove(server, new))
+  rpmsg_socket_ns_bound(&new->ept, extra, extra_len);
+
+  /* Hand the connection over to accept().  The queue needs a reference:
+   * the child has no descriptor until then.
+   */
+
+  flags = spin_lock_irqsave_nopreempt(&server->recvlock);
+  if (server->backlog == 0)
     {
+      /* close() zeroed the backlog and drained the queue */
+
       server->pending--;
+      spin_unlock_irqrestore_nopreempt(&server->recvlock, flags);
+      rpmsg_socket_destroy_ept(new);
+      rpmsg_ept_decref(&new->ept);
+      rpmsg_ept_decref(&server->ept);
+      return;
     }
 
-  spin_unlock_irqrestore(&server->recvlock, flags);
-  rpmsg_socket_free(new);
+  rpmsg_ept_incref(&new->ept);
+  list_add_tail(&server->ready, &new->node);
+  rpmsg_socket_post(&server->recvsem);
+  rpmsg_socket_post(&server->sendsem);
+  rpmsg_socket_poll_notify(server, POLLIN | POLLOUT);
+  spin_unlock_irqrestore_nopreempt(&server->recvlock, flags);
+
+  rpmsg_ept_decref(&new->ept);
+  rpmsg_ept_decref(&server->ept);
 }
 
 static void rpmsg_socket_ns_bind(FAR struct rpmsg_device *rdev,
                                  FAR void *priv, FAR const char *name,
-                                 uint32_t dest)
+                                 uint32_t dest, FAR const void *extra,
+                                 size_t extra_len)
 {
   FAR struct rpmsg_socket_conn_s *server;
 
@@ -1007,7 +915,7 @@ static void rpmsg_socket_ns_bind(FAR struct rpmsg_device *rdev,
   server = rpmsg_socket_find_server(rdev, name);
   if (server != NULL)
     {
-      rpmsg_socket_ns_accept(server, rdev, name, dest);
+      rpmsg_socket_ns_accept(server, rdev, name, dest, extra, extra_len);
     }
   else
     {
@@ -1233,23 +1141,13 @@ static int rpmsg_socket_accept(FAR struct socket *psock,
 
   while (1)
     {
-      FAR struct rpmsg_socket_conn_s *conn = NULL;
-      irqstate_t iflags;
+      FAR struct rpmsg_socket_conn_s *conn;
 
-      iflags = spin_lock_irqsave(&server->recvlock);
-
-      if (server->next)
-        {
-          conn = server->next;
-          server->next = conn->next;
-          conn->next = NULL;
-          server->pending--;
-        }
-
-      spin_unlock_irqrestore(&server->recvlock, iflags);
-
+      conn = rpmsg_socket_remove_child(server, &server->ready);
       if (conn && conn->sendsize > 0)
         {
+          /* The queue's reference becomes the descriptor's */
+
           newsock->s_domain = psock->s_domain;
           newsock->s_sockif = psock->s_sockif;
           newsock->s_type   = SOCK_STREAM;
@@ -1316,7 +1214,7 @@ static int rpmsg_socket_poll(FAR struct socket *psock,
       if (_SS_ISLISTENING(conn->sconn.s_flags))
         {
           flags = spin_lock_irqsave(&conn->recvlock);
-          if (conn->next)
+          if (!list_is_empty(&conn->ready))
             {
               eventset |= POLLIN;
             }
@@ -1808,56 +1706,33 @@ static int rpmsg_socket_close(FAR struct socket *psock)
   if (conn->backlog > 0)
     {
       FAR struct rpmsg_socket_conn_s *child;
-      FAR struct rpmsg_socket_conn_s *pend;
       irqstate_t flags;
 
       nxmutex_lock(&g_rpmsg_socket_lock);
       dq_rem(&conn->snode, &g_rpmsg_socket_server);
       nxmutex_unlock(&g_rpmsg_socket_lock);
 
-      /* Detach any connection still waiting for its SYNC: they hold a
-       * pointer to this listening socket which is about to be freed.
+      /* Zero the backlog so that a name service bind in progress finds no
+       * room left and tears its child down itself, rather than queueing it
+       * here after the drain below.
        */
 
       flags = spin_lock_irqsave(&conn->recvlock);
-      while ((pend = conn->pendlist) != NULL)
-        {
-          conn->pendlist = pend->pendnext;
-          pend->pendnext = NULL;
-          conn->pending--;
-
-          spin_lock(&pend->recvlock);
-          pend->server = NULL;
-          spin_unlock(&pend->recvlock);
-
-          spin_unlock_irqrestore(&conn->recvlock, flags);
-
-          /* A pending connection still holds the reference taken by
-           * rpmsg_socket_alloc(), so clear it before destroying the
-           * endpoint;  otherwise release_cb will not free it.
-           */
-
-          pend->crefs = 0;
-          rpmsg_socket_destroy_ept(pend);
-          flags = spin_lock_irqsave(&conn->recvlock);
-        }
-
-      /* Drop the connections that completed the handshake but were never
-       * accepted.  Nothing else refers to them.
-       */
-
-      child = conn->next;
-      conn->next = NULL;
+      conn->backlog = 0;
       spin_unlock_irqrestore(&conn->recvlock, flags);
 
-      while (child != NULL)
-        {
-          FAR struct rpmsg_socket_conn_s *next = child->next;
+      /* Drain the children waiting for accept() */
 
-          child->next  = NULL;
-          child->crefs = 0;
+      for (; ; )
+        {
+          child = rpmsg_socket_remove_child(conn, &conn->ready);
+          if (child == NULL)
+            {
+              break;
+            }
+
           rpmsg_socket_destroy_ept(child);
-          child = next;
+          rpmsg_ept_decref(&child->ept);
         }
     }
   else
@@ -1869,15 +1744,10 @@ static int rpmsg_socket_close(FAR struct socket *psock)
                                 NULL);
     }
 
-  if (conn->ept.rdev)
-    {
-      rpmsg_socket_destroy_ept(conn);
-    }
-  else
-    {
-      rpmsg_socket_free(conn);
-    }
+  /* Tearing down is a no-op once the endpoint has left its device */
 
+  rpmsg_socket_destroy_ept(conn);
+  rpmsg_ept_decref(&conn->ept);
   return 0;
 }
 
@@ -2173,7 +2043,7 @@ static int rpmsg_socket_setsockopt(FAR struct socket *psock, int level,
 
 void rpmsg_socket_initialize(void)
 {
-  rpmsg_register_callback(NULL, NULL, NULL,
-                          rpmsg_socket_ns_match,
-                          rpmsg_socket_ns_bind);
+  rpmsg_register_callback_extra(NULL, NULL, NULL,
+                                rpmsg_socket_ns_match,
+                                rpmsg_socket_ns_bind);
 }

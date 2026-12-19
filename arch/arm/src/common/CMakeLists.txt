@@ -43,6 +43,10 @@ set(SRCS
     arm_poweroff.c
     ${ARCH_TOOLCHAIN_PATH}/fork.S)
 
+if(CONFIG_ARCH_TRUSTZONE_MONITOR)
+  list(APPEND SRCS arm_trustzone_monitor.c)
+endif()
+
 if(CONFIG_STACK_COLORATION)
   list(APPEND SRCS arm_checkstack.c)
 endif()
@@ -69,10 +73,6 @@ endif()
 
 if(CONFIG_ARM_SEMIHOSTING_HOSTFS)
   list(APPEND SRCS arm_hostfs.c)
-endif()
-
-if(CONFIG_SCHED_THREAD_LOCAL)
-  list(APPEND SRCS arm_tls.c)
 endif()
 
 if(CONFIG_UNWINDER_FRAME_POINTER)

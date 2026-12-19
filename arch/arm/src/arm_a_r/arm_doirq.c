@@ -82,6 +82,7 @@ uint32_t *arm_doirq(int irq, uint32_t *regs)
   if (regs != tcb->xcp.regs)
     {
       struct tcb_s **running_task = &g_running_tasks[this_cpu()];
+      uintptr_t tpidr;
 
 #ifdef CONFIG_ARCH_ADDRENV
       /* Make sure that the address environment for the previously
@@ -93,6 +94,20 @@ uint32_t *arm_doirq(int irq, uint32_t *regs)
       addrenv_switch(tcb);
       tcb = this_task();
 #endif
+
+      /* Update the TLS pointer.
+       * The TLS pointer must skip over the
+       * tls_info_s structure to align with compiler-generated TLS
+       * variable access. The compiler's built-in TLS support (for
+       * thread_local variables) expects the TLS pointer to point directly
+       * to the TLS data area, not to our manually-maintained tls_info_s
+       * metadata structure. By adding sizeof(struct tls_info_s), we
+       * ensure that compiler-generated code accesses the correct memory
+       * location, bypassing our internal bookkeeping structure.
+       */
+
+      tpidr = (uintptr_t)tcb->stack_alloc_ptr + sizeof(struct tls_info_s);
+      CP15_SET(TPIDRURW, tpidr);
 
       /* Update scheduler parameters */
 

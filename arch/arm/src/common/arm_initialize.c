@@ -37,6 +37,7 @@
 
 /* Keep one IRQ flag per CPU, including secondary CPUs in BMP builds. */
 
+#undef g_interrupt_context
 DEFINE_PER_CPU_BSS(volatile bool, g_interrupt_context);
 
 /****************************************************************************
@@ -125,8 +126,15 @@ void up_initialize(void)
 
   arm_l2ccinitialize();
 
-#ifdef CONFIG_ARCH_TRUSTZONE_SECURE
+  /* Register the panic notifier that switches to the non-secure world on a
+   * secure-world crash.  Resolves to a no-op when no secure-monitor backend
+   * is linked (e.g. ARMv8-A AArch32 where the monitor lives in TF-A).
+   */
+
   arm_panic_switch_nsec_register();
+
+#ifdef CONFIG_ARCH_TRUSTZONE_MONITOR
+  arm_trustzone_monitor_init();
 #endif
 
   board_autoled_on(LED_IRQSENABLED);

@@ -1,5 +1,5 @@
 /****************************************************************************
- * arch/arm/src/common/arm_tls.c
+ * arch/arm/src/arm_a_r/arm_panic_switch_nsec.c
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -25,32 +25,51 @@
  ****************************************************************************/
 
 #include <nuttx/config.h>
-#include <nuttx/arch.h>
-#include <nuttx/tls.h>
+
+#include <nuttx/reboot_notifier.h>
+#include <nuttx/nuttx.h>
+#include <arch/syscall.h>
 
 #include "arm_internal.h"
 
 /****************************************************************************
- * Private Function
+ * Private Data
+ ****************************************************************************/
+
+static DEFINE_PER_CPU_BSS(struct notifier_block, g_panic_switch_nsec_nb);
+#define g_panic_switch_nsec_nb this_cpu_var(g_panic_switch_nsec_nb)
+
+/****************************************************************************
+ * Private Functions
  ****************************************************************************/
 
 /****************************************************************************
- * Name: arm_read_tp
+ * Name: arm_panic_switch_nsec_callback
  *
  * Description:
- *   Helper function for __aeabi_read_tp.
- *   This allows tls_get_info() macro to expand properly.
+ *   Reboot notifier callback for TrustZone Secure world with an external
+ *   EL3 monitor (TF-A). On SYS_HALT (panic), issue an SMC to yield the
+ *   CPU back to the non-secure world so the REE can finish its coredump
+ *   or recovery sequence.
  *
  ****************************************************************************/
 
-/* Only referenced from inline asm in __aeabi_read_tp(); LTO does not scan
- * asm strings, so mark it "used" to keep LTO from eliminating it.
- */
-
-used_code
-void *arm_read_tp(void)
+static int arm_panic_switch_nsec_callback(struct notifier_block *block,
+                                          unsigned long action, void *data)
 {
-  return (void *)(tls_get_info() + 1);
+  if (action == SYS_HALT)
+    {
+      struct arm_smccc_res res;
+
+      /* Switch to non-secure world so the REE can finish coredump.
+       * FOREIGN_INTR unconditionally resumes the saved NS context.
+       */
+
+      arm_smccc_smc(ARM_SMCCC_NUTTX_FOREIGN_INTR,
+                    0, 0, 0, 0, 0, 0, 0, &res);
+    }
+
+  return 0;
 }
 
 /****************************************************************************
@@ -58,68 +77,18 @@ void *arm_read_tp(void)
  ****************************************************************************/
 
 /****************************************************************************
- * Name: up_tls_size
+ * Name: arm_panic_switch_nsec_register
  *
  * Description:
- *   Get TLS (sizeof(struct tls_info_s) + tdata + tbss) section size.
- *
- * Returned Value:
- *   Size of (sizeof(struct tls_info_s) + tdata + tbss).
+ *   Register a reboot notifier that switches to the non-secure world
+ *   when the secure world panics, so the REE can finish its coredump
+ *   or recovery sequence.
  *
  ****************************************************************************/
 
-int up_tls_size(void)
+void arm_panic_switch_nsec_register(void)
 {
-  /* Extra 8 bytes (2 pointer) according to GCC */
-
-  return sizeof(struct tls_info_s) +
-         sizeof(void *) * 2 +
-         (_END_TBSS - _START_TDATA);
-}
-
-/****************************************************************************
- * Name: up_tls_initialize
- *
- * Description:
- *   Initialize thread local region.
- *
- * Input Parameters:
- *   info - The TLS structure to initialize.
- *
- ****************************************************************************/
-
-void up_tls_initialize(struct tls_info_s *info)
-{
-  uint8_t *tls_data = (uint8_t *)(info + 1) + sizeof(void *) * 2;
-  uint32_t tdata_len = _END_TDATA - _START_TDATA;
-  uint32_t tbss_len = _END_TBSS - _START_TBSS;
-
-  memcpy(tls_data, _START_TDATA, tdata_len);
-  memset(tls_data + tdata_len + (_START_TBSS - _END_TDATA), 0, tbss_len);
-}
-
-/****************************************************************************
- * Name: __aeabi_read_tp
- *
- * Description:
- *   Read thread local storage region pointer.
- *
- *   This function follows the ARM EABI specification for TLS helper
- *   functions:
- *   - Only r0 is modified (return value)
- *   - r1-r3 must be preserved for the caller
- *
- *   The naked attribute ensures strict register usage compliance.
- *
- ****************************************************************************/
-
-__attribute__((naked))
-void *__aeabi_read_tp(void)
-{
-  __asm__ __volatile__
-    (
-      "push {r1-r3, lr}\n\t"
-      "bl arm_read_tp\n\t"
-      "pop {r1-r3, pc}\n\t"
-    );
+  g_panic_switch_nsec_nb.notifier_call = arm_panic_switch_nsec_callback;
+  g_panic_switch_nsec_nb.priority = INT_MIN;
+  register_reboot_notifier(&g_panic_switch_nsec_nb);
 }

@@ -38,6 +38,7 @@
 #include <nuttx/mm/mempool.h>
 #include <nuttx/mutex.h>
 #include <nuttx/nuttx.h>
+#include <nuttx/percpu.h>
 #include <nuttx/sched.h>
 #include <nuttx/trace.h>
 
@@ -157,6 +158,33 @@ static inline void mempool_add_queue(FAR struct mempool_s *pool,
       sq_addlast(node, queue);
       kasan_bypass(bypass);
     }
+}
+
+static bool mempool_is_used(FAR struct mempool_s *pool, FAR void *blkaddr)
+{
+#ifdef CONFIG_MM_RECORD
+  FAR struct mempool_record_s *record =
+    (FAR struct mempool_record_s *)blkaddr;
+
+  if (record->magic == MEMPOOL_MAGIC_ALLOC)
+    {
+      return true;
+    }
+
+  return false;
+#else
+  FAR sq_entry_t *fentry;
+
+  sq_for_every(&pool->queue, fentry)
+    {
+      if ((FAR void *)fentry == blkaddr)
+        {
+          return false;
+        }
+    }
+
+  return true;
+#endif
 }
 
 #ifdef CONFIG_MM_RECORD
@@ -448,7 +476,7 @@ static inline_function void mempool_try_init(FAR struct mempool_s *pool)
 
 int mempool_init(FAR struct mempool_s *pool)
 {
-  static mutex_t g_mempool_init_lock = NXMUTEX_INITIALIZER;
+  static spinlock_t g_mempool_init_lock = SP_UNLOCKED;
   size_t blocksize;
   int ret = OK;
 
@@ -465,9 +493,25 @@ int mempool_init(FAR struct mempool_s *pool)
 
   if (!pool->init)
     {
-      nxmutex_lock(&g_mempool_init_lock);
+      irqstate_t flags;
+
+      flags = spin_lock_irqsave_notrace(&g_mempool_init_lock);
       if (!pool->init)
         {
+#ifdef CONFIG_PERCPU_SECTION
+          /* MEMPOOL_DEFINE_BMP puts the pool structure and its buffer in
+           * the per-CPU data sections.  The link-time initialbase points
+           * into CPU 0's copy, so relocate it for the CPU that is
+           * initializing this copy of the pool.
+           */
+
+          if (strncmp(pool->name, "bmp_", 4) == 0)
+            {
+              pool->initialbase = (FAR char *)pool->initialbase +
+                                  PERCPU_OFFSET * this_cpu();
+            }
+#endif
+
           if (pool->alloc == NULL && pool->free == NULL &&
               pool->check == NULL)
             {
@@ -552,7 +596,7 @@ int mempool_init(FAR struct mempool_s *pool)
             }
         }
 
-      nxmutex_unlock(&g_mempool_init_lock);
+      spin_unlock_irqrestore_notrace(&g_mempool_init_lock, flags);
     }
 
   return ret;
@@ -712,6 +756,9 @@ FAR void *mempool_allocate_throttled(FAR struct mempool_s *pool,
           spin_unlock_irqrestore_notrace(&pool->lock, flags);
           merr("ERROR: mempool_allocate: maxalloc=%zu\n",
                pool->maxalloc);
+          mm_trace_diag(DIAG_MM_ALLOC_FAIL,
+                        "Pool:%p,BlockSize:%zu,Total:%zu,Alloc:%zu",
+                        pool, pool->blocksize, pool->ntotal, pool->nalloc);
           break;
         }
       else
@@ -746,6 +793,13 @@ FAR void *mempool_allocate_throttled(FAR struct mempool_s *pool,
                       sq_addlast((FAR sq_entry_t *)(base + nexpand *
                                  blocksize), &pool->equeue);
                       blk = mempool_remove_queue(pool, &pool->queue);
+                    }
+                  else
+                    {
+                      mm_trace_diag(DIAG_MM_ALLOC_FAIL,
+                                    "Pool:%p,BlockSize:%zu,Total:%zu,"
+                                    "Alloc:%zu", pool, pool->blocksize,
+                                    pool->ntotal, pool->nalloc);
                     }
                 }
               else if (mempool_can_wait(pool) && timeout)
@@ -854,11 +908,13 @@ FAR void *mempool_zallocate_throttled(FAR struct mempool_s *pool,
 void mempool_release(FAR struct mempool_s *pool, FAR void *blk)
 {
   irqstate_t flags;
+  bool bypass;
 #ifdef CONFIG_MM_RECORD
   FAR struct mempool_record_s *record;
 
   /* Backward to real record, not really free, blk don't have to update */
 
+  bypass = kasan_bypass(true);
   record = mempool_get_record_from_block(blk);
 
   /* Check double free or out of out of bounds */
@@ -872,6 +928,8 @@ void mempool_release(FAR struct mempool_s *pool, FAR void *blk)
     }
 
   mempool_record(pool, record, MEMPOOL_MAGIC_FREE);
+#else
+  bypass = kasan_bypass(true);
 #endif
 
   flags = spin_lock_irqsave_notrace(&pool->lock);
@@ -890,6 +948,7 @@ void mempool_release(FAR struct mempool_s *pool, FAR void *blk)
   sq_addlast(blk, &pool->queue);
 
   kasan_poison(blk, pool->blocksize);
+  kasan_bypass(bypass);
   spin_unlock_irqrestore_notrace(&pool->lock, flags);
   if (mempool_can_wait(pool))
     {
@@ -1042,13 +1101,22 @@ size_t mempool_navail_throttled(FAR struct mempool_s *pool, bool throttled)
 
 int mempool_info(FAR struct mempool_s *pool, FAR struct mempoolinfo_s *info)
 {
-  size_t blocksize = MEMPOOL_REALBLOCKSIZE(pool->blocksize);
+  size_t blocksize;
   irqstate_t flags;
+  bool bypass;
 
   DEBUGASSERT(pool != NULL && info != NULL);
+
+  if (pool == NULL || info == NULL)
+    {
+      return -EINVAL;
+    }
+
+  blocksize = MEMPOOL_REALBLOCKSIZE(pool->blocksize);
   mempool_try_init(pool);
 
   flags = spin_lock_irqsave_notrace(&pool->lock);
+  bypass = kasan_bypass(true);
   info->ordblks = sq_count(&pool->queue);
   info->aordblks = pool->nalloc;
   info->arena = sq_count(&pool->equeue) * MEMPOOL_HEADER_SIZE +
@@ -1060,6 +1128,7 @@ int mempool_info(FAR struct mempool_s *pool, FAR struct mempoolinfo_s *info)
       info->throttle = info->ordblks - pool->throttle;
     }
 
+  kasan_bypass(bypass);
   spin_unlock_irqrestore_notrace(&pool->lock, flags);
   info->sizeblks = blocksize;
   if (mempool_can_wait(pool))
@@ -1172,6 +1241,112 @@ void mempool_memdump(FAR struct mempool_s *pool,
 }
 
 /****************************************************************************
+ * Name: mempool_foreach_used
+ *
+ * Description:
+ *   Iterate over all allocated (in-use) blocks in the mempool and invoke
+ *   the callback for each one. The pool lock is held during iteration.
+ *
+ ****************************************************************************/
+
+void mempool_foreach_used(FAR struct mempool_s *pool,
+                          mempool_foreach_used_cb_t callback,
+                          FAR void *arg)
+{
+  size_t blocksize = MEMPOOL_REALBLOCKSIZE(pool->blocksize);
+  FAR sq_entry_t *entry;
+  FAR char *base;
+  size_t chunksize = pool->expandsize;
+  irqstate_t flags;
+  size_t nblks;
+  size_t n;
+
+  mempool_try_init(pool);
+
+  flags = spin_lock_irqsave_notrace(&pool->lock);
+
+  if (pool->initialsize >= blocksize + MEMPOOL_HEADER_SIZE)
+    {
+      if (pool->initialbase != NULL)
+        {
+          nblks = (pool->initialsize - MEMPOOL_HEADER_SIZE) / blocksize;
+          base = pool->initialbase;
+
+          for (n = 0; n < nblks; n++)
+            {
+              FAR char *blkaddr = base + n * blocksize;
+
+              if (mempool_is_used(pool, blkaddr))
+                {
+#ifdef CONFIG_MM_RECORD
+                  blkaddr += MEMPOOL_RECORD_SIZE;
+#endif
+                  callback(blkaddr, arg);
+                }
+            }
+        }
+      else
+        {
+          chunksize = pool->initialsize;
+        }
+    }
+
+  sq_for_every(&pool->equeue, entry)
+    {
+      nblks = (chunksize - MEMPOOL_HEADER_SIZE) / blocksize;
+      base = (FAR char *)entry - (nblks * blocksize);
+
+      for (n = 0; n < nblks; n++)
+        {
+          FAR char *blkaddr = base + n * blocksize;
+
+          if (mempool_is_used(pool, blkaddr))
+            {
+#ifdef CONFIG_MM_RECORD
+              blkaddr += MEMPOOL_RECORD_SIZE;
+#endif
+              callback(blkaddr, arg);
+            }
+        }
+
+      chunksize = pool->expandsize;
+    }
+
+  spin_unlock_irqrestore_notrace(&pool->lock, flags);
+}
+
+/****************************************************************************
+ * Name: mempool_foreach_free
+ *
+ * Description:
+ *   Iterate over all free blocks in the mempool and invoke
+ *   the callback for each one. The pool lock is held during iteration.
+ *
+ ****************************************************************************/
+
+void mempool_foreach_free(FAR struct mempool_s *pool,
+                          mempool_foreach_free_cb_t callback,
+                          FAR void *arg)
+{
+  FAR sq_entry_t *entry;
+  irqstate_t flags;
+  bool bypass;
+
+  mempool_try_init(pool);
+
+  flags = spin_lock_irqsave_notrace(&pool->lock);
+  bypass = kasan_bypass(true);
+
+  sq_for_every(&pool->queue, entry)
+    {
+      callback((FAR void *)entry, arg);
+    }
+
+  kasan_bypass(bypass);
+  spin_unlock_irqrestore_notrace(&pool->lock, flags);
+}
+
+/****************************************************************************
  * Name: mempool_deinit
  *
  * Description:
@@ -1187,9 +1362,12 @@ int mempool_deinit(FAR struct mempool_s *pool)
   FAR sq_entry_t *blk;
   size_t count = 0;
   int ret = -EBUSY;
+  bool bypass;
 
   if (pool->nalloc == 0u)
     {
+      bypass = kasan_bypass(true);
+
       /* The initial blocks are only queued when mempool_init() allocated
        * them; a caller-provided initialbase is not part of equeue, so the
        * queued chunks are all expansions of expandsize blocks.
@@ -1230,6 +1408,7 @@ int mempool_deinit(FAR struct mempool_s *pool)
           nxsem_destroy(&pool->waitsem);
         }
 
+      kasan_bypass(bypass);
       pool->init = false;
       ret = OK;
     }

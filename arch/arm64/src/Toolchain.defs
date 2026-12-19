@@ -124,7 +124,7 @@ ifeq ($(CONFIG_MM_KASAN_INSTRUMENT_ALL),y)
   endif
 
   ifeq ($(CONFIG_ARCH_TOOLCHAIN_CLANG),y)
-    ARCHOPTIMIZATION += $(addprefix -mllvm ,$(KASAN_PARAM))
+    ARCHOPTIMIZATION += $(addprefix -mllvm ,$(addprefix -,$(KASAN_PARAM)))
   else
     ARCHOPTIMIZATION += $(addprefix --param ,$(KASAN_PARAM))
   endif
@@ -263,11 +263,11 @@ endif
 # Link Time Optimization
 
 ifeq ($(CONFIG_LTO_FULL),y)
-  ARCHOPTIMIZATION += -flto
   ifeq ($(CONFIG_ARCH_TOOLCHAIN_GCC),y)
     LD := $(CROSSDEV)gcc
     AR := $(CROSSDEV)gcc-ar rcs
     NM := $(CROSSDEV)gcc-nm
+    ARCHOPTIMIZATION += -flto=auto
     ARCHOPTIMIZATION += -fuse-linker-plugin
     ARCHOPTIMIZATION += -fno-builtin
 
@@ -281,6 +281,8 @@ ifeq ($(CONFIG_LTO_FULL),y)
 
     LDSTARTGROUP = -Wl,--start-group
     LDENDGROUP = -Wl,--end-group
+  else
+    ARCHOPTIMIZATION += -flto
   endif
 endif
 
@@ -342,3 +344,9 @@ LDELFFLAGS += -T $(call CONVERT_PATH,$(TOPDIR)$(DELIM)libs$(DELIM)libc$(DELIM)el
 
 LDMODULEFLAGS += $(EMUTLS_LDFLAGS)
 LDELFFLAGS += $(EMUTLS_LDFLAGS)
+
+# Thread pointer access method
+
+ifeq ($(CONFIG_SCHED_THREAD_LOCAL),y)
+  ARCHOPTIMIZATION += -mtp=tpidr_el0
+endif

@@ -32,7 +32,7 @@
 #                   reliable code generation.
 #
 
-ifneq ($(filter y,$(CONFIG_ARCH_ARMV7A) $(CONFIG_ARCH_ARMV7R) $(CONFIG_ARCH_ARMV8R)),)
+ifneq ($(filter y,$(CONFIG_ARCH_ARMV7A) $(CONFIG_ARCH_ARMV7R) $(CONFIG_ARCH_ARMV8R) $(CONFIG_ARCH_ARMV8A)),)
   ARCHINCLUDES += ${INCDIR_PREFIX}$(TOPDIR)$(DELIM)arch$(DELIM)arm$(DELIM)src$(DELIM)arm_a_r
 endif
 
@@ -134,7 +134,7 @@ ifeq ($(CONFIG_MM_KASAN_INSTRUMENT_ALL),y)
   endif
 
   ifeq ($(CONFIG_ARM_TOOLCHAIN_CLANG),y)
-    ARCHOPTIMIZATION += $(addprefix -mllvm ,$(KASAN_PARAM))
+    ARCHOPTIMIZATION += $(addprefix -mllvm ,$(addprefix -,$(KASAN_PARAM)))
   else
     ARCHOPTIMIZATION += $(addprefix --param ,$(KASAN_PARAM))
   endif
@@ -172,6 +172,16 @@ else ifeq ($(CONFIG_LTO_FULL),y)
   endif
 else ifeq ($(CONFIG_LTO_FAT),y)
   ARCHOPTIMIZATION += -flto -ffat-lto-objects
+endif
+
+# Thread pointer access method
+
+ifeq ($(CONFIG_SCHED_THREAD_LOCAL),y)
+  ifeq ($(CONFIG_ARCH_ARM_A_R),y)
+    ARCHOPTIMIZATION += -mtp=tpidrurw
+  else
+    ARCHOPTIMIZATION += -mtp=soft
+  endif
 endif
 
 # NuttX buildroot under Linux or Cygwin

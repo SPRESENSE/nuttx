@@ -27,12 +27,14 @@
 #include <nuttx/config.h>
 #include <nuttx/debug.h>
 #include <assert.h>
+#include <errno.h>
 
 #include <nuttx/arch.h>
 #include <arch/arm_a_r/cp15.h>
 #include <arch/barriers.h>
 #include <arch/irq.h>
 #include <arch/chip/chip.h>
+#include <arch/syscall.h>
 #include <nuttx/bits.h>
 #include <sched/sched.h>
 
@@ -64,7 +66,20 @@
                                (gic_get_rdist() + GICR_SGI_BASE_OFF) \
                                : GIC_DIST_BASE)
 
-#define IGROUPR_VAL  0xFFFFFFFFU
+#define IGROUPR_VAL      0xFFFFFFFFU
+#define IGROUPR_SGI_VAL  0xFFFFFFFFU
+
+/* SGI group assignment bitmask:
+ *   IGROUPR_SGI_SECURE_VAL bit=1 -> G1NS (non-secure)
+ *   IGROUPR_SGI_SECURE_VAL bit=0 -> G1S  (secure)
+ * Default: SGI0-11 are G1NS (0xFFF), SGI12-15 are G1S.
+ *
+ * Linux owns SGI0-7 for its architectural SMP IPIs, so an SGI raised
+ * towards Linux must come from SGI8-11; hence the group boundary sits at
+ * 12 rather than at 8.
+ */
+
+#define IGROUPR_SGI_SECURE_VAL 0x00000FFFU
 
 #define INTBITS_ALL  GENMASK(GIC_NUM_INTR_PER_REG - 1, 0)
 
@@ -329,7 +344,9 @@ void arm_gic_set_group(unsigned int intid, unsigned int group)
   putreg32(igroupr_val, IGROUPR(base, idx));
   putreg32(igroupmodr_val, IGROUPMODR(base, idx));
 }
+#endif
 
+#if defined(CONFIG_ARCH_TRUSTZONE_SECURE) || defined(CONFIG_ARCH_HIPRI_INTERRUPT)
 static unsigned int arm_gic_get_active_group0(void)
 {
   int intid;
@@ -404,6 +421,7 @@ static int arm_gic_send_sgi(unsigned int sgi_id, uint64_t target_aff,
   uint32_t aff2;
   uint32_t aff1;
   uint64_t sgi_val;
+  uint32_t regval;
 
   ASSERT(GIC_IS_SGI(sgi_id));
 
@@ -417,7 +435,36 @@ static int arm_gic_send_sgi(unsigned int sgi_id, uint64_t target_aff,
                              target_list);
 
   UP_DSB();
-  CP15_SET64(ICC_SGI1R, sgi_val);
+
+  /* Read the IGROUPR0 value we set in `gicv3_cpuif_init` */
+
+  regval = IGROUPR_SGI_VAL;
+
+  if (regval & BIT(sgi_id))
+    {
+#ifdef CONFIG_ARCH_TRUSTZONE_SECURE
+      /* In Secure state, ICC_SGI1R generates G1S (Secure Group 1).
+       * To send G1NS from Secure, use ICC_ASGI1R instead.
+       * Check IGROUPR_SGI_SECURE_VAL: bit=1 means G1NS for that SGI.
+       */
+
+      if (IGROUPR_SGI_SECURE_VAL & BIT(sgi_id))
+        {
+          CP15_SET64(ICC_ASGI1R, sgi_val); /* G1NS from Secure */
+        }
+      else
+        {
+          CP15_SET64(ICC_SGI1R, sgi_val);  /* G1S */
+        }
+#else
+      CP15_SET64(ICC_SGI1R, sgi_val);     /* Group 1 */
+#endif
+    }
+  else
+    {
+      CP15_SET64(ICC_SGI0R, sgi_val);     /* Group 0 */
+    }
+
   UP_ISB();
 
   return 0;
@@ -504,13 +551,28 @@ static void gicv3_cpuif_init(void)
 
   putreg32(INTBITS_ALL, ICPENDR(base, 0));
 
-  /* Configure all SGIs/PPIs as G1S or G1NS depending on Zephyr
+  /* Configure all SGIs/PPIs as G1S or G1NS depending on
    * is run in EL1S or EL1NS respectively.
    * All interrupts will be delivered as irq
    */
 
-  putreg32(IGROUPR_VAL, IGROUPR(base, 0));
+#ifdef CONFIG_ARCH_TRUSTZONE_SECURE
+  /* Secure state SGI/PPI group configuration:
+   *   IGROUPR_SGI_SECURE_VAL bit=1 -> G1NS (non-secure)
+   *   IGROUPR_SGI_SECURE_VAL bit=0 -> G1S  (secure, IRQ in S-EL1)
+   * Default: SGI0-11 G1NS, SGI12-15 G1S, all PPIs G1S. SGI0-7 of the G1NS
+   * range are Linux's architectural SMP IPIs.
+   *
+   * Per-interrupt overrides (e.g. PPI14 for NS timer) are handled
+   * separately via up_secure_irq() after init.
+   */
+
+  putreg32(IGROUPR_SGI_SECURE_VAL, IGROUPR(base, 0));
+  putreg32(~IGROUPR_SGI_SECURE_VAL, IGROUPMODR(base, 0));
+#else
+  putreg32(IGROUPR_SGI_VAL, IGROUPR(base, 0));
   putreg32(INTBITS_ALL, IGROUPMODR(base, 0));
+#endif
 
   /* Configure default priorities for SGI 0:15 and PPI 0:15. */
 
@@ -562,6 +624,7 @@ static void gicv3_dist_init(void)
   unsigned int  intid;
   unsigned int  idx;
   unsigned long base = GIC_DIST_BASE;
+  uint32_t      regval;
 
   num_ints  = getreg32(GICD_TYPER);
   num_ints  &= GICD_TYPER_ITLINESNUM_MASK;
@@ -602,7 +665,18 @@ static void gicv3_dist_init(void)
 
       putreg32(INTBITS_ALL, ICPENDR(base, idx));
       putreg32(IGROUPR_VAL, IGROUPR(base, idx));
+
+#ifdef CONFIG_ARCH_TRUSTZONE_SECURE
+      /* Secure state: default all SPIs to Group 1 Non-Secure
+       * (IGROUPR=1, IGROUPMODR=0) so that normal world can receive
+       * them. TEE-owned interrupts will be reconfigured to secure
+       * group when they are attached via up_secure_irq().
+       */
+
+      putreg32(0x00000000, IGROUPMODR(base, idx));
+#else
       putreg32(INTBITS_ALL, IGROUPMODR(base, idx));
+#endif
     }
 
   /* wait for rwp on GICD */
@@ -643,36 +717,40 @@ static void gicv3_dist_init(void)
    * the GIC is under single security state which has
    * only two groups:
    *  group 0 and group 1.
-   * Then set GICD_CTLR_ARE and GICD_CTLR_ENABLE_G1 to enable Group 1
-   * interrupt.
    * Since the GICD_CTLR_ARE and GICD_CTRL_ARE_S share BIT(4), and
    * similarly the GICD_CTLR_ENABLE_G1 and GICD_CTLR_ENABLE_G1NS share
    * BIT(1), we can reuse them.
    */
 
-#ifdef CONFIG_ARCH_HIPRI_INTERRUPT
-  putreg32(BIT(GICD_CTRL_ARE_S) | BIT(GICD_CTLR_ENABLE_G1NS) |
-           BIT(GICD_CTLR_ENABLE_G0), GICD_CTLR);
-#else
-  putreg32(BIT(GICD_CTRL_ARE_S) | BIT(GICD_CTLR_ENABLE_G1NS), GICD_CTLR);
-#endif /* CONFIG_ARCH_HIPRI_INTERRUPT */
+  regval = BIT(GICD_CTRL_ARE_S) | BIT(GICD_CTLR_ENABLE_G1NS);
 
+#  ifdef CONFIG_ARCH_HIPRI_INTERRUPT
+  regval |= BIT(GICD_CTLR_ENABLE_G0);
+#  endif
+
+#elif defined(CONFIG_ARCH_TRUSTZONE_SECURE)
+  /* Secure state: enable ARE_S, Secure Group 1.
+   * Also enable non-secure group1 forwarding so that
+   * non-secure interrupts can be routed to normal world.
+   */
+
+  regval = BIT(GICD_CTRL_ARE_S) | BIT(GICD_CTLR_ENABLE_G1S) |
+           BIT(GICD_CTRL_ARE_NS) | BIT(GICD_CTLR_ENABLE_G1NS);
 #else
   /* Enable distributor with ARE */
 
-#ifdef CONFIG_ARCH_HIPRI_INTERRUPT
-  putreg32(BIT(GICD_CTRL_ARE_NS) | BIT(GICD_CTLR_ENABLE_G1NS) |
-           BIT(GICD_CTLR_ENABLE_G0), GICD_CTLR);
-#else
-  putreg32(BIT(GICD_CTRL_ARE_NS) | BIT(GICD_CTLR_ENABLE_G1NS), GICD_CTLR);
-#endif /* CONFIG_ARCH_HIPRI_INTERRUPT */
+  regval = BIT(GICD_CTRL_ARE_NS) | BIT(GICD_CTLR_ENABLE_G1NS);
 
+#  ifdef CONFIG_ARCH_HIPRI_INTERRUPT
+  regval |= BIT(GICD_CTLR_ENABLE_G0);
+#  endif
 #endif
 
+  putreg32(regval, GICD_CTLR);
 #ifdef CONFIG_SMP
   /* Attach SGI interrupt handlers. This attaches the handler to all CPUs. */
 
-  DEBUGVERIFY(irq_attach(GIC_SMP_SCHED, arm64_smp_sched_handler, NULL));
+  DEBUGVERIFY(irq_attach(GIC_SMP_SCHED, arm_smp_sched_handler, NULL));
   DEBUGVERIFY(irq_attach(GIC_CPU_CALL, nxsched_cpu_call_handler, NULL));
 #endif
 }
@@ -762,7 +840,25 @@ void up_trigger_irq(int irq, cpu_set_t cpuset)
 
   if (GIC_IS_SGI(irq))
     {
-      arm_gic_raise_sgi(irq, cpuset);
+#ifdef CONFIG_ARCH_TRUSTZONE_NONSECURE
+      /* If this SGI is configured as secure (bit=0 in
+       * IGROUPR_SGI_SECURE_VAL), REE cannot send it directly.
+       * Use SMC to request the secure world to trigger it.
+       */
+
+      if (!(IGROUPR_SGI_SECURE_VAL & BIT(irq)))
+        {
+          struct arm_smccc_res res;
+
+          arm_smccc_smc(ARM_SMCCC_NUTTX_SEND_SECURE_SGI,
+                        irq, cpuset,
+                        0, 0, 0, 0, 0, &res);
+        }
+      else
+#endif
+        {
+          arm_gic_raise_sgi(irq, cpuset);
+        }
     }
   else if (irq >= 0 && irq < NR_IRQS)
     {
@@ -775,50 +871,18 @@ void up_trigger_irq(int irq, cpu_set_t cpuset)
     }
 }
 
-#ifdef CONFIG_ARCH_HIPRI_INTERRUPT
 /***************************************************************************
- * Name: arm_decodefiq
+ * Name: up_get_legacy_irq
  *
  * Description:
- *   This function is called from the FIQ vector handler in arm_vectors.S.
- *   At this point, the interrupt has been taken and the registers have
- *   been saved on the stack.  This function simply needs to determine the
- *   the irq number of the interrupt and then to call arm_dofiq to dispatch
- *   the interrupt.
+ *   Reserve vector for legacy PCI interrupts.
  *
- *  Input Parameters:
- *   regs - A pointer to the register save area on the stack.
  ***************************************************************************/
 
-uint32_t *arm_decodefiq(uint32_t *regs)
+int up_get_legacy_irq(uint32_t devfn, uint8_t line, uint8_t pin)
 {
-  int fiq;
-
-  /* Read the Group0 interrupt acknowledge register
-   * and get the interrupt ID
-   */
-
-  fiq = arm_gic_get_active_group0();
-
-  /* Ignore spurions FIQs.  ICCIAR will report 1023 if there is no pending
-   * interrupt.
-   */
-
-  DEBUGASSERT(fiq < NR_IRQS || fiq == 1023);
-  if (fiq < NR_IRQS)
-    {
-      /* Dispatch the fiq interrupt */
-
-      regs = arm_dofiq(fiq, regs);
-    }
-
-  /* Write to Group0 the end-of-interrupt register */
-
-  arm_gic_eoi_group0(fiq);
-
-  return regs;
+  return -ENOTSUP;
 }
-#endif
 
 /***************************************************************************
  * Name: arm_decodeirq
@@ -984,3 +1048,93 @@ void arm_gic_initialize(void)
 {
   arm_gic_init();
 }
+
+#ifdef CONFIG_ARM_HAVE_EL3_MONITOR
+uint32_t *arm_decodefiq(uint32_t *regs)
+{
+  struct arm_smccc_res res;
+
+  arm_smccc_smc(ARM_SMCCC_NUTTX_FOREIGN_INTR,
+                0, 0, 0, 0, 0, 0, 0, &res);
+  return regs;
+}
+#elif defined(CONFIG_ARCH_TRUSTZONE_SECURE) || defined(CONFIG_ARCH_HIPRI_INTERRUPT)
+uint32_t *arm_decodefiq(uint32_t *regs)
+{
+  int irq;
+
+  /* Read the Group 0 interrupt acknowledge register (ICC_IAR0)
+   * for FIQ/Group 0 interrupts on GICv3.
+   */
+
+  irq = arm_gic_get_active_group0();
+
+  /* Ignore spurious IRQs.  IAR will report 1023 if there is no pending
+   * interrupt.
+   */
+
+  DEBUGASSERT(irq < NR_IRQS || irq >= 1022);
+
+  if (irq < NR_IRQS)
+    {
+      /* Dispatch the interrupt */
+
+#  ifdef CONFIG_ARCH_HIPRI_INTERRUPT
+      regs = arm_dofiq(irq, regs);
+#  else
+      regs = arm_doirq(irq, regs);
+#  endif
+    }
+
+  /* Write to the Group 0 end-of-interrupt register (ICC_EOIR0) */
+
+  arm_gic_eoi_group0(irq);
+
+  return regs;
+}
+#endif
+
+#if defined(CONFIG_ARCH_TRUSTZONE_SECURE) || defined(CONFIG_ARCH_HIPRI_INTERRUPT)
+
+/***************************************************************************
+ * Name: up_set_secure_irq
+ *
+ * Description:
+ *   Secure an IRQ
+ *
+ ***************************************************************************/
+
+void up_secure_irq(int irq, bool secure)
+{
+  uint32_t mask      = BIT(irq & (GIC_NUM_INTR_PER_REG - 1));
+  uint32_t idx       = irq / GIC_NUM_INTR_PER_REG;
+  unsigned long base = GET_DIST_BASE(irq);
+  unsigned int val;
+
+  val = getreg32(IGROUPR(base, idx));
+
+  if (secure)
+    {
+      val &= ~mask;   /* IGROUPR=0 */
+    }
+  else
+    {
+      val |= mask;    /* IGROUPR=1 */
+    }
+
+  putreg32(val, IGROUPR(base, idx));
+
+#if defined(CONFIG_ARCH_TRUSTZONE_SECURE)
+  /* In dual security state, IGROUPMODR selects between:
+   *   secure:     IGROUPR=0, IGROUPMODR=1 -> Group 1 Secure (IRQ)
+   *   non-secure: IGROUPR=1, IGROUPMODR=1 -> Group 1 Non-secure
+   * Keep IGROUPMODR=1 for both cases so secure interrupts are
+   * delivered as IRQ (Group 1 Secure) rather than FIQ (Group 0).
+   */
+
+  val = getreg32(IGROUPMODR(base, idx));
+  val |= mask;
+  putreg32(val, IGROUPMODR(base, idx));
+#endif
+}
+#endif

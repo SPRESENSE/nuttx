@@ -30,6 +30,9 @@
 #include <string.h>
 
 #include <nuttx/arch.h>
+#include <nuttx/tls.h>
+
+#include <sched/sched.h>
 
 #include "arm.h"
 #include "arm_internal.h"
@@ -73,6 +76,9 @@ void up_initial_state(struct tcb_s *tcb)
                                       CONFIG_IDLETHREAD_STACKSIZE);
       tcb->stack_base_ptr  = tcb->stack_alloc_ptr;
       tcb->adj_stack_size  = CONFIG_IDLETHREAD_STACKSIZE;
+
+      CP15_SET(TPIDRURW, (uintptr_t)tcb->stack_alloc_ptr +
+                         sizeof(struct tls_info_s));
 
 #ifdef CONFIG_STACK_COLORATION
       /* If stack debug is enabled, then fill the stack with a
@@ -166,13 +172,7 @@ void up_initial_state(struct tcb_s *tcb)
 
   cpsr |= (PSR_I_BIT | PSR_F_BIT);
 
-#elif defined(CONFIG_ARCH_TRUSTZONE_SECURE)
-  /* In tee, we need to disable the IRQ interrupt to make the A core
-   * policy consistent with the M core.
-   */
-
-  cpsr |= PSR_I_BIT;
-#elif !defined(CONFIG_ARCH_HIPRI_INTERRUPT) && !defined(CONFIG_ARM_DECODEFIQ)
+#elif !defined(CONFIG_ARCH_HIPRI_INTERRUPT) && !defined(CONFIG_ARCH_TRUSTZONE_SECURE)
   /* Leave IRQs enabled (Also FIQs if CONFIG_ARCH_TRUSTZONE_SECURE or
    * CONFIG_ARCH_HIPRI_INTERRUPT is selected)
    */

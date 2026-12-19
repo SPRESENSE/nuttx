@@ -1,5 +1,5 @@
 /****************************************************************************
- * arch/risc-v/src/common/riscv_tls.c
+ * mm/iob/iob_foreach.c
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -25,48 +25,75 @@
  ****************************************************************************/
 
 #include <nuttx/config.h>
-#include <nuttx/arch.h>
-#include <nuttx/tls.h>
 
-#include "riscv_internal.h"
+#include <assert.h>
+
+#include <nuttx/mm/iob.h>
+#include <nuttx/mm/mempool.h>
+
+#include "iob.h"
+
+/****************************************************************************
+ * Private Types
+ ****************************************************************************/
+
+struct iob_foreach_ctx_s
+{
+  iob_foreach_cb_t callback;
+  FAR void *arg;
+};
+
+/****************************************************************************
+ * Private Functions
+ ****************************************************************************/
+
+static void iob_foreach_mempool_cb(FAR void *blk, FAR void *arg)
+{
+  FAR struct iob_foreach_ctx_s *ctx = arg;
+  FAR struct iob_s *iob = (FAR struct iob_s *)blk;
+
+  ctx->callback(iob, ctx->arg);
+}
 
 /****************************************************************************
  * Public Functions
  ****************************************************************************/
 
 /****************************************************************************
- * Name: up_tls_size
+ * Name: iob_foreach
  *
  * Description:
- *   Get TLS (sizeof(struct tls_info_s) + tdata + tbss) section size.
- *
- * Returned Value:
- *   Size of (sizeof(struct tls_info_s) + tdata + tbss).
+ *   Iterate over all allocated (in-use) IOBs across all IOB pools.
+ *   For each allocated IOB, the callback is invoked with the IOB pointer
+ *   and the user-provided argument.
  *
  ****************************************************************************/
 
-int up_tls_size(void)
+void iob_foreach(iob_foreach_cb_t callback, FAR void *arg)
 {
-  return sizeof(struct tls_info_s) + (_END_TBSS - _START_TDATA);
+  struct iob_foreach_ctx_s ctx;
+  int i;
+
+  DEBUGASSERT(callback != NULL);
+
+  ctx.callback = callback;
+  ctx.arg = arg;
+
+  for (i = 0; i < CONFIG_IOB_NPOOLS; i++)
+    {
+      mempool_foreach_used(g_iob_pool[i], iob_foreach_mempool_cb, &ctx);
+    }
 }
 
 /****************************************************************************
- * Name: up_tls_initialize
+ * Name: iob_pool_info
  *
  * Description:
- *   Initialize thread local region.
- *
- * Input Parameters:
- *   info - The TLS structure to initialize.
+ *   Get pool summary information for the specified IOB pool index.
  *
  ****************************************************************************/
 
-void up_tls_initialize(struct tls_info_s *info)
+int iob_pool_info(int poolidx, FAR struct mempoolinfo_s *info)
 {
-  uint8_t *tls_data = (uint8_t *)(info + 1);
-  uint32_t tdata_len = _END_TDATA - _START_TDATA;
-  uint32_t tbss_len = _END_TBSS - _START_TBSS;
-
-  memcpy(tls_data, _START_TDATA, tdata_len);
-  memset(tls_data + tdata_len + (_START_TBSS - _END_TDATA), 0, tbss_len);
+  return mempool_info(g_iob_pool[poolidx], info);
 }

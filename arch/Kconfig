@@ -491,6 +491,24 @@ config ARCH_CACHE_PREFETCH
 	bool
 	default n
 
+config ARCH_HAVE_ITCM
+	bool
+	default n
+
+config ARCH_ITCM
+	bool "Use ITCM"
+	default n
+	depends on ARCH_HAVE_ITCM
+
+config ARCH_HAVE_DTCM
+	bool
+	default n
+
+config ARCH_DTCM
+	bool "Use DTCM"
+	default n
+	depends on ARCH_HAVE_DTCM
+
 config ARCH_L2CACHE
 	bool
 	default n
@@ -620,6 +638,13 @@ config ARCH_HAVE_MMU
 config ARCH_HAVE_MPU
 	bool
 	default n
+
+config ARCH_HAVE_MPU_UNIFIED
+	bool
+	default n
+	---help---
+		Automatically selected to indicate that the CPU supports a
+		unified MPU for both instruction and data addresses.
 
 config ARCH_NAND_HWECC
 	bool
@@ -775,8 +800,8 @@ config ARCH_HAVE_SYSCALL_HOOKS
 	default n
 	---help---
 		Indicates that the architecture supports the system call hooks as
-		required if CONFIG_SCHED_INSTRUMENTATION_SYSCALL is enabled.  Refer
-		to sched/Kconfig for additional information.
+		required if CONFIG_LIB_SYSCALL_WRAPPER is enabled.  Refer
+		to syscall/Kconfig for additional information.
 
 config ARCH_HAVE_SYSCALL_THREAD_RETURN
 	bool
@@ -939,6 +964,32 @@ config ARCH_TRUSTZONE_NONSECURE
 	bool "TrustZone enabled, all CPUs operate non-secure state"
 
 endchoice # TrustZone Configuration
+
+config ARCH_TRUSTZONE_HYBRID
+	bool "Hybrid with secure and non-secure."
+	default n
+	depends on SMP && ARCH_HAVE_TRUSTZONE
+	---help---
+		Enable the hybrid with secure and non-secure domain.
+		In SMP mode, you can enable this configuration when one
+		core supports secure and the other does not.
+
+config ARCH_TRUSTZONE_CPU_BITMASK
+	hex "Security support bitmap for multicore."
+	depends on ARCH_TRUSTZONE_HYBRID
+	default 0
+	---help---
+		Set Security bitmap for multicore, bit 0 means core 0.
+
+config ARCH_TRUSTZONE_MONITOR
+	bool "TrustZone execution timing monitor"
+	default n
+	depends on ARCH_ARMV8M && ARCH_HAVE_TRUSTZONE && !ARCH_TRUSTZONE_DISABLED
+	---help---
+		Track Secure execution intervals at exception boundaries. For
+		cross-domain accounting, both images must place .trustzone_monitor
+		at the same address in shared SRAM. Enable FS_PROCFS_REGISTER to
+		make the statistics available through /proc/trustzone.
 
 config ARCH_FPU
 	bool "FPU support"
@@ -1671,6 +1722,7 @@ config ARCH_HIPRI_INTERRUPT
 	bool "High priority interrupts"
 	default n
 	depends on ARCH_HAVE_HIPRI_INTERRUPT && ARCH_HAVE_IRQPRIO
+	depends on !ARCH_TRUSTZONE_SECURE
 	select ARCH_IRQPRIO
 	---help---
 		NOTE: This description is currently unique to the Cortex-M family

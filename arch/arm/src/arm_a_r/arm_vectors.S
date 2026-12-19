@@ -227,7 +227,7 @@
 .endif
 	srsdb		sp!, #PSR_MODE_SYS
 
-#  if defined(CONFIG_ARM_DECODEFIQ) && !defined(CONFIG_ARCH_HIPRI_INTERRUPT)
+#  ifdef CONFIG_ARCH_TRUSTZONE_SECURE
 	cpsid		if, #PSR_MODE_SYS
 #  else
 	cpsid		i, #PSR_MODE_SYS
@@ -667,7 +667,7 @@ arm_vectorundefinsn:
  *
  ****************************************************************************/
 
-#ifdef CONFIG_ARM_DECODEFIQ
+#ifdef CONFIG_ARCH_TRUSTZONE_SECURE
 	.globl	arm_decodefiq
 #endif
 	.globl	arm_vectorfiq
@@ -680,9 +680,35 @@ arm_vectorundefinsn:
 arm_vectorfiq:
 	.cfi_sections	.debug_frame
 	.cfi_startproc
-#ifdef CONFIG_ARM_DECODEFIQ
+#ifdef CONFIG_ARCH_TRUSTZONE_SECURE
 
 	/* On entry: FIQ mode, spsr = SVC CPSR, lr = SVC PC */
+
+	/* A FIQ may preempt another exception before exception_entry has
+	 * switched to SYS mode and masked FIQ.  Such a context is not safe for
+	 * arm_doirq(), which may switch tasks.  Leave the interrupt pending and
+	 * defer it until execution has returned to a task context.
+	 *
+	 * r8-r9 are banked in FIQ mode, so the interrupted context is unchanged.
+	 */
+
+	cpsid		aif
+	mrs		r8, spsr
+	and		r9, r8, #PSR_MODE_MASK
+	cmp		r9, #PSR_MODE_USR
+	cmpne		r9, #PSR_MODE_SYS
+	beq		.Lfiq_saveable
+
+	/* Mask FIQ in the interrupted exception context.  Do not acknowledge
+	 * the GIC interrupt here; it will be taken again when that context
+	 * returns to the task and restores its original CPSR.
+	 */
+
+	orr		r8, r8, #PSR_F_BIT
+	msr		spsr_cxsf, r8
+	subs		pc, lr, #4
+
+.Lfiq_saveable:
 
 	exception_entry PSR_MODE_FIQ, 4
 
@@ -742,7 +768,7 @@ arm_vectorfiq:
 #endif
 
 #else
-	subs	pc, lr, #4
+	subs	pc, lr, #4	/* Chip-specific vectors may branch here. */
 #endif
 	.cfi_endproc
 	.size	arm_vectorfiq, . - arm_vectorfiq
@@ -799,7 +825,7 @@ g_intstacktop:
  *  Name: g_fiqstackalloc/g_fiqstacktop
  ****************************************************************************/
 
-#ifdef CONFIG_ARM_DECODEFIQ
+#if defined(CONFIG_ARCH_TRUSTZONE_SECURE) || defined(CONFIG_ARCH_HIPRI_INTERRUPT)
 	.globl	g_fiqstackalloc
 #ifdef __ghs__
 	.type	g_fiqstackalloc, $object

@@ -1,5 +1,5 @@
 /****************************************************************************
- * arch/xtensa/src/common/xtensa_tls.c
+ * drivers/timers/rpmsg_wdt.h
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -20,57 +20,48 @@
  *
  ****************************************************************************/
 
+#ifndef __DRIVERS_TIMERS_RPMSG_WDT_H
+#define __DRIVERS_TIMERS_RPMSG_WDT_H
+
 /****************************************************************************
  * Included Files
  ****************************************************************************/
 
-#include <nuttx/config.h>
-#include <nuttx/arch.h>
-#include <nuttx/tls.h>
+#include <nuttx/compiler.h>
 
-#include "xtensa.h"
+#include <stdint.h>
 
 /****************************************************************************
- * Public Functions
+ * Pre-processor Definitions
  ****************************************************************************/
+
+/* The endpoint name is the prefix followed by the watchdog device path on
+ * the server, e.g. "rpwdt/dev/watchdog0".
+ */
+
+#define RPMSG_WDT_NAME_PREFIX     "rpwdt"
+#define RPMSG_WDT_NAME_PREFIX_LEN 5
+
+#define RPMSG_WDT_START           0
+#define RPMSG_WDT_STOP            1
+#define RPMSG_WDT_KEEPALIVE       2
+#define RPMSG_WDT_SETTIMEOUT      3
+#define RPMSG_WDT_GETSTATUS       4
 
 /****************************************************************************
- * Name: up_tls_size
- *
- * Description:
- *   Get TLS (sizeof(struct tls_info_s) + tdata + tbss) section size.
- *
- * Returned Value:
- *   Size of (sizeof(struct tls_info_s) + tdata + tbss).
- *
+ * Public Types
  ****************************************************************************/
 
-int up_tls_size(void)
+/* Every request is answered with the same message, cookie included */
+
+begin_packed_struct struct rpmsg_wdt_msg_s
 {
-  size_t size_tls_info_s = sizeof(struct tls_info_s);
-  size_t size_tsec = (_END_TBSS - _START_TDATA);
+  uint32_t command;
+  int32_t  result;
+  uint64_t cookie;
+  uint32_t timeout;   /* START, SETTIMEOUT and GETSTATUS, in ms */
+  uint32_t timeleft;  /* GETSTATUS reply, in ms */
+  uint32_t flags;     /* GETSTATUS reply, WDFLAGS_* */
+} end_packed_struct;
 
-  return size_tls_info_s + size_tsec;
-}
-
-/****************************************************************************
- * Name: up_tls_initialize
- *
- * Description:
- *   Initialize thread local region.
- *
- * Input Parameters:
- *   info - The TLS structure to initialize.
- *
- ****************************************************************************/
-
-void up_tls_initialize(struct tls_info_s *info)
-{
-  uint8_t *tls_data = (uint8_t *)(info + 1);
-
-  uint32_t tdata_len = (_END_TDATA - _START_TDATA);
-  uint32_t tbss_len = (_END_TBSS - _START_TBSS);
-
-  memcpy(tls_data, _START_TDATA, tdata_len);
-  memset(tls_data + tdata_len, 0, tbss_len);
-}
+#endif /* __DRIVERS_TIMERS_RPMSG_WDT_H */

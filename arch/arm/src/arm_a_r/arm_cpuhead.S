@@ -816,13 +816,23 @@ __cpu7_boot:
 
 .Lcpu_vstart:
 
-#ifdef CONFIG_ARCH_TRUSTZONE_SECURE
+#if defined(CONFIG_ARCH_TRUSTZONE_SECURE) && !defined(CONFIG_ARM_HAVE_EL3_MONITOR)
   /* Perform init the secure monitor runtime. As the following arm_boot may
    * using smc to perform psci related func, so the secure monitor init
    * procedure should be placed before arm_boot
    */
 
   bl  arm_sm_init
+#endif
+
+  /* Initialize FIQ mode stack pointer for this CPU so that the inline
+   * FIQ handler has a valid stack without per-entry reload.
+   */
+
+#if defined(CONFIG_ARCH_HIPRI_INTERRUPT) && CONFIG_ARCH_INTERRUPTSTACK > 7
+  cps   #PSR_MODE_FIQ
+  setfiqstack r0, r1
+  cps   #PSR_MODE_SYS
 #endif
 
   /* Branch to continue C level CPU initialization */

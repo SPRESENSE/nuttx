@@ -30,6 +30,10 @@ CMN_CSRCS += arm_nputs.c arm_releasestack.c arm_registerdump.c
 CMN_CSRCS += arm_stackframe.c arm_modifyreg.c
 CMN_CSRCS += arm_usestack.c arm_fork.c arm_poweroff.c
 
+ifeq ($(CONFIG_ARCH_TRUSTZONE_MONITOR),y)
+  CMN_CSRCS += arm_trustzone_monitor.c
+endif
+
 ifeq ($(CONFIG_STACK_COLORATION),y)
   CMN_CSRCS += arm_checkstack.c
 endif
@@ -54,10 +58,6 @@ endif
 
 ifeq ($(CONFIG_ARM_SEMIHOSTING_HOSTFS),y)
   CMN_CSRCS += arm_hostfs.c
-endif
-
-ifeq ($(CONFIG_SCHED_THREAD_LOCAL),y)
-  CMN_CSRCS += arm_tls.c
 endif
 
 ifeq ($(CONFIG_UNWINDER_FRAME_POINTER),y)

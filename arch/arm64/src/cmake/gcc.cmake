@@ -39,7 +39,7 @@ set(CMAKE_AR ${CROSSDEV}ar)
 set(CMAKE_NM ${CROSSDEV}nm)
 set(CMAKE_RANLIB ${CROSSDEV}gcc-ranlib)
 if(CONFIG_LTO_FULL)
-  add_compile_options(-flto)
+  add_compile_options(-flto=auto)
   if(CONFIG_ARM64_TOOLCHAIN_GNU_EABI)
     set(CMAKE_LD ${CROSSDEV}gcc)
     set(CMAKE_AR ${CROSSDEV}gcc-ar)
@@ -230,3 +230,9 @@ if(CONFIG_ARCH_TOOLCHAIN_GNU AND NOT CONFIG_ARCH_TOOLCHAIN_CLANG)
 endif()
 
 set(PREPROCESS ${CMAKE_C_COMPILER} ${CMAKE_C_FLAG_ARGS} -E -P -x c)
+
+# Thread pointer access method
+
+if(CONFIG_SCHED_THREAD_LOCAL)
+  add_compile_options(-mtp=tpidr_el0)
+endif()

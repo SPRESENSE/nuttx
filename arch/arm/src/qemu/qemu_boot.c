@@ -82,7 +82,7 @@ void arm_boot(void)
   up_perf_init((void *)QEMU_PMU_CYCLES_PER_SEC);
 #endif
 
-#ifdef CONFIG_ARCH_ARMV7A
+#if defined(CONFIG_ARCH_ARMV7A) || defined(CONFIG_ARCH_ARMV8A)
   /* Set the page table for section */
 
   qemu_setupmappings();
@@ -97,7 +97,11 @@ void arm_boot(void)
   arm_fpuconfig();
 
 #ifdef CONFIG_ARM_PSCI
+#  ifdef CONFIG_ARCH_TRUSTZONE_NONSECURE
+  arm_psci_init("smc");
+#  else
   arm_psci_init("hvc");
+#  endif
 #endif
 
 #ifdef CONFIG_DEVICE_TREE
@@ -115,8 +119,6 @@ void arm_boot(void)
 #ifdef CONFIG_BUILD_PROTECTED
   qemu_userspace();
 #endif
-
-  arm_finish_busy_wait();
 
   nx_start();
 }
@@ -157,9 +159,11 @@ int up_cpu_start(int cpu)
 
 void arm_el_init(void)
 {
+#if CONFIG_ARM_GIC_VERSION > 2
   CP15_SET(ICC_HSRE, ICC_SRE_ELX_SRE_BIT | ICC_SRE_ELX_DFB_BIT |
                      ICC_SRE_ELX_DIB_BIT | ICC_SRE_EL3_EN_BIT);
 
   UP_ISB();
+#endif
 }
 #endif

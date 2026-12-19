@@ -40,11 +40,18 @@
 #include "arm_internal.h"
 #include "gic.h"
 
-#if defined(CONFIG_ARCH_TRUSTZONE_SECURE) || defined(CONFIG_ARCH_TRUSTZONE_NONSECURE)
-# if defined(CONFIG_ARCH_HIPRI_INTERRUPT)
-#  error "ARCH_HIPRI_INTERRUPT must configure with ARCH_TRUSTZONE_DISABLED or no trustzone"
-# endif
-#endif
+/* SGI group assignment bitmask:
+ *   IGROUPR_SGI_SECURE_VAL bit=1 -> Group 1 (non-secure)
+ *   IGROUPR_SGI_SECURE_VAL bit=0 -> Group 0 (secure)
+ *
+ * Default: SGI0-11 are non-secure (0xFFF), SGI12-15 are secure.
+ *
+ * Linux owns SGI0-7 for its architectural SMP IPIs, so an SGI raised
+ * towards Linux must come from SGI8-11; hence the group boundary sits at
+ * 12 rather than at 8.
+ */
+
+#define IGROUPR_SGI_SECURE_VAL 0x00000fffu
 
 #ifdef CONFIG_ARM_HAVE_GICv2
 
@@ -167,6 +174,9 @@ void arm_gic0_initialize(void)
 {
   unsigned int nlines = arm_gic_nlines();
   unsigned int irq;
+#ifdef CONFIG_ARM_BUSY_WAIT
+  uint32_t regval;
+#endif
 
   arm_gic_dump("Entry arm_gic0_initialize", true, 0);
 
@@ -221,6 +231,20 @@ void arm_gic0_initialize(void)
   DEBUGVERIFY(irq_attach(GIC_CPU_CALL, nxsched_cpu_call_handler, NULL));
 #endif
 
+#ifdef CONFIG_ARM_BUSY_WAIT
+  /* Release the secondaries waiting for the boot SGI.  The gate polls the
+   * distributor pending bit, so the SGI does not have to be enabled.
+   */
+
+  regval = GIC_ICDSGIR_INTID(GIC_CPU_CALL) |
+           GIC_ICDSGIR_CPUTARGET(((1 << CONFIG_NCPUS) - 1) & ~(1 << 0)) |
+           GIC_ICDSGIR_TGTFILTER_LIST;
+#ifdef CONFIG_ARCH_TRUSTZONE_NONSECURE
+  regval |= GIC_ICDSGIR_NSATT_GRP1;
+#endif
+  putreg32(regval, GIC_ICDSGIR);
+#endif
+
   arm_gic_dump("Exit arm_gic0_initialize", true, 0);
 }
 
@@ -256,12 +280,13 @@ void arm_gic_initialize(void)
 
 #ifdef CONFIG_ARCH_TRUSTZONE_SECURE
   /* per-CPU inerrupts config:
-   * ID0-ID7(SGI)  for Non-secure interrupts
-   * ID8-ID15(SGI)  for Secure interrupts.
+   * ID0-ID11(SGI)  for Non-secure interrupts, of which ID0-ID7 are taken
+   *                by Linux for its architectural SMP IPIs.
+   * ID12-ID15(SGI)  for Secure interrupts.
    * All PPI config as secure interrupts.
    */
 
-  putreg32(0x000000ff, GIC_ICDISR(0));
+  putreg32(IGROUPR_SGI_SECURE_VAL, GIC_ICDISR(0));
 #else
   putreg32(0xffffffff, GIC_ICDISR(0));      /* SGIs and PPIs no-secure */
 #endif
@@ -404,6 +429,21 @@ void arm_gic_initialize(void)
 
 uint32_t *arm_decodeirq(uint32_t *regs)
 {
+#ifdef CONFIG_ARCH_TRUSTZONE_SECURE
+  /* In the secure build, any Group1/IRQ is a foreign (non-secure) interrupt.
+   * Forward it unconditionally to the monitor which will switch to the REE.
+   * All TEE-owned interrupts are Group0/FIQ and never reach here.
+   *
+   * Precondition: no Group1 IRQ may fire before the REE context is seeded.
+   * This is ensured by keeping shared peripherals (SPI0) in Group0 during
+   * the boot window and moving them to Group1 only after board_boot_image.
+   */
+
+  struct arm_smccc_res res;
+
+  arm_smccc_smc(ARM_SMCCC_NUTTX_FOREIGN_INTR, 0, 0, 0, 0, 0, 0, 0, &res);
+  return regs;
+#else
   uint32_t regval;
   int irq;
 
@@ -436,6 +476,7 @@ uint32_t *arm_decodeirq(uint32_t *regs)
   putreg32(regval, GIC_ICCEOIR);
 #endif
   return regs;
+#endif /* CONFIG_ARCH_TRUSTZONE_SECURE */
 }
 
 /****************************************************************************
@@ -662,7 +703,25 @@ void up_trigger_irq(int irq, cpu_set_t cpuset)
 {
   if (irq >= 0 && irq <= GIC_IRQ_SGI15)
     {
-      arm_cpu_sgi(irq, cpuset);
+#ifdef CONFIG_ARCH_TRUSTZONE_NONSECURE
+      /* If this SGI is configured as secure (bit=0 in
+       * IGROUPR_SGI_SECURE_VAL), REE cannot send it directly.
+       * Use SMC to request the secure world to trigger it.
+       */
+
+      if (!(IGROUPR_SGI_SECURE_VAL & BIT(irq)))
+        {
+          struct arm_smccc_res res;
+
+          arm_smccc_smc(ARM_SMCCC_NUTTX_SEND_SECURE_SGI,
+                        irq, cpuset,
+                        0, 0, 0, 0, 0, &res);
+        }
+      else
+#endif
+        {
+          arm_cpu_sgi(irq, cpuset);
+        }
     }
   else if (irq >= 0 && irq < NR_IRQS)
     {

@@ -181,6 +181,23 @@ extern "C"
 {
 #endif
 
+/****************************************************************************
+ * Trustzone shared timing data
+ ****************************************************************************/
+
+#ifdef CONFIG_ARCH_TRUSTZONE_MONITOR
+struct trustzone_monitor_s
+{
+  volatile clock_t secure_total;     /* Accumulated trustzone execution time (ticks) */
+  volatile clock_t secure_max;       /* Maximum single trustzone execution time (ticks) */
+  volatile clock_t secure_start;     /* Last trustzone entry timestamp */
+  volatile uint32_t secure_count;    /* Number of trustzone entries from NS */
+};
+
+extern struct trustzone_monitor_s g_trustzone_monitor;
+int arm_trustzone_monitor_init(void);
+#endif /* CONFIG_ARCH_TRUSTZONE_MONITOR */
+
 /* This is the beginning of heap as provided from arm_head.S.
  * This is the first address in DRAM after the loaded
  * program+bss+idle stack.  The end of the heap is
@@ -201,6 +218,7 @@ extern uint8_t g_intstacktop[];   /* Initial top of interrupt stack */
 extern uint8_t _stext[];           /* Start of .text */
 extern uint8_t _etext[];           /* End_1 of .text + .rodata */
 extern const uint8_t _eronly[];    /* End+1 of read only section (.text + .rodata) */
+extern const uint8_t _ertonly[];   /* End+1 of read only section + data section */
 extern uint8_t _sdata[];           /* Start of .data */
 extern uint8_t _edata[];           /* End+1 of .data */
 extern uint8_t _sbss[];            /* Start of .bss */
@@ -336,7 +354,8 @@ int  arm_securefault(int irq, void *context, void *arg);
 * (but should be back-ported to the ARM7 and ARM9 families).
  */
 
-#elif defined(CONFIG_ARCH_ARMV7A) || defined(CONFIG_ARCH_ARMV7R) || defined(CONFIG_ARCH_ARMV8R)
+#elif defined(CONFIG_ARCH_ARMV7A) || defined(CONFIG_ARCH_ARMV7R) || \
+  defined(CONFIG_ARCH_ARMV8R) || defined(CONFIG_ARCH_ARMV8A)
 
 /* Interrupt acknowledge and dispatch */
 

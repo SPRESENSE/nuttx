@@ -30,6 +30,7 @@ if(CONFIG_MM_IOB)
       iob_copyin.c
       iob_copyout.c
       iob_contig.c
+      iob_foreach.c
       iob_free.c
       iob_free_chain.c
       iob_free_queue.c
@@ -45,6 +46,7 @@ if(CONFIG_MM_IOB)
       iob_tailroom.c
       iob_get_queue_info.c
       iob_reserve.c
+      iob_share.c
       iob_update_pktlen.c
       iob_count.c)
 
