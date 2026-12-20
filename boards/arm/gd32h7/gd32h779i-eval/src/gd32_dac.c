@@ -1,5 +1,5 @@
 /****************************************************************************
- * arch/xtensa/src/common/xtensa_mm.h
+ * boards/arm/gd32h7/gd32h779i-eval/src/gd32_dac.c
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -20,32 +20,55 @@
  *
  ****************************************************************************/
 
-#ifndef __ARCH_XTENSA_SRC_COMMON_XTENSA_MM_H
-#define __ARCH_XTENSA_SRC_COMMON_XTENSA_MM_H
-
 /****************************************************************************
  * Included Files
  ****************************************************************************/
 
 #include <nuttx/config.h>
 
-#include <nuttx/kmalloc.h>
-#include <nuttx/arch.h>
+#include <errno.h>
+
+#include <nuttx/debug.h>
+#include <nuttx/analog/dac.h>
+
+#include "gd32h7_dac.h"
+#include "gd32h779i-eval.h"
+
+#ifdef CONFIG_GD32H7_DAC0
 
 /****************************************************************************
- * Pre-processor Macros
+ * Public Functions
  ****************************************************************************/
 
-#ifdef CONFIG_XTENSA_IMEM_USE_SEPARATE_HEAP
-#  define UMM_MALLOC(s)      xtensa_imm_malloc(s)
-#  define UMM_MEMALIGN(a,s)  xtensa_imm_memalign(a,s)
-#  define UMM_FREE(p)        xtensa_imm_free(p)
-#  define UMM_HEAPMEMEBER(p) xtensa_imm_heapmember(p)
-#else
-#  define UMM_MALLOC(s)      kumm_malloc(s)
-#  define UMM_MEMALIGN(a,s)  kumm_memalign(a,s)
-#  define UMM_FREE(p)        kumm_free(p)
-#  define UMM_HEAPMEMEBER(p) umm_heapmember(p)
-#endif  /* CONFIG_XTENSA_IMEM_USE_SEPARATE_HEAP */
+/****************************************************************************
+ * Name: gd32_dac_setup
+ *
+ * Description:
+ *   Register /dev/dac0: DAC0 OUT0 on PA4 (JP8-10) is channel 0 and OUT1 on
+ *   PA5 (JP71-2, with JP35 in 2-3) is channel 1.
+ *
+ ****************************************************************************/
 
-#endif /* __ARCH_XTENSA_SRC_COMMON_XTENSA_MM_H */
+int gd32_dac_setup(void)
+{
+  struct dac_dev_s *dac;
+  int ret;
+
+  dac = gd32_dac_initialize();
+  if (dac == NULL)
+    {
+      aerr("ERROR: gd32_dac_initialize() failed\n");
+      return -ENODEV;
+    }
+
+  ret = dac_register("/dev/dac0", dac);
+  if (ret < 0)
+    {
+      aerr("ERROR: dac_register(/dev/dac0) failed: %d\n", ret);
+      return ret;
+    }
+
+  return OK;
+}
+
+#endif /* CONFIG_GD32H7_DAC0 */
