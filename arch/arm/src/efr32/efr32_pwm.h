@@ -1,5 +1,5 @@
 /****************************************************************************
- * libs/libc/tls/task_getinfo.c
+ * arch/arm/src/efr32/efr32_pwm.h
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -20,36 +20,52 @@
  *
  ****************************************************************************/
 
+#ifndef __ARCH_ARM_SRC_EFR32_EFR32_PWM_H
+#define __ARCH_ARM_SRC_EFR32_EFR32_PWM_H
+
 /****************************************************************************
  * Included Files
  ****************************************************************************/
 
 #include <nuttx/config.h>
 
-#include <nuttx/tls.h>
+#include <nuttx/timers/pwm.h>
 
 /****************************************************************************
- * Public Functions
+ * Public Function Prototypes
  ****************************************************************************/
 
+#ifndef __ASSEMBLY__
+
+#ifdef __cplusplus
+extern "C"
+{
+#endif
+
 /****************************************************************************
- * Name: task_get_info
+ * Name: efr32_pwminitialize
  *
  * Description:
- *   Return a reference to the task_info_s structure.
+ *   Return the PWM lower half of one TIMER, to be registered with
+ *   pwm_register().  The TIMER must be enabled with CONFIG_EFR32_TIMERn_PWM
+ *   and the board must define the pin of each channel it uses as
+ *   GPIO_TIMERn_CCc in board.h.  PWM channels 1-3 are the compare/capture
+ *   channels CC0-CC2.
  *
  * Input Parameters:
- *   None
+ *   timer - The TIMER instance, 0-4
  *
  * Returned Value:
- *   A reference to the task-specific task_info_s structure is return on
- *   success.  NULL would be returned in the event of any failure.
+ *   The lower half on success; NULL if the TIMER is not enabled for PWM
+ *   or the board defines no output pin for it.
  *
  ****************************************************************************/
 
-FAR struct task_info_s *task_get_info(void)
-{
-  FAR struct tls_info_s *info = tls_get_info();
+FAR struct pwm_lowerhalf_s *efr32_pwminitialize(int timer);
 
-  return info ? info->tl_task : NULL;
+#ifdef __cplusplus
 }
+#endif
+
+#endif /* __ASSEMBLY__ */
+#endif /* __ARCH_ARM_SRC_EFR32_EFR32_PWM_H */

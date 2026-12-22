@@ -85,7 +85,7 @@ uint64_t *const g_cpu_int_stacktop[CONFIG_NCPUS] =
 #endif /* CONFIG_NCPUS > 1 */
 };
 
-#ifdef CONFIG_ARCH_HIPRI_INTERRUPT
+#if defined(CONFIG_ARCH_HIPRI_INTERRUPT) || defined(CONFIG_ARCH_TRUSTZONE_SECURE)
 uint64_t *const g_cpu_int_fiq_stacktop[CONFIG_NCPUS] =
 {
   (uint64_t *)(g_interrupt_fiq_stack[0] + INTSTACK_SIZE),
@@ -252,6 +252,10 @@ void arm64_boot_secondary_c_routine(void)
 
 #ifdef CONFIG_ARCH_HAVE_MMU
   arm64_mmu_init(false);
+#endif
+
+#ifdef CONFIG_ARM64_MTE
+  arm64_mte_init();
 #endif
 
 #ifndef CONFIG_ARM64_DCACHE_DISABLE

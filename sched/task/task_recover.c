@@ -30,7 +30,6 @@
 
 #include <nuttx/arch.h>
 #include <nuttx/addrenv.h>
-#include <nuttx/wdog.h>
 #include <nuttx/sched.h>
 
 #include "semaphore/semaphore.h"
@@ -49,8 +48,8 @@
  *
  * Description:
  *   This function is called when a task is deleted via task_delete() or
- *   via pthread_cancel.  I checks checks for semaphores, message queue, and
- *   watchdog timer resources stranded in bad conditions.
+ *  via pthread_cancel.  I checks checks for semaphores, message queue, and
+ *  timer resources stranded in bad conditions.
  *
  * Input Parameters:
  *   tcb - The TCB of the terminated task or thread
@@ -63,7 +62,7 @@
  *
  ****************************************************************************/
 
-void nxtask_recover(FAR struct tcb_s *tcb)
+void nxtask_recover(FAR struct tcb_s *tcb, tstate_t exit_state)
 {
 #ifdef CONFIG_ARCH_ADDRENV
   FAR struct addrenv_s *oldenv = NULL;
@@ -86,20 +85,16 @@ void nxtask_recover(FAR struct tcb_s *tcb)
   pthread_mutex_inconsistent(tcb);
 #endif
 
-  /* The task is being deleted.  Cancel in pending timeout events. */
-
-  wd_cancel(&tcb->waitdog);
-
   /* If the thread holds semaphore counts or is waiting for a semaphore
    *  count, then release the counts.
    */
 
-  nxsem_recover(tcb);
+  nxsem_recover(tcb, exit_state);
 
 #if !defined(CONFIG_DISABLE_MQUEUE) || !defined(CONFIG_DISABLE_MQUEUE_SYSV)
   /* Handle cases where the thread was waiting for a message queue event */
 
-  nxmq_recover(tcb);
+  nxmq_recover(tcb, exit_state);
 #endif
 
 #ifdef CONFIG_SCHED_SPORADIC

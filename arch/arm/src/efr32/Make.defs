@@ -33,6 +33,14 @@ ifeq ($(CONFIG_EFR32_USART0),y)
 CHIP_CSRCS += efr32_serial.c
 endif
 
+ifeq ($(CONFIG_EFR32_TIMER_PWM),y)
+CHIP_CSRCS += efr32_pwm.c
+endif
+
+ifeq ($(CONFIG_EFR32_TIMER_LOWERHALF),y)
+CHIP_CSRCS += efr32_tim_lowerhalf.c
+endif
+
 ifeq ($(CONFIG_EFR32_WDOG),y)
 CHIP_CSRCS += efr32_wdog.c
 endif

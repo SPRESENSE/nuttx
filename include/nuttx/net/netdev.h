@@ -229,6 +229,15 @@
 #define IPv4BUF ((FAR struct ipv4_hdr_s *)IPBUF(0))
 #define IPv6BUF ((FAR struct ipv6_hdr_s *)IPBUF(0))
 
+#ifdef CONFIG_NET_IPv4
+#  ifndef CONFIG_NETDEV_MAX_IPv4_ADDR
+#    define CONFIG_NETDEV_MAX_IPv4_ADDR 1
+#  endif
+#  define NETDEV_HAS_V4ADDR(dev)      (!net_ipv4addr_cmp(netdev_ipv4_srcaddr(dev, INADDR_ANY), INADDR_ANY))
+#  define NETDEV_IS_MY_V4ADDR(dev,addr)      (netdev_ipv4_lookup(dev, addr, false) != NULL)
+#  define NETDEV_V4ADDR_ONLINK(dev,addr)      (netdev_ipv4_lookup(dev, addr, true) != NULL)
+#endif
+
 #ifdef CONFIG_NET_IPv6
 #  ifndef CONFIG_NETDEV_MAX_IPv6_ADDR
 #    define CONFIG_NETDEV_MAX_IPv6_ADDR 1
@@ -321,6 +330,12 @@ struct netdev_varaddr_s
 };
 #endif
 
+struct netdev_ifaddr4_s
+{
+  in_addr_t addr; /* Host IPv4 address */
+  in_addr_t mask; /* Network IPv4 subnet mask */
+};
+
 struct netdev_ifaddr6_s
 {
   net_ipv6addr_t addr; /* Host IPv6 address */
@@ -382,6 +397,19 @@ struct net_driver_s
 
   uint16_t d_pktsize;           /* Maximum packet size */
 
+  /* Upper limit for d_pktsize, i.e. the largest frame that the driver and
+   * the hardware are really able to send/receive.  d_pktsize may be changed
+   * at run time (SIOCSIFMTU, the MTU option of an ICMPv6 Router
+   * Advertisement, ...) but never beyond this value.
+   *
+   * A driver that is able to handle frames larger than its default
+   * d_pktsize (for example a driver supporting jumbo frames) may set this
+   * field before calling netdev_register().  Otherwise netdev_register()
+   * will initialize it with the default d_pktsize of the device.
+   */
+
+  uint16_t d_maxpktsize;        /* Maximum packet size supported by driver */
+
   /* Link layer address */
 
 #ifdef NETDEV_HAVE_LLADDR
@@ -405,13 +433,32 @@ struct net_driver_s
   /* Network identity */
 
 #ifdef CONFIG_NET_IPv4
-  in_addr_t      d_ipaddr;      /* Host IPv4 address assigned to the network interface */
-  in_addr_t      d_draddr;      /* Default router IP address */
-  in_addr_t      d_netmask;     /* Network subnet mask */
+  /* Host IPv4 addresses assigned to the network interface.
+   * For historical reason, we keep the old name d_ipaddr and d_netmask
+   * for backward compatibility. Please use d_ipv4 for new drivers.
+   */
+
+#  if defined(CONFIG_HAVE_ANONYMOUS_STRUCT) &&       defined(CONFIG_HAVE_ANONYMOUS_UNION)
+  union /* Try to limit the scope of backward compatibility alias. */
+  {
+    struct netdev_ifaddr4_s d_ipv4[CONFIG_NETDEV_MAX_IPv4_ADDR];
+    struct
+    {
+      in_addr_t d_ipaddr;       /* Compatible with previous usage */
+      in_addr_t d_netmask;      /* Compatible with previous usage */
+    };
+  };
+#  else /* Without anonymous union/struct support, we can only use macros. */
+  struct netdev_ifaddr4_s d_ipv4[CONFIG_NETDEV_MAX_IPv4_ADDR];
+#    define d_ipaddr  d_ipv4[0].addr /* Compatible with previous usage */
+#    define d_netmask d_ipv4[0].mask /* Compatible with previous usage */
+#  endif /* CONFIG_HAVE_ANONYMOUS_STRUCT && CONFIG_HAVE_ANONYMOUS_UNION */
+
+  in_addr_t d_draddr;           /* Default router IP address */
 #ifdef CONFIG_NET_ARP_ACD
   struct arp_acd_s d_acd;       /* ipv4 acd entry */
 #endif /* CONFIG_NET_ARP_ACD */
-#endif
+#endif /* CONFIG_NET_IPv4 */
 
 #ifdef CONFIG_NET_IPv6
   /* Host IPv6 addresses assigned to the network interface.
@@ -609,6 +656,27 @@ struct net_driver_s
   CODE int (*d_ioctl)(FAR struct net_driver_s *dev, int cmd,
                       unsigned long arg);
 #endif
+#if CONFIG_IOB_EXTRA_HEADS > 0
+  /* Optional: driver-supplied IOB allocator. When set, the network stack
+   * obtains the device IOB from this callback instead of the global IOB
+   * pool. The returned IOB is owned by the device and reserved for
+   * CONFIG_NET_LL_GUARDSIZE at its head.
+   *
+   *   dev       - The device requesting the buffer.
+   *   size      - Requested total buffer capacity in bytes, including the
+   *               L2 guard. 0 means "default single IOB
+   *               (CONFIG_IOB_BUFSIZE)".
+   *   throttled - Draw from the throttled reserve when true.
+   *   timeout   - Allocation timeout in milliseconds (0 = no wait,
+   *               UINT_MAX = wait forever).
+   *
+   * Returns a prepared FAR struct iob_s * on success, or NULL on failure.
+   */
+
+  CODE FAR struct iob_s *(*d_alloc)(FAR struct net_driver_s *dev,
+                                    uint16_t size, bool throttled,
+                                    unsigned int timeout);
+#endif
 
 #ifdef CONFIG_NET_CANFORWARD
   FAR hash_head_t *d_cangw_rules; /* Allocated on first add_cangw_rule */
@@ -620,6 +688,9 @@ struct net_driver_s
 };
 
 typedef CODE int (*devif_poll_callback_t)(FAR struct net_driver_s *dev);
+typedef CODE int (*devif_ipv4_callback_t)(FAR struct net_driver_s *dev,
+                                          FAR struct netdev_ifaddr4_s *addr,
+                                          FAR void *arg);
 typedef CODE int (*devif_ipv6_callback_t)(FAR struct net_driver_s *dev,
                                           FAR struct netdev_ifaddr6_s *addr,
                                           FAR void *arg);
@@ -1122,15 +1193,88 @@ int netdev_iob_prepare(FAR struct net_driver_s *dev, bool throttled,
  * Name: netdev_iob_prepare_with_size
  *
  * Description:
- *   Pre-alloc the iob for the data to be sent with the specified size.
+ *   Prepare data buffer for a given NIC, big enough for a packet of the
+ *   given size, which excludes the l2 guard size.  Unlike
+ *   netdev_iob_prepare() a buffer in place but too small for the packet is
+ *   replaced.  The resulting iob layout is the one above.
  *
  * Assumptions:
  *   The caller has locked the network.
  *
+ * Returned Value:
+ *   OK on success, or a negative errno value on allocation failure.
+ *
  ****************************************************************************/
 
-void netdev_iob_prepare_with_size(FAR struct net_driver_s *dev,
-                                  uint16_t size);
+int netdev_iob_prepare_with_size(FAR struct net_driver_s *dev, uint16_t size,
+                                 bool throttled, unsigned int timeout);
+
+/****************************************************************************
+ * Name: netdev_iob_timedalloc
+ *
+ * Description:
+ *   Allocate and initialize a single IOB for a given NIC, waiting up to the
+ *   caller-specified timeout.  This is the allocation core of
+ *   netdev_iob_prepare(): it dispatches to the driver-supplied d_alloc
+ *   callback when present (CONFIG_IOB_EXTRA_HEADS > 0), otherwise to the
+ *   global IOB pool, but it returns the prepared IOB to the caller WITHOUT
+ *   assigning dev->d_iob or dev->d_buf.  The returned IOB has
+ *   CONFIG_NET_LL_GUARDSIZE reserved at its head and is owned by the device.
+ *
+ * Input Parameters:
+ *   dev       - The device requesting the buffer.
+ *   size      - Requested total buffer capacity in bytes, including the
+ *               L2 guard.
+ *   throttled - Draw from the throttled reserve when true.
+ *   timeout   - Allocation timeout in milliseconds (0 = no wait,
+ *               UINT_MAX = wait forever).
+ *
+ * Assumptions:
+ *   The caller has locked the network.
+ *
+ * Returned Value:
+ *   A prepared FAR struct iob_s * on success, or NULL on allocation failure.
+ *
+ ****************************************************************************/
+
+FAR struct iob_s *netdev_iob_timedalloc(FAR struct net_driver_s *dev,
+                                        uint16_t size, bool throttled,
+                                        unsigned int timeout);
+
+/****************************************************************************
+ * Name: netdev_iob_alloc
+ *
+ * Description:
+ *   Allocate and initialize a single IOB for a given NIC, waiting
+ *   indefinitely for a buffer to become available.  Same source selection
+ *   as netdev_iob_timedalloc (driver-supplied d_alloc when present,
+ *   otherwise the global IOB pool).
+ *
+ ****************************************************************************/
+
+static inline_function FAR struct iob_s *
+netdev_iob_alloc(FAR struct net_driver_s *dev, uint16_t size, bool throttled)
+{
+  return netdev_iob_timedalloc(dev, size, throttled, UINT_MAX);
+}
+
+/****************************************************************************
+ * Name: netdev_iob_tryalloc
+ *
+ * Description:
+ *   Try to allocate and initialize a single IOB for a given NIC without
+ *   waiting for a buffer to become free.  Same source selection as
+ *   netdev_iob_timedalloc (driver-supplied d_alloc when present,
+ *   otherwise the global IOB pool).
+ *
+ ****************************************************************************/
+
+static inline_function FAR struct iob_s *
+netdev_iob_tryalloc(FAR struct net_driver_s *dev, uint16_t size,
+                    bool throttled)
+{
+  return netdev_iob_timedalloc(dev, size, throttled, 0);
+}
 
 /****************************************************************************
  * Name: netdev_iob_replace / netdev_iob_replace_l2
@@ -1188,6 +1332,164 @@ void netdev_iob_release(FAR struct net_driver_s *dev);
 
 FAR struct iob_s *netdev_iob_clone(FAR struct net_driver_s *dev,
                                    bool throttled);
+
+/****************************************************************************
+ * Name: netdev_ipv4_add/del
+ *
+ * Description:
+ *   Add or delete an IPv4 address on the network device
+ *
+ * Returned Value:
+ *   OK             - Success
+ *   -EINVAL        - Invalid address or prefix length
+ *   -EEXIST        - Address already exists with the same prefix length
+ *   -ENOSPC        - No available slot for a new address
+ *   -EADDRNOTAVAIL - Delete on non-existent address
+ *
+ * Assumptions:
+ *   The caller has locked the network.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_NET_IPv4
+int netdev_ipv4_add(FAR struct net_driver_s *dev, in_addr_t addr,
+                    unsigned int preflen);
+int netdev_ipv4_del(FAR struct net_driver_s *dev, in_addr_t addr,
+                    unsigned int preflen);
+#endif
+
+/****************************************************************************
+ * Name: netdev_ipv4_srcaddr/srcifaddr
+ *
+ * Description:
+ *   Get the source IPv4 address to use for transmitted packets.
+ *   If we are responding to a received packet, use the destination address
+ *   from that packet.  If we are initiating communication, pick a local
+ *   address that best matches the destination address.
+ *
+ * Input parameters:
+ *   dev - Network device that packet is being transmitted from
+ *   dst - Address to compare against when choosing local address.
+ *
+ * Returned Value:
+ *   netdev_ipv4_srcaddr() returns an in_addr_t (which may be INADDR_ANY if
+ *   no address is configured).  netdev_ipv4_srcifaddr() returns a pointer
+ *   to a struct netdev_ifaddr4_s contained in net_driver_s (never NULL).
+ *
+ * Assumptions:
+ *   The caller has locked the network.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_NET_IPv4
+in_addr_t netdev_ipv4_srcaddr(FAR struct net_driver_s *dev, in_addr_t dst);
+FAR const struct netdev_ifaddr4_s *
+netdev_ipv4_srcifaddr(FAR struct net_driver_s *dev, in_addr_t dst);
+#endif
+
+/****************************************************************************
+ * Name: netdev_ipv4_lookup
+ *
+ * Description:
+ *   Look up an IPv4 address in the network device's IPv4 addresses
+ *
+ * Input Parameters:
+ *   dev     - The network device to use in the lookup
+ *   addr    - The IPv4 address to be looked up
+ *   maskcmp - If true, then the IPv4 address is compared to the network
+ *             device's IPv4 addresses with mask compare.
+ *             If false, then the IPv4 address should be exactly the same as
+ *             the network device's IPv4 address.
+ *
+ * Returned Value:
+ *   A pointer to the matching IPv4 address entry is returned on success.
+ *   NULL is returned if the IPv4 address is not found in the device.
+ *
+ * Assumptions:
+ *   The caller has locked the network.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_NET_IPv4
+FAR struct netdev_ifaddr4_s *
+netdev_ipv4_lookup(FAR struct net_driver_s *dev, in_addr_t addr,
+                   bool maskcmp);
+#endif
+
+/****************************************************************************
+ * Name: netdev_ipv4_is_broadcast
+ *
+ * Description:
+ *   Check whether an IPv4 address is a subnet-directed broadcast address
+ *   for any IPv4 address configured on the network device.
+ *
+ * Input Parameters:
+ *   dev  - The network device to check
+ *   addr - The IPv4 address to check
+ *
+ * Returned Value:
+ *   true if addr is a subnet-directed broadcast address on dev;
+ *   false otherwise.
+ *
+ * Assumptions:
+ *   The caller has locked the network.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_NET_IPv4
+bool netdev_ipv4_is_broadcast(FAR struct net_driver_s *dev, in_addr_t addr);
+#endif
+
+/****************************************************************************
+ * Name: netdev_ipv4_foreach
+ *
+ * Description:
+ *   Enumerate each IPv4 address on a network device.  This function will
+ *   terminate when either (1) all addresses have been enumerated or (2) when
+ *   a callback returns any non-zero value.
+ *
+ * Input Parameters:
+ *   dev      - The network device
+ *   callback - Will be called for each IPv4 address
+ *   arg      - Opaque user argument passed to callback()
+ *
+ * Returned Value:
+ *   Zero:     Enumeration completed
+ *   Non-zero: Enumeration terminated early by callback
+ *
+ * Assumptions:
+ *   The network is locked.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_NET_IPv4
+int netdev_ipv4_foreach(FAR struct net_driver_s *dev,
+                        devif_ipv4_callback_t callback, FAR void *arg);
+#endif
+
+/****************************************************************************
+ * Name: netdev_iob_clone_alloc
+ *
+ * Description:
+ *   Clone an IOB chain into a buffer for dev, from its allocator (d_alloc)
+ *   or the global pool when it supplies none, with CONFIG_NET_LL_GUARDSIZE
+ *   reserved at the head.  For a copy that is sent on dev, e.g. a
+ *   forwarded packet.  A d_alloc device must still accept a foreign
+ *   buffer on transmit, as the pool fallback hands it one.
+ *
+ * Input Parameters:
+ *   dev       - The device the copy is sent on.
+ *   iob       - The IOB chain to clone.
+ *   throttled - Draw from the throttled reserve when true.
+ *
+ * Assumptions:
+ *   The caller has locked the network.
+ *
+ ****************************************************************************/
+
+FAR struct iob_s *netdev_iob_clone_alloc(FAR struct net_driver_s *dev,
+                                         FAR struct iob_s *iob,
+                                         bool throttled);
 
 /****************************************************************************
  * Name: netdev_ipv6_add/del

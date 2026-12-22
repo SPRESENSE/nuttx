@@ -1,5 +1,5 @@
 /****************************************************************************
- * sched/clock/clock_realtime2absticks.c
+ * arch/arm/src/gd32h7/gd32h7_lpdts.h
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -20,52 +20,38 @@
  *
  ****************************************************************************/
 
+#ifndef __ARCH_ARM_SRC_GD32H7_GD32H7_LPDTS_H
+#define __ARCH_ARM_SRC_GD32H7_GD32H7_LPDTS_H
+
 /****************************************************************************
  * Included Files
  ****************************************************************************/
 
 #include <nuttx/config.h>
 
-#include <time.h>
-#include <errno.h>
-#include <nuttx/debug.h>
-#include "clock/clock.h"
-
 /****************************************************************************
- * Public Functions
+ * Public Function Prototypes
  ****************************************************************************/
 
+#ifdef CONFIG_GD32H7_LPDTS
+
 /****************************************************************************
- * Name: clock_realtime2absticks
+ * Name: gd32_lpdts_register
  *
  * Description:
- *   Convert real time to monotonic ticks.
+ *   Register the low power digital temperature sensor (LPDTS) as the
+ *   temperature sensor /dev/uorb/sensor_temp<devno>.  Each read starts a
+ *   measurement and returns a struct sensor_temp.
  *
  * Input Parameters:
- *   mono - Return the converted time here.
- *   abstime - Convert this absolute time to ticks
+ *   devno - The number of the sensor device
  *
  * Returned Value:
- *   OK (0) on success; a negated errno value on failure.
- *
- * Assumptions:
- *   Interrupts should be disabled so that the time is not changing during
- *   the calculation
+ *   Zero (OK) on success; a negated errno value on failure.
  *
  ****************************************************************************/
 
-int clock_realtime2absticks(FAR const struct timespec *reltime,
-                            FAR clock_t *absticks)
-{
-#ifndef CONFIG_CLOCK_TIMEKEEPING
-  struct timespec mono;
+int gd32_lpdts_register(int devno);
 
-  clock_timespec_subtract(reltime, &g_basetime, &mono);
-
-  *absticks = clock_time2ticks(&mono);
-
-  return OK;
-#else
-  return -ENOSYS;
-#endif
-}
+#endif /* CONFIG_GD32H7_LPDTS */
+#endif /* __ARCH_ARM_SRC_GD32H7_GD32H7_LPDTS_H */

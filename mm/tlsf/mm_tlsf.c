@@ -49,6 +49,7 @@
 #include <nuttx/mm/mempool.h>
 #include <nuttx/sched.h>
 #include <nuttx/sched_note.h>
+#include <nuttx/tls.h>
 #include <nuttx/trace.h>
 #include <nuttx/pgalloc.h>
 
@@ -1707,6 +1708,7 @@ void mm_memdump(FAR struct mm_heap_s *heap,
   pid_t pid = dump->pid;
 
   memset(&priv, 0, sizeof(struct mm_memdump_priv_s));
+  priv.dump.pid = pid;
 
 #ifdef CONFIG_MM_RECORD_SEQNO
   if (dump->seqmin == 0 && dump->seqmax == 0)

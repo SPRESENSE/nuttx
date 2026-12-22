@@ -1,5 +1,5 @@
 /****************************************************************************
- * mm/iob/iob_free_queue.c
+ * arch/arm/src/gd32h7/gd32h7_tmu.h
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -20,65 +20,37 @@
  *
  ****************************************************************************/
 
+#ifndef __ARCH_ARM_SRC_GD32H7_GD32H7_TMU_H
+#define __ARCH_ARM_SRC_GD32H7_GD32H7_TMU_H
+
 /****************************************************************************
  * Included Files
  ****************************************************************************/
 
-#include <nuttx/mm/iob.h>
-
-#include "iob.h"
+#include <nuttx/config.h>
 
 /****************************************************************************
- * Public Functions
+ * Public Function Prototypes
  ****************************************************************************/
 
+#ifdef CONFIG_GD32H7_TMU
+
 /****************************************************************************
- * Name: iob_free_queue
+ * Name: gd32_tmu_register
  *
  * Description:
- *   Free an entire queue of I/O buffer chains.
+ *   Register the trigonometric math unit (TMU) as the CORDIC device at
+ *   path, for example "/dev/cordic0".  Use it with MATHIOC_CORDIC_CALC.
+ *
+ * Input Parameters:
+ *   path - The path of the device
+ *
+ * Returned Value:
+ *   Zero (OK) on success; a negated errno value on failure.
  *
  ****************************************************************************/
 
-void iob_free_queue(FAR struct iob_queue_s *qhead)
-{
-  FAR struct iob_s *iob;
-  FAR struct iob_s *next_chain;
-  FAR struct iob_s *last;
+int gd32_tmu_register(FAR const char *path);
 
-  /* Detach the list from the queue head */
-
-  iob = qhead->qh_head;
-  qhead->qh_head = NULL;
-  qhead->qh_tail = NULL;
-
-  /* Free each I/O buffer chain */
-
-  while (iob != NULL)
-    {
-      /* Find the last IOB in this chain */
-
-      last = iob;
-      while (!IOB_FLAG_TEST(last, IOB_CHAIN_END))
-        {
-          last = IOB_LINK_GET(last);
-        }
-
-      /* Save next chain head before freeing */
-
-      next_chain = IOB_LINK_GET(last);
-
-      /* Detach this chain */
-
-      last->io_flink = NULL;
-
-      /* Free this chain */
-
-      iob_free_chain(iob);
-
-      /* Move to next chain */
-
-      iob = next_chain;
-    }
-}
-
+#endif /* CONFIG_GD32H7_TMU */
+#endif /* __ARCH_ARM_SRC_GD32H7_GD32H7_TMU_H */

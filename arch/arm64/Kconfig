@@ -45,7 +45,7 @@ endchoice # ARM64 Toolchain Selection
 
 choice
 	prompt "ARM64 chip selection"
-	default ARCH_CHIP_QEMU
+	default ARCH_CHIP_QEMU_ARM64
 
 config ARCH_CHIP_AM62X
 	bool "TI AM62x"
@@ -103,7 +103,7 @@ config ARCH_CHIP_RK3588
 		Rockchip RK3588 and RK3588S SoCs with GICv3, PSCI and early
 		UART support.
 
-config ARCH_CHIP_QEMU
+config ARCH_CHIP_QEMU_ARM64
 	bool "QEMU virt platform (ARMv8a)"
 	select ARCH_HAVE_ADDRENV
 	select ARCH_HAVE_ELF_EXECUTABLE
@@ -118,7 +118,7 @@ config ARCH_CHIP_QEMU
 	---help---
 		QEMU virt platform (ARMv8a)
 
-config ARCH_CHIP_GOLDFISH
+config ARCH_CHIP_GOLDFISH_ARM64
 	bool "goldfish platform (ARMv8a)"
 	select ARCH_CORTEX_A53
 	select ARCH_HAVE_MULTICPU
@@ -430,8 +430,8 @@ config ARCH_CHIP
 	default "rk3399"    if ARCH_CHIP_RK3399
 	default "rk3588"    if ARCH_CHIP_RK3588
 	default "zynq-mpsoc" if ARCH_CHIP_ZYNQ_MPSOC
-	default "qemu"      if ARCH_CHIP_QEMU
-	default "goldfish"  if ARCH_CHIP_GOLDFISH
+	default "qemu"      if ARCH_CHIP_QEMU_ARM64
+	default "goldfish"  if ARCH_CHIP_GOLDFISH_ARM64
 	default "fvp-v8r"   if ARCH_CHIP_FVP_ARMV8R
 	default "imx8"      if ARCH_CHIP_IMX8
 	default "imx9"      if ARCH_CHIP_IMX9
@@ -511,6 +511,18 @@ config ARM64_GICV3_SPI_ROUTING_CPU0
 	---help---
 		Configure SPI interrupt affinity routing to CPU0 by default.
 
+config ARM64_GICV3_LEGACY_IRQ0
+	int "Base INTID for PCI legacy INTx (INTA)"
+	default -1
+	---help---
+		Base GIC INTID for PCI legacy INTA; INTB/INTC/INTD follow at
+		+1/+2/+3. The INTID equals GIC_SPI_INT_BASE (32) plus the SPI
+		offset that the PCIe host bridge's device-tree interrupt-map
+		assigns to INTA. QEMU's "virt" machine wires INTA..INTD to SPI
+		3..6, so set this to 35 for QEMU virt targets. A negative value
+		disables legacy INTx mapping (up_get_legacy_irq() returns
+		-ENOTSUP).
+
 endif
 
 config ARM64_SEMIHOSTING_HOSTFS
@@ -538,6 +550,14 @@ config ARM64_SEMIHOSTING_POWEROFF
 	---help---
 		Enable use of semihosting function to poweroff target.
 
+config ARM64_GENERIC_TIMER
+	bool "Using ARM Generic Timer as Oneshot Timer"
+	default y
+	select ONESHOT
+	select ONESHOT_COUNT
+	---help---
+		Using ARM Generic Timer as Oneshot Timer.
+
 config ARM64_DCACHE_DISABLE
 	bool "Disable DCACHE at __start"
 	default n
@@ -545,6 +565,11 @@ config ARM64_DCACHE_DISABLE
 config ARM64_ICACHE_DISABLE
 	bool "Disable ICACHE at __start"
 	default n
+
+config ARM64_BACKGROUND_REGION
+	bool "Enable Background region"
+	default n
+	depends on ARCH_HAVE_MPU
 
 config ARM64_VA_BITS
 	int "Virtual address space size"
@@ -584,7 +609,7 @@ if ARCH_CHIP_RK3588
 source "arch/arm64/src/rk3588/Kconfig"
 endif
 
-if ARCH_CHIP_QEMU
+if ARCH_CHIP_QEMU_ARM64
 source "arch/arm64/src/qemu/Kconfig"
 endif
 
@@ -600,7 +625,7 @@ if ARCH_CHIP_IMX9
 source "arch/arm64/src/imx9/Kconfig"
 endif
 
-if ARCH_CHIP_GOLDFISH
+if ARCH_CHIP_GOLDFISH_ARM64
 source "arch/arm64/src/goldfish/Kconfig"
 endif
 

@@ -34,7 +34,11 @@ list(APPEND SRCS arm64_getintstack.c arm64_registerdump.c)
 list(APPEND SRCS arm64_perf.c arm64_tcbinfo.c arm64_cpuidlestack.c)
 
 # Common C source files ( hardware BSP )
-list(APPEND SRCS arm64_arch_timer.c arm64_cache.c)
+if(CONFIG_ARM64_GENERIC_TIMER)
+  list(APPEND SRCS arm64_arch_timer.c)
+endif()
+
+list(APPEND SRCS arm64_cache.c)
 list(APPEND SRCS arm64_doirq.c arm64_fatal.c)
 list(APPEND SRCS arm64_syscall.c)
 list(APPEND SRCS arm64_modifyreg8.c arm64_modifyreg16.c arm64_modifyreg32.c)
@@ -77,6 +81,16 @@ endif()
 
 if(CONFIG_ARCH_HAVE_MMU)
   list(APPEND SRCS arm64_mmu.c)
+  if(CONFIG_ARCH_TOOLCHAIN_CLANG)
+    set_source_files_properties(
+      arm64_mmu.c DIRECTORY ${CMAKE_CURRENT_LIST_DIR}/../../..
+      PROPERTIES COMPILE_FLAGS
+                 "-fno-profile-instr-generate -fno-coverage-mapping")
+  else()
+    set_source_files_properties(
+      arm64_mmu.c DIRECTORY ${CMAKE_CURRENT_LIST_DIR}/../../..
+      PROPERTIES COMPILE_FLAGS "-fno-profile-arcs")
+  endif()
 
   # Outside a kernel build, drivers/misc/addrenv.c defines the same entry point
   # from a table.

@@ -1038,7 +1038,8 @@ static int netdev_ifr_ioctl(FAR struct socket *psock, int cmd,
     {
 #ifdef CONFIG_NET_IPv4
       case SIOCGIFADDR:  /* Get IP address */
-        ioctl_get_ipv4addr(&req->ifr_addr, dev->d_ipaddr);
+        idx = MIN(idx, CONFIG_NETDEV_MAX_IPv4_ADDR - 1);
+        ioctl_get_ipv4addr(&req->ifr_addr, dev->d_ipv4[idx].addr);
         break;
 
       case SIOCGIFDSTADDR:  /* Get P-to-P address */
@@ -1050,8 +1051,9 @@ static int netdev_ifr_ioctl(FAR struct socket *psock, int cmd,
         break;
 
       case SIOCGIFBRDADDR:  /* Get broadcast IP address */
-        ioctl_get_ipv4broadcast(&req->ifr_broadaddr, dev->d_ipaddr,
-                                dev->d_netmask, dev->d_flags);
+        idx = MIN(idx, CONFIG_NETDEV_MAX_IPv4_ADDR - 1);
+        ioctl_get_ipv4broadcast(&req->ifr_broadaddr, dev->d_ipv4[idx].addr,
+                                dev->d_ipv4[idx].mask, dev->d_flags);
         break;
 
       case SIOCSIFBRDADDR:  /* Set broadcast IP address */
@@ -1059,11 +1061,13 @@ static int netdev_ifr_ioctl(FAR struct socket *psock, int cmd,
         break;
 
       case SIOCGIFNETMASK:  /* Get network mask */
-        ioctl_get_ipv4addr(&req->ifr_addr, dev->d_netmask);
+        idx = MIN(idx, CONFIG_NETDEV_MAX_IPv4_ADDR - 1);
+        ioctl_get_ipv4addr(&req->ifr_addr, dev->d_ipv4[idx].mask);
         break;
 
       case SIOCSIFNETMASK:  /* Set network mask */
-        ioctl_set_ipv4addr(&dev->d_netmask, &req->ifr_addr);
+        idx = MIN(idx, CONFIG_NETDEV_MAX_IPv4_ADDR - 1);
+        ioctl_set_ipv4addr(&dev->d_ipv4[idx].mask, &req->ifr_addr);
         break;
 #endif
 
@@ -1134,10 +1138,10 @@ static int netdev_ifr_ioctl(FAR struct socket *psock, int cmd,
 
       case SIOCGLIFMTU:  /* Get MTU size */
       case SIOCGIFMTU:   /* Get MTU size */
-        req->ifr_mtu = NETDEV_PKTSIZE(dev) - dev->d_llhdrlen;
+        req->ifr_mtu = netdev_getmtu(dev);
         break;
       case SIOCSIFMTU:   /* Set MTU size */
-        NETDEV_PKTSIZE(dev) = req->ifr_mtu + dev->d_llhdrlen;
+        ret = netdev_setmtu(dev, req->ifr_mtu);
         break;
 
 #ifdef CONFIG_NET_ICMPv6_AUTOCONF
@@ -1324,15 +1328,17 @@ static int netdev_ifr_ioctl(FAR struct socket *psock, int cmd,
 #ifdef CONFIG_NET_IPv4
         if (psock->s_domain != PF_INET6)
           {
-            if (net_ipv4addr_cmp(dev->d_ipaddr,
+            idx = MIN(idx, CONFIG_NETDEV_MAX_IPv4_ADDR - 1);
+            if (net_ipv4addr_cmp(dev->d_ipv4[idx].addr,
                 ((FAR struct sockaddr_in *)&req->ifr_addr)->sin_addr.s_addr))
               {
                 break;
               }
 
-            ioctl_set_ipv4addr(&dev->d_ipaddr, &req->ifr_addr);
+            ioctl_set_ipv4addr(&dev->d_ipv4[idx].addr, &req->ifr_addr);
             netlink_device_notify_ipaddr(dev, RTM_NEWADDR, AF_INET,
-                         &dev->d_ipaddr, net_ipv4_mask2pref(dev->d_netmask));
+              &dev->d_ipv4[idx].addr,
+              net_ipv4_mask2pref(dev->d_ipv4[idx].mask));
 
 #ifdef CONFIG_NET_ARP_ACD
             arp_acd_set_addr(dev);
@@ -1360,9 +1366,11 @@ static int netdev_ifr_ioctl(FAR struct socket *psock, int cmd,
 #ifdef CONFIG_NET_IPv4
         if (psock->s_domain != PF_INET6)
           {
+            idx = MIN(idx, CONFIG_NETDEV_MAX_IPv4_ADDR - 1);
             netlink_device_notify_ipaddr(dev, RTM_DELADDR, AF_INET,
-                         &dev->d_ipaddr, net_ipv4_mask2pref(dev->d_netmask));
-            dev->d_ipaddr = 0;
+              &dev->d_ipv4[idx].addr,
+              net_ipv4_mask2pref(dev->d_ipv4[idx].mask));
+            dev->d_ipv4[idx].addr = 0;
           }
 #endif
 
@@ -1980,89 +1988,51 @@ ssize_t net_ioctl_arglen(uint8_t domain, int cmd)
       return arglen;
     }
 
-  switch (cmd)
-    {
-      case FIONBIO:
-      case FIONSPACE:
-      case FIONREAD:
-        return sizeof(int);
-
-      case FIOC_FILEPATH:
-        return PATH_MAX;
-
-      case SIOCGIFCONF:
-        return sizeof(struct ifconf);
-
-      case SIOCGLIFCONF:
-        return sizeof(struct lifconf);
-
-      case SIOCGIPMSFILTER:
-      case SIOCSIPMSFILTER:
-        return sizeof(struct ip_msfilter);
-
-      case SIOCSARP:
-      case SIOCDARP:
-      case SIOCGARP:
-        return sizeof(struct arpreq);
-
-      case SIOCADDRT:
-      case SIOCDELRT:
-        return sizeof(struct rtentry);
-
-      case SIOCDENYINETSOCK:
-        return sizeof(uint8_t);
-
-      case SIOCGETCONTEXT:
-      case SIOCSETCONTEXT:
-        return sizeof(struct socket_context_s);
-
-      default:
 #ifdef CONFIG_NETDEV_IOCTL
 #  ifdef CONFIG_NETDEV_WIRELESS_IOCTL
-        if (_WLIOCVALID(cmd))
-          {
-            return sizeof(struct iwreq);
-          }
+  if (_WLIOCVALID(cmd))
+    {
+      return sizeof(struct iwreq);
+    }
 #  endif
 
 #  ifdef CONFIG_WIRELESS_IEEE802154
-        if (_MAC802154IOCVALID(cmd))
-          {
-            return sizeof(struct ieee802154_netmac_s);
-          }
+  if (_MAC802154IOCVALID(cmd))
+    {
+      return sizeof(struct ieee802154_netmac_s);
+    }
 #  endif
 
 #  ifdef CONFIG_WIRELESS_PKTRADIO
-        if (_PKRADIOIOCVALID(cmd))
-          {
-            return sizeof(struct pktradio_ifreq_s);
-          }
+  if (_PKRADIOIOCVALID(cmd))
+    {
+      return sizeof(struct pktradio_ifreq_s);
+    }
 #  endif
 
 #  ifdef CONFIG_WIRELESS_BLUETOOTH
-        if (_BLUETOOTHIOCVALID(cmd))
-          {
-            return sizeof(struct btreq_s);
-          }
+  if (_BLUETOOTHIOCVALID(cmd))
+    {
+      return sizeof(struct btreq_s);
+    }
 #  endif
 
 #  ifdef CONFIG_NETDEV_MODEM_LTE_IOCTL
-        if (_LTEIOCVALID(cmd))
-          {
-            switch (cmd)
-              {
-                case SIOCLTECMD:
-                  return sizeof(struct lte_ioctl_data_s);
+  if (_LTEIOCVALID(cmd))
+    {
+      switch (cmd)
+        {
+          case SIOCLTECMD:
+            return sizeof(struct lte_ioctl_data_s);
 
-                default:
-                  return sizeof(struct lte_smsreq_s);
-              }
-          }
+          default:
+            return sizeof(struct lte_smsreq_s);
+        }
+    }
 #  endif
 #endif
 
-        return -ENOTTY;
-    }
+  return _IOC_SIZE(cmd) == 0 ? -ENOTTY : _IOC_SIZE(cmd);
 }
 
 /****************************************************************************

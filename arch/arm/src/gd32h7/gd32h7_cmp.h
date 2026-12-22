@@ -1,5 +1,5 @@
 /****************************************************************************
- * mm/iob/iob_concat.c
+ * arch/arm/src/gd32h7/gd32h7_cmp.h
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -20,49 +20,55 @@
  *
  ****************************************************************************/
 
+#ifndef __ARCH_ARM_SRC_GD32H7_GD32H7_CMP_H
+#define __ARCH_ARM_SRC_GD32H7_GD32H7_CMP_H
+
 /****************************************************************************
  * Included Files
  ****************************************************************************/
 
 #include <nuttx/config.h>
 
-#include <assert.h>
-#include <string.h>
+#include <nuttx/analog/comp.h>
 
-#include <nuttx/mm/iob.h>
-
-#include "iob.h"
+#include "hardware/gd32h7_cmp.h"
 
 /****************************************************************************
- * Public Functions
+ * Public Function Prototypes
  ****************************************************************************/
 
+#ifdef CONFIG_GD32H7_CMP
+
+#ifdef __cplusplus
+extern "C"
+{
+#endif
+
 /****************************************************************************
- * Name: iob_concat
+ * Name: gd32_cmp_initialize
  *
  * Description:
- *   Concatenate iob_s chain iob2 to iob1.
+ *   Return the comparator device of CMP0 or CMP1, to be registered with
+ *   comp_register(), for example as "/dev/comp0".  The inputs, the
+ *   hysteresis, the polarity, the speed, the blanking, the digital filter
+ *   and the edges that wake up poll() come from the Kconfig options of the
+ *   comparator.  The comparator is configured and enabled by the first
+ *   open() of the device.
+ *
+ * Input Parameters:
+ *   cmp - The comparator: 0 or 1
+ *
+ * Returned Value:
+ *   The comparator device on success; NULL if the comparator is not
+ *   enabled in the configuration.
  *
  ****************************************************************************/
 
-void iob_concat(FAR struct iob_s *iob1, FAR struct iob_s *iob2)
-{
-  IOB_ASSERT_UNSHARED(iob1);
-  IOB_ASSERT_UNSHARED(iob2);
+FAR struct comp_dev_s *gd32_cmp_initialize(int cmp);
 
-  /* Combine the total packet size */
-
-  iob1->io_pktlen += iob2->io_pktlen;
-  iob2->io_pktlen  = 0;
-
-  /* Find the last buffer in the iob1 buffer chain */
-
-  while (IOB_LINK_GET(iob1) != NULL)
-    {
-      iob1 = IOB_LINK_GET(iob1);
-    }
-
-  /* Then connect iob2 buffer chain to the end of the iob1 chain */
-
-  iob1->io_flink = iob2;
+#ifdef __cplusplus
 }
+#endif
+
+#endif /* CONFIG_GD32H7_CMP */
+#endif /* __ARCH_ARM_SRC_GD32H7_GD32H7_CMP_H */

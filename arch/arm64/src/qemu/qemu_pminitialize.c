@@ -1,5 +1,5 @@
 /****************************************************************************
- * mm/iob/iob_trimhead_queue.c
+ * arch/arm64/src/qemu/qemu_pminitialize.c
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -24,48 +24,16 @@
  * Included Files
  ****************************************************************************/
 
-#include <nuttx/mm/iob.h>
+#include <nuttx/config.h>
+#include <nuttx/power/pm.h>
 
-#include "iob.h"
+#include "arm64_internal.h"
 
 /****************************************************************************
  * Public Functions
  ****************************************************************************/
 
-/****************************************************************************
- * Name: iob_trimhead_queue
- *
- * Description:
- *   Remove bytes from the beginning of an I/O chain at the head of the
- *   queue.  Emptied I/O buffers are freed and, hence, the head of the
- *   queue may change.
- *
- *   This function is just a wrapper around iob_trimhead() that assures that
- *   the I/O buffer chain at the head of queue is modified with the trimming
- *   operation.
- *
- * Returned Value:
- *   The new I/O buffer chain at the head of the queue is returned.
- *
- ****************************************************************************/
-
-FAR struct iob_s *iob_trimhead_queue(FAR struct iob_queue_s *qhead,
-                                     unsigned int trimlen)
+void arm64_pminitialize(void)
 {
-  FAR struct iob_s *iob;
-
-  /* Get the I/O buffer chain at the head of the queue */
-
-  iob = qhead->qh_head;
-  if (iob)
-    {
-      /* Trim the I/O buffer chain and update the queue head */
-
-      iob = iob_trimhead(iob, trimlen);
-      qhead->qh_head = iob;
-    }
-
-  /* Return the new I/O buffer chain at the head of the queue */
-
-  return iob;
+  pm_initialize();
 }

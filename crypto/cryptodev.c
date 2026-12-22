@@ -179,6 +179,8 @@ static void cryptodev_req_copyout(FAR struct crypt_op *cop,
 static int cryptodev_dispatch(FAR struct cryptop *crp);
 static int cryptodev_dispatch_async(FAR struct fcrypt *fcr,
                                     FAR struct cryptodev_req *req);
+static int cryptodev_stateless(FAR struct fcrypt *,
+                               FAR struct crypt_stateless *);
 static int cryptodev_cancel(FAR struct fcrypt *, uint32_t);
 static int cryptodevop_cb(FAR struct cryptop *);
 static int cryptodev_getopstatus(FAR struct fcrypt *,
@@ -453,6 +455,9 @@ static int cryptof_ioctl(FAR struct file *filep,
 
         error = cryptodev_op(fcr, cse, cop);
         break;
+      case CIOCCRYPTSTATELESS:
+        error = cryptodev_stateless(fcr, (FAR struct crypt_stateless *)arg);
+        break;
       case CIOCCRYPTRET:
         error = cryptodev_getopstatus(fcr, (FAR struct crypt_op *)arg);
         break;
@@ -575,7 +580,8 @@ static int cryptodev_dispatch(FAR struct cryptop *crp)
 {
   uint32_t hid = (crp->crp_sid >> 32) & 0xffffffff;
 
-  if (hid >= crypto_drivers_num ||
+  if ((crp->crp_flags & CRYPTO_F_STATELESS) ||
+      hid >= crypto_drivers_num ||
       crypto_drivers[hid].cc_process == NULL ||
       (crypto_drivers[hid].cc_flags & CRYPTOCAP_F_SOFTWARE))
     {
@@ -862,6 +868,67 @@ static int cryptodev_dispatch_async(FAR struct fcrypt *fcr,
   return OK;
 }
 
+/****************************************************************************
+ * Name: cryptodev_stateless
+ *
+ * Description:
+ *   Run one complete op without a session, built from the session_op and
+ *   crypt_op the caller passes together. It completes inside the ioctl,
+ *   or with COP_FLAG_CBIMM in the background like a session op.
+ *
+ ****************************************************************************/
+
+static int cryptodev_stateless(FAR struct fcrypt *fcr,
+                               FAR struct crypt_stateless *cst)
+{
+  FAR struct session_op *sop = &cst->sop;
+  FAR struct crypt_op *cop = &cst->cop;
+  FAR struct cryptodev_req *req;
+  bool txform;
+  bool thash;
+  int error;
+
+  if (cop->flags & COP_FLAG_CANCEL)
+    {
+      return cryptodev_cancel(fcr, cop->reqid);
+    }
+
+  /* A stateless op is one whole operation and gives its result at once,
+   * so the streaming flags do not apply.
+   */
+
+  cop->flags &= ~(COP_FLAG_UPDATE | COP_FLAG_UPDATE_AAD);
+
+  error = cryptodev_check_alg(sop, &txform, &thash);
+  if (error < 0)
+    {
+      return error;
+    }
+
+  req = cryptodev_req_alloc(cop);
+  if (req == NULL)
+    {
+      return -ENOMEM;
+    }
+
+  cryptodev_req_copyin(req, cop);
+  cryptodev_build_op(req, sop, cop, txform, thash, 0);
+  req->crp.crp_flags |= CRYPTO_F_STATELESS;
+  if (cop->flags & COP_FLAG_CBIMM)
+    {
+      return cryptodev_dispatch_async(fcr, req);
+    }
+
+  error = cryptodev_dispatch(&req->crp);
+  if (error >= 0)
+    {
+      cryptodev_req_copyout(cop, &req->crp);
+    }
+
+  cryptodev_req_free(&req->crp);
+  return error;
+}
+
 static int cryptodev_op(FAR struct fcrypt *fcr,
                         FAR struct csession *cse,
                         FAR struct crypt_op *cop)
@@ -932,6 +999,13 @@ static int cryptodev_cancel(FAR struct fcrypt *fcr, uint32_t reqid)
     {
       if (crp->crp_reqid == reqid)
         {
+          if (crp->crp_flags & CRYPTO_F_STATELESS)
+            {
+              crp->crp_flags |= CRYPTO_F_CANCEL;
+              spin_unlock_irqrestore(&fcr->lock, flags);
+              return OK;
+            }
+
           sid = crp->crp_sid;
           crp->crp_flags |= CRYPTO_F_CANCEL;
           spin_unlock_irqrestore(&fcr->lock, flags);

@@ -29,6 +29,7 @@
 #include <assert.h>
 
 #include <nuttx/arch.h>
+#include <nuttx/pci/pci.h>
 #include <nuttx/compiler.h>
 #include <arch/barriers.h>
 #include <arch/irq.h>
@@ -102,16 +103,6 @@ static volatile spinlock_t g_gic_lock = SP_UNLOCKED;
  * Private Functions
  ***************************************************************************/
 
-unused_code static inline void sys_set_bit(unsigned long addr,
-                                           unsigned int bit)
-{
-  uint32_t temp;
-
-  temp = getreg32(addr);
-  temp = temp | (BIT(bit));
-  putreg32(temp, addr);
-}
-
 static inline void sys_clear_bit(unsigned long addr, unsigned int bit)
 {
   uint32_t temp;
@@ -119,15 +110,6 @@ static inline void sys_clear_bit(unsigned long addr, unsigned int bit)
   temp = getreg32(addr);
   temp = temp & ~(BIT(bit));
   putreg32(temp, addr);
-}
-
-unused_code static inline int sys_test_bit(unsigned long addr,
-                                           unsigned int bit)
-{
-  uint32_t temp;
-
-  temp = getreg32(addr);
-  return (temp & BIT(bit));
 }
 
 static inline unsigned long gic_get_rdist(void)
@@ -553,6 +535,12 @@ static void gicv3_cpuif_init(void)
       putreg32(GIC_INT_DEF_PRI_X4, IPRIORITYR(base, intid));
     }
 
+  /* SGI12-15 are Secure Group 1 (G1S); give them the highest priority so
+   * a secure interrupt can always preempt an active non-secure one.
+   */
+
+  putreg32(0x00000000, IPRIORITYR(base, 12));
+
   /* Configure PPIs as level triggered */
 
   putreg32(0, ICFGR(base, 1));
@@ -932,7 +920,16 @@ uint64_t *arm64_decodeirq(uint64_t *regs)
   return regs;
 }
 
-#ifdef CONFIG_ARCH_HIPRI_INTERRUPT
+#ifdef CONFIG_ARCH_TRUSTZONE_SECURE
+uint64_t *arm64_decodefiq(uint64_t *regs)
+{
+  struct arm_smccc_res res;
+
+  arm_smccc_smc(ARM_SMCCC_NUTTX_FOREIGN_INTR,
+                0, 0, 0, 0, 0, 0, 0, &res);
+  return regs;
+}
+#elif defined(CONFIG_ARCH_HIPRI_INTERRUPT)
 uint64_t *arm64_decodefiq(uint64_t *regs)
 {
   int irq;
@@ -1133,5 +1130,33 @@ void arm64_gic_secondary_init(void)
 
 int up_get_legacy_irq(uint32_t devfn, uint8_t line, uint8_t pin)
 {
+#if CONFIG_ARM64_GICV3_LEGACY_IRQ0 >= 0
+  uint8_t slot;
+  uint8_t tmp;
+
+  /* Bare-metal ARM64 has no firmware to program the PCI_INTERRUPT_LINE
+   * register, so the line argument is unused; derive the IRQ from the
+   * interrupt pin and the INTx swizzle instead.
+   */
+
+  UNUSED(line);
+
+  if (pin < 1 || pin > 4)
+    {
+      /* 0 means the device does not use INTx; pin - 1 would underflow
+       * for pin == 0.
+       */
+
+      return -ENOTSUP;
+    }
+
+  slot = PCI_SLOT(devfn);
+  tmp = (pin - 1 + slot) % 4;
+  return CONFIG_ARM64_GICV3_LEGACY_IRQ0 + tmp;
+#else
+  UNUSED(devfn);
+  UNUSED(line);
+  UNUSED(pin);
   return -ENOTSUP;
+#endif
 }

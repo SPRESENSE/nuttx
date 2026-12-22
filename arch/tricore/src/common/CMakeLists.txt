@@ -79,6 +79,14 @@ if(CONFIG_ARCH_HAVE_DEBUG)
   list(APPEND SRCS tricore_hwdebug.c)
 endif()
 
+if(NOT CONFIG_UP AND CONFIG_ARCH_HAVE_IRQTRIGGER)
+  list(APPEND SRCS tricore_cpucall.c)
+endif()
+
+if(CONFIG_ARCH_JUMP_LABEL)
+  list(APPEND SRCS tricore_jump_label.c)
+endif()
+
 target_sources(arch PRIVATE ${SRCS})
 target_sources(nuttx PRIVATE tricore_doirq.c)
 

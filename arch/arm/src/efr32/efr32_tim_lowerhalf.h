@@ -1,5 +1,5 @@
 /****************************************************************************
- * mm/iob/iob_count.c
+ * arch/arm/src/efr32/efr32_tim_lowerhalf.h
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -20,32 +20,49 @@
  *
  ****************************************************************************/
 
+#ifndef __ARCH_ARM_SRC_EFR32_EFR32_TIM_LOWERHALF_H
+#define __ARCH_ARM_SRC_EFR32_EFR32_TIM_LOWERHALF_H
+
 /****************************************************************************
  * Included Files
  ****************************************************************************/
 
 #include <nuttx/config.h>
-#include <nuttx/mm/iob.h>
-#include "iob.h"
 
 /****************************************************************************
- * Public Functions
+ * Public Function Prototypes
  ****************************************************************************/
 
+#ifndef __ASSEMBLY__
+
+#ifdef __cplusplus
+extern "C"
+{
+#endif
+
 /****************************************************************************
- * Name: iob_count
+ * Name: efr32_timer_initialize
  *
  * Description:
- *   Get iob entries count in chain.
+ *   Register one TIMER as a timer device (for example /dev/timer0).  The
+ *   TIMER must be enabled with CONFIG_EFR32_TIMERn_TIMER.  It counts
+ *   microseconds, up to 65536 us on TIMER2-4 (16-bit) and UINT32_MAX us on
+ *   TIMER0/1 (32-bit), and stays stopped until the application starts it.
+ *
+ * Input Parameters:
+ *   devpath - The full path of the timer device
+ *   timer   - The TIMER instance, 0-4
+ *
+ * Returned Value:
+ *   Zero (OK) on success; a negated errno value on failure.
  *
  ****************************************************************************/
 
-int iob_count(FAR struct iob_s *iob)
-{
-  int count;
+int efr32_timer_initialize(FAR const char *devpath, int timer);
 
-  for (count = 0; iob != NULL;
-       iob = IOB_LINK_GET(iob), count++);
-
-  return count;
+#ifdef __cplusplus
 }
+#endif
+
+#endif /* __ASSEMBLY__ */
+#endif /* __ARCH_ARM_SRC_EFR32_EFR32_TIM_LOWERHALF_H */

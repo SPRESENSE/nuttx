@@ -177,10 +177,7 @@ void __nxstart(void)
 #ifdef CONFIG_SCHED_THREAD_LOCAL
   /* Make sure that FS_BASE is not null */
 
-  write_fsbase(x86_64_idle_topstack(0) -
-               CONFIG_IDLETHREAD_STACKSIZE +
-               sizeof(struct tls_info_s) +
-               (_END_TBSS - _START_TDATA));
+  x86_64_tp_boot(0);
 #endif
 
   /* Low-level, pre-OS initialization */

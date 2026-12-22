@@ -28,6 +28,7 @@
 
 #include <sys/types.h>
 #include <sys/socket.h>
+#include <limits.h>
 #include <stdint.h>
 #include <limits.h>
 #include <stdbool.h>
@@ -47,6 +48,10 @@
 #include <nuttx/net/netstats.h>
 #include <nuttx/net/ip.h>
 #include <nuttx/net/icmp.h>
+#ifdef CONFIG_NET_IGMP_SOCKET
+#  include <nuttx/net/igmp.h>
+#  include <nuttx/net/ipopt.h>
+#endif
 
 #include "utils/utils.h"
 #include "socket/socket.h"
@@ -73,6 +78,10 @@ struct icmp_sendto_s
                                         * payload */
   int16_t snd_result;                  /* 0: success; <0:negated errno on
                                         * fail */
+#ifdef CONFIG_NET_IGMP_SOCKET
+  bool snd_igmp;                       /* Raw IPPROTO_IGMP socket */
+  uint8_t snd_ttl;                     /* TTL of an IGMP message */
+#endif
 };
 
 /****************************************************************************
@@ -103,7 +112,8 @@ static void sendto_request(FAR struct net_driver_s *dev,
   FAR struct icmp_hdr_s *icmp;
 
 #ifdef CONFIG_NET_JUMBO_FRAME
-  netdev_iob_prepare_with_size(dev, pstate->snd_buflen + IPv4_HDRLEN);
+  netdev_iob_prepare_with_size(dev, pstate->snd_buflen + IPv4_HDRLEN,
+                               true, UINT_MAX);
 #endif
 
   /* Set-up to send that amount of data. */
@@ -125,7 +135,8 @@ static void sendto_request(FAR struct net_driver_s *dev,
   /* Initialize the IP header. */
 
   ipv4_build_header(IPv4BUF, dev->d_len, IP_PROTO_ICMP,
-                    &dev->d_ipaddr, &pstate->snd_toaddr,
+                    &netdev_ipv4_srcifaddr(dev, pstate->snd_toaddr)->addr,
+                    &pstate->snd_toaddr,
                     IP_TTL_DEFAULT, 0, NULL);
 
   /* Copy the ICMP header and payload into place after the IPv4 header */
@@ -151,6 +162,56 @@ static void sendto_request(FAR struct net_driver_s *dev,
   g_netstats.ipv4.sent++;
 #endif
 }
+
+#ifdef CONFIG_NET_IGMP_SOCKET
+/****************************************************************************
+ * Name: sendto_igmp
+ *
+ * Description:
+ *   Set up to send the IGMP message of a raw IPPROTO_IGMP socket.  The
+ *   IPv4 header has the Router Alert option, as every IGMP message
+ *   (RFC 2236 section 2, RFC 3376 section 4).  The application gives the
+ *   whole IGMP message, its checksum included, as on Linux.
+ *
+ * Assumptions:
+ *   The network is locked.
+ *
+ ****************************************************************************/
+
+static void sendto_igmp(FAR struct net_driver_s *dev,
+                        FAR struct icmp_sendto_s *pstate)
+{
+  uint32_t ra = HTONL(IPOPT_RA);
+  struct ipv4_opt_s opt;
+
+#ifdef CONFIG_NET_JUMBO_FRAME
+  netdev_iob_prepare_with_size(dev, pstate->snd_buflen + IPv4_HDRLEN +
+                               sizeof(ra));
+#endif
+
+  devif_send(dev, pstate->snd_buf, pstate->snd_buflen,
+             IPv4_HDRLEN + sizeof(ra));
+  if (dev->d_sndlen != pstate->snd_buflen)
+    {
+      return;
+    }
+
+  IFF_SET_IPv4(dev->d_flags);
+  dev->d_len = IPv4_HDRLEN + sizeof(ra) + pstate->snd_buflen;
+
+  memcpy(opt.data, &ra, sizeof(ra));
+  opt.len = sizeof(ra);
+  ipv4_build_header(IPv4BUF, dev->d_len, IP_PROTO_IGMP,
+                    &dev->d_ipaddr, &pstate->snd_toaddr,
+                    pstate->snd_ttl, 0, &opt);
+
+  ninfo("Outgoing IGMP packet length: %d\n", dev->d_len);
+
+#ifdef CONFIG_NET_STATISTICS
+  g_netstats.ipv4.sent++;
+#endif
+}
+#endif
 
 /****************************************************************************
  * Name: sendto_eventhandler
@@ -212,7 +273,17 @@ static uint32_t sendto_eventhandler(FAR struct net_driver_s *dev,
 
           ninfo("Send ICMP request\n");
 
-          sendto_request(dev, pstate);
+#ifdef CONFIG_NET_IGMP_SOCKET
+          if (pstate->snd_igmp)
+            {
+              sendto_igmp(dev, pstate);
+            }
+          else
+#endif
+            {
+              sendto_request(dev, pstate);
+            }
+
           if (dev->d_sndlen > 0)
             {
               pstate->snd_result = OK;
@@ -280,16 +351,6 @@ ssize_t icmp_sendmsg(FAR struct socket *psock, FAR const struct msghdr *msg,
   struct icmp_sendto_s state;
   ssize_t ret;
 
-#ifdef CONFIG_NET_IGMP_SOCKET
-  /* Sending on a raw IPPROTO_IGMP socket is not supported yet */
-
-  conn = psock->s_conn;
-  if (conn->proto == IPPROTO_IGMP)
-    {
-      return -EOPNOTSUPP;
-    }
-#endif
-
   /* POSIX: fail with EMSGSIZE if msg_iovlen <= 0 or > IOV_MAX */
 
   if (msg->msg_iovlen == 0 || msg->msg_iovlen > IOV_MAX)
@@ -349,6 +410,16 @@ ssize_t icmp_sendmsg(FAR struct socket *psock, FAR const struct msghdr *msg,
     }
   else
 #endif
+#ifdef CONFIG_NET_IGMP_SOCKET
+  if (conn->proto == IPPROTO_IGMP && conn->mcast_ifindex != 0 &&
+      IN_MULTICAST(NTOHL(inaddr->sin_addr.s_addr)))
+    {
+      /* IP_MULTICAST_IF of a raw IGMP socket */
+
+      dev = netdev_findbyindex(conn->mcast_ifindex);
+    }
+  else
+#endif
     {
       dev = netdev_findby_ripv4addr(INADDR_ANY, inaddr->sin_addr.s_addr);
     }
@@ -368,6 +439,28 @@ ssize_t icmp_sendmsg(FAR struct socket *psock, FAR const struct msghdr *msg,
       ret = -EHOSTUNREACH;
       goto errout;
     }
+
+#ifdef CONFIG_NET_IGMP_SOCKET
+  /* An IGMP message is not fragmented: it must fit behind the IPv4 header
+   * and the Router Alert option.
+   */
+
+  if (conn->proto == IPPROTO_IGMP &&
+      len > NETDEV_PKTSIZE(dev) - (NET_LL_HDRLEN(dev) + IPv4_HDRLEN + 4))
+    {
+      return -EMSGSIZE;
+    }
+
+  /* As on Linux, multicast with TTL 0 does not leave the host.  NuttX does
+   * not loop multicast back to local sockets, so nothing is sent.
+   */
+
+  if (conn->proto == IPPROTO_IGMP && conn->mcast_ttl == 0 &&
+      IN_MULTICAST(NTOHL(inaddr->sin_addr.s_addr)))
+    {
+      return len;
+    }
+#endif
 
 #ifndef CONFIG_NET_IPFRAG
   /* Sanity check if the request len is greater than the net payload len */
@@ -420,6 +513,17 @@ ssize_t icmp_sendmsg(FAR struct socket *psock, FAR const struct msghdr *msg,
   state.snd_buflen = len;                     /* Size of the ICMP header +
                                                * data payload */
 
+#ifdef CONFIG_NET_IGMP_SOCKET
+  /* IGMP: IP_MULTICAST_TTL (default 1) for a multicast address, else
+   * IP_TTL
+   */
+
+  state.snd_igmp   = conn->proto == IPPROTO_IGMP;
+  state.snd_ttl    = IN_MULTICAST(NTOHL(state.snd_toaddr)) ?
+                     conn->mcast_ttl :
+                     conn->ttl != 0 ? conn->ttl : IP_TTL_DEFAULT;
+#endif
+
   conn_dev_lock(&conn->sconn, dev);
 
   /* Set up the callback */
@@ -459,8 +563,7 @@ ssize_t icmp_sendmsg(FAR struct socket *psock, FAR const struct msghdr *msg,
                * destination device.
                */
 
-              if (!net_ipv4addr_maskcmp(state.snd_toaddr, dev->d_ipaddr,
-                                        dev->d_netmask))
+              if (!NETDEV_V4ADDR_ONLINK(dev, state.snd_toaddr))
                 {
                   /* Destination address was not on the local network served
                    * by this device.  If a timeout occurs, then the most

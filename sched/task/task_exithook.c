@@ -51,6 +51,7 @@
 #include "group/group.h"
 #include "signal/signal.h"
 #include "task/task.h"
+#include "timer/timer.h"
 
 /****************************************************************************
  * Private Functions
@@ -497,10 +498,23 @@ static inline void nxtask_exitwakeup(FAR struct tcb_s *tcb, int status)
  *   task_delete will have already removed the tcb from the ready-to-run
  *   list to prevent any further action on this task.
  *
+ * Input Parameters:
+ *   tcb        - The TCB of the exiting task or thread
+ *   status     - The exit status to report to the parent
+ *   exit_state - The task state the task exits from, sampled before the
+ *                TCB was removed from its task list (tcb->task_state is
+ *                TSTATE_TASK_INVALID then).  It is passed to
+ *                nxtask_recover() so that it can tell which wait
+ *                bookkeeping has to be unwound.  Callers that
+ *                exit on their own behalf pass TSTATE_TASK_RUNNING: they
+ *                are the running task and hold no wait bookkeeping.
+ *
  ****************************************************************************/
 
-void nxtask_exithook(FAR struct tcb_s *tcb, int status)
+void nxtask_exithook(FAR struct tcb_s *tcb, int status, tstate_t exit_state)
 {
+  irqstate_t flags;
+
 #ifdef CONFIG_SCHED_DUMP_LEAK
   struct mm_memdump_s dump =
   {
@@ -512,6 +526,24 @@ void nxtask_exithook(FAR struct tcb_s *tcb, int status)
   };
 #endif
 
+#ifndef CONFIG_DISABLE_POSIX_TIMERS
+  /* Release any timers that the task might hold.  We do this before the
+   * PID is released because the timers may still be trying to deliver
+   * signals.
+   */
+
+  timer_deleteall(tcb->pid);
+#endif
+
+  /* The task is being deleted.  Cancel pending timeout events
+   * synchronously so that no in-flight timer callback can touch the TCB
+   * after it is freed.
+   */
+
+  tcb_timer_cancel_sync(tcb);
+
+  flags = enter_critical_section();
+
   /* Under certain conditions, nxtask_exithook() can be called multiple
    * times.  A bit in the TCB was set the first time this function was
    * called.  If that bit is set, then just exit doing nothing more..
@@ -522,11 +554,21 @@ void nxtask_exithook(FAR struct tcb_s *tcb, int status)
 
   nxsched_dumponexit();
 
-  /* If the task was terminated by another task, it may be in an unknown
-   * state.  Make some feeble effort to recover the state.
+  /* The task was terminated by another task while it may have been
+   * blocked.  Its state has been kept TSTATE_TASK_INVALID since the
+   * removal so that an expired wait timer could not wake it again.  Pass
+   * the exit state to nxtask_recover() so that it derives the wait
+   * bookkeeping (semaphore/mqueue counts) to unwind from it, while the
+   * TCB state stays invalid: while the TCB is in no task list, it must
+   * keep failing the wakeup paths' task state checks -- a signal dispatch
+   * that passed the TCB_FLAG_EXIT_PROCESSING gate before the kill can
+   * still reach nxsig_wakeup_task() after this critical section is left
+   * (see nxsig_tcbdispatch()), and it requeues on TSTATE_WAIT_*.  A task
+   * exiting on its own behalf is still the linked, running TCB and keeps
+   * its state throughout.
    */
 
-  nxtask_recover(tcb);
+  nxtask_recover(tcb, exit_state);
 
 #ifdef CONFIG_PERF_EVENTS
   perf_event_task_exit(tcb);
@@ -562,12 +604,6 @@ void nxtask_exithook(FAR struct tcb_s *tcb, int status)
 
   aio_cleanup(tcb->pid);
 
-  /* Leave the task group.  Perhaps discarding any un-reaped child
-   * status (no zombies here!)
-   */
-
-  group_leave(tcb);
-
   /* Deallocate anything left in the TCB's queues */
 
 #ifndef CONFIG_DISABLE_ALL_SIGNALS
@@ -584,4 +620,12 @@ void nxtask_exithook(FAR struct tcb_s *tcb, int status)
       umm_memdump(&dump);
     }
 #endif
+
+  leave_critical_section(flags);
+
+  /* Leave the task group.  Perhaps discarding any un-reaped child
+   * status (no zombies here!)
+   */
+
+  group_leave(tcb);
 }

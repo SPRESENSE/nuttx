@@ -36,7 +36,6 @@
 #include <nuttx/irq.h>
 #include <nuttx/arch.h>
 #include <nuttx/clock.h>
-#include <nuttx/wdog.h>
 
 #include "sched/sched.h"
 #include "semaphore/semaphore.h"
@@ -100,7 +99,7 @@ int nxsem_tickwait(FAR sem_t *sem, clock_t delay)
 
   flags = enter_critical_section();
 
-  wd_start(&rtcb->waitdog, delay, nxsem_timeout, (uintptr_t)rtcb);
+  tcb_timer_start_ticks(rtcb, delay, nxsem_timeout);
 
   /* Now perform the blocking wait */
 
@@ -112,7 +111,7 @@ int nxsem_tickwait(FAR sem_t *sem, clock_t delay)
 
   /* Stop the watchdog timer */
 
-  wd_cancel(&rtcb->waitdog);
+  tcb_timer_cancel(rtcb);
 
 out:
   return ret;

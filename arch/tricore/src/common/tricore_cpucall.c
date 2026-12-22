@@ -1,5 +1,5 @@
 /****************************************************************************
- * mm/iob/iob_remove_queue.c
+ * arch/tricore/src/common/tricore_cpucall.c
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -24,57 +24,41 @@
  * Included Files
  ****************************************************************************/
 
-#include <nuttx/mm/iob.h>
+#include <nuttx/config.h>
 
-#include "iob.h"
+#include <stdint.h>
+
+#include <nuttx/arch.h>
 
 /****************************************************************************
  * Public Functions
  ****************************************************************************/
 
 /****************************************************************************
- * Name: iob_remove_queue
+ * Name: up_send_cpu_call
  *
  * Description:
- *   Remove and return one I/O buffer chain from the head of a queue.
+ *   Send cpu call to target cpu.
+ *
+ * Input Parameters:
+ *   cpuset - The set of CPUs to receive the service request.
  *
  * Returned Value:
- *   Returns a reference to the I/O buffer chain at the head of the queue.
+ *   None.
  *
  ****************************************************************************/
 
-FAR struct iob_s *iob_remove_queue(FAR struct iob_queue_s *iobq)
+void up_send_cpu_call(cpu_set_t cpuset)
 {
-  FAR struct iob_s *iob;
-  FAR struct iob_s *last;
+  uintptr_t src;
+  int i;
 
-  /* Get the I/O buffer chain from the head of the queue */
-
-  iob = iobq->qh_head;
-  if (iob != NULL)
+  for (i = 0; i < CONFIG_NCPUS; i++)
     {
-      /* Find the last IOB in this chain (marked with IOB_CHAIN_END) */
-
-      last = iob;
-      while (!IOB_FLAG_TEST(last, IOB_CHAIN_END))
+      if (CPU_ISSET(i, &cpuset))
         {
-          last = IOB_LINK_GET(last);
+          src = TRICORE_CPUCALL_SRC(i);
+          putreg32(getreg32(src) | TRICORE_SRC_SETR, src);
         }
-
-      /* Update queue head to next chain (or NULL) */
-
-      iobq->qh_head = IOB_LINK_GET(last);
-      if (iobq->qh_head == NULL)
-        {
-          iobq->qh_tail = NULL;
-        }
-
-      /* Detach this chain.  Clearing the link releases the queue's claim
-       * on it too: both live in that field.
-       */
-
-      last->io_flink = NULL;
     }
-
-  return iob;
 }

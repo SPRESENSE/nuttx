@@ -1,5 +1,5 @@
 /****************************************************************************
- * mm/iob/iob_peek_queue.c
+ * arch/arm64/src/imx9/imx9_serial_pl011.c
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -24,33 +24,50 @@
  * Included Files
  ****************************************************************************/
 
-#include <nuttx/mm/iob.h>
+#include <nuttx/config.h>
 
-#include "iob.h"
+#include <nuttx/serial/uart_pl011.h>
+
+#include "arm64_internal.h"
+
+#ifdef USE_SERIALDRIVER
+
+/****************************************************************************
+ * Description
+ ****************************************************************************/
+
+/* Thin arm64-arch shim that redirects the generic lower-half serial init
+ * hooks to the common PL011 driver (drivers/serial/uart_pl011.c). This
+ * file is compiled ONLY when the i.MX9 chip's native LPUART driver
+ * (imx9_lpuart.c, gated on CONFIG_IMX9_LPUARTn) is NOT in use, i.e. when
+ * the board uses the PL011 driver instead.
+ *
+ * Typical consumer: boards that run NuttX as an ACRN VM, where the UART
+ * the guest sees is a PL011 vuart exposed by the hypervisor rather than
+ * the real i.MX LPUART hardware. In that case CONFIG_UART_PL011=y and
+ * CONFIG_UARTn_PL011=y; no CONFIG_IMX9_LPUARTn is selected.
+ *
+ * If in the future a board enables both a real passthrough LPUART and
+ * an additional PL011 vuart, the existing imx9_lpuart.c already defines
+ * arm64_{early,}serialinit(), so this shim is excluded by CMakeLists.
+ */
 
 /****************************************************************************
  * Public Functions
  ****************************************************************************/
 
-/****************************************************************************
- * Name: iob_peek_queue
- *
- * Description:
- *   Return a reference to the I/O buffer chain at the head of a queue. This
- *   is similar to iob_remove_queue except that the I/O buffer chain is in
- *   place at the head of the queue.  The I/O buffer chain may safely be
- *   modified by the caller but must be removed from the queue before it can
- *   be freed.
- *
- * Returned Value:
- *   Returns a reference to the I/O buffer chain at the head of the queue.
- *
- ****************************************************************************/
-
-FAR struct iob_s *iob_peek_queue(FAR struct iob_queue_s *iobq)
+void arm64_earlyserialinit(void)
 {
-  /* Return the I/O buffer chain at the head of the queue */
-
-  return iobq->qh_head;
+#ifdef CONFIG_UART_PL011
+  pl011_earlyserialinit();
+#endif
 }
 
+void arm64_serialinit(void)
+{
+#ifdef CONFIG_UART_PL011
+  pl011_serialinit();
+#endif
+}
+
+#endif /* USE_SERIALDRIVER */

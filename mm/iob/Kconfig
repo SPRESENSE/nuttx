@@ -35,6 +35,375 @@ config MM_IOB
 
 if MM_IOB
 
+if BMP
+
+# Per-CPU IOB pool configuration (up to 6 CPUs, up to 3 pool levels
+# each).  In BMP mode each CPU owns independent IOB pools with its
+# own buffer size, buffer count and memory section.
+
+# --- CPU0 (always present in BMP) ---
+
+config IOB_NPOOLS_CPU0
+	int "Number of IOB pool levels for CPU0"
+	default 1
+	range 1 3
+
+config IOB_NBUFFERS1_CPU0
+	int "Number of I/O buffers (Level 1) for CPU0"
+	default 36 if NET_WRITE_BUFFERS
+	default 24 if !NET_WRITE_BUFFERS && NET_READAHEAD
+	default 8 if !NET_WRITE_BUFFERS && !NET_READAHEAD
+
+config IOB_BUFSIZE1_CPU0
+	int "Payload size of I/O buffer (Level 1) for CPU0"
+	range 196 65535 if NET_TCP_SELECTIVE_ACK && NET_IPv6 && RNDIS
+	range 128 65535 if NET_TCP_SELECTIVE_ACK && (NET_IPv4 || NET_IPv6)
+	default 196
+
+config IOB_SECTION1_CPU0
+	string "Section name of IOB buffer (Level 1) for CPU0"
+	default ""
+
+config IOB_NBUFFERS2_CPU0
+	int "Number of I/O buffers (Level 2) for CPU0"
+	default IOB_NBUFFERS1_CPU0
+	depends on IOB_NPOOLS_CPU0 > 1
+
+config IOB_BUFSIZE2_CPU0
+	int "Payload size of I/O buffer (Level 2) for CPU0"
+	range 1 IOB_BUFSIZE1_CPU0
+	default 128
+	depends on IOB_NPOOLS_CPU0 > 1
+
+config IOB_SECTION2_CPU0
+	string "Section name of IOB buffer (Level 2) for CPU0"
+	default IOB_SECTION1_CPU0
+	depends on IOB_NPOOLS_CPU0 > 1
+
+config IOB_NBUFFERS3_CPU0
+	int "Number of I/O buffers (Level 3) for CPU0"
+	default IOB_NBUFFERS2_CPU0
+	depends on IOB_NPOOLS_CPU0 > 2
+
+config IOB_BUFSIZE3_CPU0
+	int "Payload size of I/O buffer (Level 3) for CPU0"
+	range 1 IOB_BUFSIZE2_CPU0
+	default 64
+	depends on IOB_NPOOLS_CPU0 > 2
+
+config IOB_SECTION3_CPU0
+	string "Section name of IOB buffer (Level 3) for CPU0"
+	default IOB_SECTION2_CPU0
+	depends on IOB_NPOOLS_CPU0 > 2
+
+config IOB_EXTRA_HEADS_CPU0
+	int "Number of pre-allocated extra IOB heads for CPU0"
+	default 0
+	range 0 65535
+	---help---
+		Per-CPU equivalent of IOB_EXTRA_HEADS for BMP builds.  Number of
+		standalone struct iob_s headers pre-allocated in CPU0's head pool
+		g_iob_head_pool_cpu0, used by zero-copy paths such as
+		iob_alloc_with_data() / iob_init_with_data() running on CPU0.
+
+		Set to 0 if no zero-copy / external-payload allocations originate
+		on this CPU; in that case the head pool is still defined but its
+		preallocation count is 0 and allocations will fail fast.
+
+if NCPUS > 1
+
+config IOB_NPOOLS_CPU1
+	int "Number of IOB pool levels for CPU1"
+	default IOB_NPOOLS_CPU0
+	range 0 3
+
+config IOB_NBUFFERS1_CPU1
+	int "Number of I/O buffers (Level 1) for CPU1"
+	default IOB_NBUFFERS1_CPU0
+
+config IOB_BUFSIZE1_CPU1
+	int "Payload size of I/O buffer (Level 1) for CPU1"
+	default IOB_BUFSIZE1_CPU0
+
+config IOB_SECTION1_CPU1
+	string "Section name of IOB buffer (Level 1) for CPU1"
+	default IOB_SECTION1_CPU0
+
+config IOB_NBUFFERS2_CPU1
+	int "Number of I/O buffers (Level 2) for CPU1"
+	default IOB_NBUFFERS1_CPU1
+	depends on IOB_NPOOLS_CPU1 > 1
+
+config IOB_BUFSIZE2_CPU1
+	int "Payload size of I/O buffer (Level 2) for CPU1"
+	range 1 IOB_BUFSIZE1_CPU1
+	default 128
+	depends on IOB_NPOOLS_CPU1 > 1
+
+config IOB_SECTION2_CPU1
+	string "Section name of IOB buffer (Level 2) for CPU1"
+	default IOB_SECTION1_CPU1
+	depends on IOB_NPOOLS_CPU1 > 1
+
+config IOB_NBUFFERS3_CPU1
+	int "Number of I/O buffers (Level 3) for CPU1"
+	default IOB_NBUFFERS2_CPU1
+	depends on IOB_NPOOLS_CPU1 > 2
+
+config IOB_BUFSIZE3_CPU1
+	int "Payload size of I/O buffer (Level 3) for CPU1"
+	range 1 IOB_BUFSIZE2_CPU1
+	default 64
+	depends on IOB_NPOOLS_CPU1 > 2
+
+config IOB_SECTION3_CPU1
+	string "Section name of IOB buffer (Level 3) for CPU1"
+	default IOB_SECTION2_CPU1
+	depends on IOB_NPOOLS_CPU1 > 2
+
+config IOB_EXTRA_HEADS_CPU1
+	int "Number of pre-allocated extra IOB heads for CPU1"
+	default IOB_EXTRA_HEADS_CPU0
+	range 0 65535
+
+endif # NCPUS > 1
+
+if NCPUS > 2
+
+config IOB_NPOOLS_CPU2
+	int "Number of IOB pool levels for CPU2"
+	default IOB_NPOOLS_CPU1
+	range 0 3
+
+config IOB_NBUFFERS1_CPU2
+	int "Number of I/O buffers (Level 1) for CPU2"
+	default IOB_NBUFFERS1_CPU1
+
+config IOB_BUFSIZE1_CPU2
+	int "Payload size of I/O buffer (Level 1) for CPU2"
+	default IOB_BUFSIZE1_CPU1
+
+config IOB_SECTION1_CPU2
+	string "Section name of IOB buffer (Level 1) for CPU2"
+	default IOB_SECTION1_CPU1
+
+config IOB_NBUFFERS2_CPU2
+	int "Number of I/O buffers (Level 2) for CPU2"
+	default IOB_NBUFFERS1_CPU2
+	depends on IOB_NPOOLS_CPU2 > 1
+
+config IOB_BUFSIZE2_CPU2
+	int "Payload size of I/O buffer (Level 2) for CPU2"
+	range 1 IOB_BUFSIZE1_CPU2
+	default 128
+	depends on IOB_NPOOLS_CPU2 > 1
+
+config IOB_SECTION2_CPU2
+	string "Section name of IOB buffer (Level 2) for CPU2"
+	default IOB_SECTION1_CPU2
+	depends on IOB_NPOOLS_CPU2 > 1
+
+config IOB_NBUFFERS3_CPU2
+	int "Number of I/O buffers (Level 3) for CPU2"
+	default IOB_NBUFFERS2_CPU2
+	depends on IOB_NPOOLS_CPU2 > 2
+
+config IOB_BUFSIZE3_CPU2
+	int "Payload size of I/O buffer (Level 3) for CPU2"
+	range 1 IOB_BUFSIZE2_CPU2
+	default 64
+	depends on IOB_NPOOLS_CPU2 > 2
+
+config IOB_SECTION3_CPU2
+	string "Section name of IOB buffer (Level 3) for CPU2"
+	default IOB_SECTION2_CPU2
+	depends on IOB_NPOOLS_CPU2 > 2
+
+config IOB_EXTRA_HEADS_CPU2
+	int "Number of pre-allocated extra IOB heads for CPU2"
+	default IOB_EXTRA_HEADS_CPU1
+	range 0 65535
+
+endif # NCPUS > 2
+
+if NCPUS > 3
+
+config IOB_NPOOLS_CPU3
+	int "Number of IOB pool levels for CPU3"
+	default IOB_NPOOLS_CPU2
+	range 0 3
+
+config IOB_NBUFFERS1_CPU3
+	int "Number of I/O buffers (Level 1) for CPU3"
+	default IOB_NBUFFERS1_CPU2
+
+config IOB_BUFSIZE1_CPU3
+	int "Payload size of I/O buffer (Level 1) for CPU3"
+	default IOB_BUFSIZE1_CPU2
+
+config IOB_SECTION1_CPU3
+	string "Section name of IOB buffer (Level 1) for CPU3"
+	default IOB_SECTION1_CPU2
+
+config IOB_NBUFFERS2_CPU3
+	int "Number of I/O buffers (Level 2) for CPU3"
+	default IOB_NBUFFERS1_CPU3
+	depends on IOB_NPOOLS_CPU3 > 1
+
+config IOB_BUFSIZE2_CPU3
+	int "Payload size of I/O buffer (Level 2) for CPU3"
+	range 1 IOB_BUFSIZE1_CPU3
+	default 128
+	depends on IOB_NPOOLS_CPU3 > 1
+
+config IOB_SECTION2_CPU3
+	string "Section name of IOB buffer (Level 2) for CPU3"
+	default IOB_SECTION1_CPU3
+	depends on IOB_NPOOLS_CPU3 > 1
+
+config IOB_NBUFFERS3_CPU3
+	int "Number of I/O buffers (Level 3) for CPU3"
+	default IOB_NBUFFERS2_CPU3
+	depends on IOB_NPOOLS_CPU3 > 2
+
+config IOB_BUFSIZE3_CPU3
+	int "Payload size of I/O buffer (Level 3) for CPU3"
+	range 1 IOB_BUFSIZE2_CPU3
+	default 64
+	depends on IOB_NPOOLS_CPU3 > 2
+
+config IOB_SECTION3_CPU3
+	string "Section name of IOB buffer (Level 3) for CPU3"
+	default IOB_SECTION2_CPU3
+	depends on IOB_NPOOLS_CPU3 > 2
+
+config IOB_EXTRA_HEADS_CPU3
+	int "Number of pre-allocated extra IOB heads for CPU3"
+	default IOB_EXTRA_HEADS_CPU2
+	range 0 65535
+
+endif # NCPUS > 3
+
+if NCPUS > 4
+
+config IOB_NPOOLS_CPU4
+	int "Number of IOB pool levels for CPU4"
+	default IOB_NPOOLS_CPU3
+	range 0 3
+
+config IOB_NBUFFERS1_CPU4
+	int "Number of I/O buffers (Level 1) for CPU4"
+	default IOB_NBUFFERS1_CPU3
+
+config IOB_BUFSIZE1_CPU4
+	int "Payload size of I/O buffer (Level 1) for CPU4"
+	default IOB_BUFSIZE1_CPU3
+
+config IOB_SECTION1_CPU4
+	string "Section name of IOB buffer (Level 1) for CPU4"
+	default IOB_SECTION1_CPU3
+
+config IOB_NBUFFERS2_CPU4
+	int "Number of I/O buffers (Level 2) for CPU4"
+	default IOB_NBUFFERS1_CPU4
+	depends on IOB_NPOOLS_CPU4 > 1
+
+config IOB_BUFSIZE2_CPU4
+	int "Payload size of I/O buffer (Level 2) for CPU4"
+	range 1 IOB_BUFSIZE1_CPU4
+	default 128
+	depends on IOB_NPOOLS_CPU4 > 1
+
+config IOB_SECTION2_CPU4
+	string "Section name of IOB buffer (Level 2) for CPU4"
+	default IOB_SECTION1_CPU4
+	depends on IOB_NPOOLS_CPU4 > 1
+
+config IOB_NBUFFERS3_CPU4
+	int "Number of I/O buffers (Level 3) for CPU4"
+	default IOB_NBUFFERS2_CPU4
+	depends on IOB_NPOOLS_CPU4 > 2
+
+config IOB_BUFSIZE3_CPU4
+	int "Payload size of I/O buffer (Level 3) for CPU4"
+	range 1 IOB_BUFSIZE2_CPU4
+	default 64
+	depends on IOB_NPOOLS_CPU4 > 2
+
+config IOB_SECTION3_CPU4
+	string "Section name of IOB buffer (Level 3) for CPU4"
+	default IOB_SECTION2_CPU4
+	depends on IOB_NPOOLS_CPU4 > 2
+
+config IOB_EXTRA_HEADS_CPU4
+	int "Number of pre-allocated extra IOB heads for CPU4"
+	default IOB_EXTRA_HEADS_CPU3
+	range 0 65535
+
+endif # NCPUS > 4
+
+if NCPUS > 5
+
+config IOB_NPOOLS_CPU5
+	int "Number of IOB pool levels for CPU5"
+	default IOB_NPOOLS_CPU4
+	range 0 3
+
+config IOB_NBUFFERS1_CPU5
+	int "Number of I/O buffers (Level 1) for CPU5"
+	default IOB_NBUFFERS1_CPU4
+
+config IOB_BUFSIZE1_CPU5
+	int "Payload size of I/O buffer (Level 1) for CPU5"
+	default IOB_BUFSIZE1_CPU4
+
+config IOB_SECTION1_CPU5
+	string "Section name of IOB buffer (Level 1) for CPU5"
+	default IOB_SECTION1_CPU4
+
+config IOB_NBUFFERS2_CPU5
+	int "Number of I/O buffers (Level 2) for CPU5"
+	default IOB_NBUFFERS1_CPU5
+	depends on IOB_NPOOLS_CPU5 > 1
+
+config IOB_BUFSIZE2_CPU5
+	int "Payload size of I/O buffer (Level 2) for CPU5"
+	range 1 IOB_BUFSIZE1_CPU5
+	default 128
+	depends on IOB_NPOOLS_CPU5 > 1
+
+config IOB_SECTION2_CPU5
+	string "Section name of IOB buffer (Level 2) for CPU5"
+	default IOB_SECTION1_CPU5
+	depends on IOB_NPOOLS_CPU5 > 1
+
+config IOB_NBUFFERS3_CPU5
+	int "Number of I/O buffers (Level 3) for CPU5"
+	default IOB_NBUFFERS2_CPU5
+	depends on IOB_NPOOLS_CPU5 > 2
+
+config IOB_BUFSIZE3_CPU5
+	int "Payload size of I/O buffer (Level 3) for CPU5"
+	range 1 IOB_BUFSIZE2_CPU5
+	default 64
+	depends on IOB_NPOOLS_CPU5 > 2
+
+config IOB_SECTION3_CPU5
+	string "Section name of IOB buffer (Level 3) for CPU5"
+	default IOB_SECTION2_CPU5
+	depends on IOB_NPOOLS_CPU5 > 2
+
+config IOB_EXTRA_HEADS_CPU5
+	int "Number of pre-allocated extra IOB heads for CPU5"
+	default IOB_EXTRA_HEADS_CPU4
+	range 0 65535
+
+endif # NCPUS > 5
+
+endif # BMP
+
+if !BMP
+
 config IOB_NPOOLS
 	int "Number of IOB mempool levels"
 	default 1
@@ -113,6 +482,26 @@ config IOB_BUFSIZE3
 
 		NOTE: This value must be <= IOB_BUFSIZE2 (enforced by range).
 		      Use smaller buffers for small packet optimization to save memory.
+
+config IOB_EXTRA_HEADS
+	int "Number of pre-allocated extra IOB heads"
+	default 0
+	range 0 65535
+	---help---
+		Number of standalone struct iob_s headers to pre-allocate in the
+		dedicated head pool g_iob_head_pool.  These heads are used by
+		zero-copy paths such as iob_alloc_with_data() and
+		iob_init_with_data() to wrap externally-owned payloads without
+		calling kmm_zalloc().
+
+		The head pool block size is sizeof(struct iob_s) (no payload),
+		so each head consumes far less memory than a regular IOB block.
+
+		Set to 0 to disable iob_alloc_with_data() / iob_init_with_data()
+		entirely (the head pool is not built and these helpers are not
+		compiled in).
+
+endif # !BMP
 
 config IOB_ALIGNMENT
 	int "Alignment size of each I/O buffer"
@@ -195,6 +584,34 @@ config IOB_DEBUG
 		is not normally something that would want to do but is convenient
 		if you are debugging the I/O buffer logic and do not want to get
 		overloaded with other un-related debug output.
+
+config IOB_DUMP_MAX_ENTRIES
+	int "Maximum IOBs printed per dump"
+	default 0
+	range 0 65535
+	depends on DEBUG_FEATURES
+	---help---
+		Upper bound on the number of IOBs printed in a single
+		iob_dump_all() dump.  Additional IOBs beyond this cap are counted
+		(and the total reported in the summary line) but not printed
+		individually, so the log volume stays bounded.
+
+		The default and maximum are both CONFIG_IOB_NBUFFERS (the number
+		of level-1 preallocated I/O buffers), which is the largest number
+		of IOBs that can be outstanding from that pool, so the default
+		prints every IOB.  Set to 0 to print only the pool summary
+		counters and suppress per-IOB output entirely.
+
+config IOB_DUMP_INTERVAL
+	int "Minimum seconds between IOB dumps"
+	default 60
+	range 10 86400
+	depends on DEBUG_FEATURES
+	---help---
+		Rate-limit window, in seconds, for iob_dump_all().  At most one
+		dump is emitted per this many seconds regardless of how many
+		times it is called, so a storm of allocation-shortage events does
+		not flood the log.
 
 endif # MM_IOB
 endmenu # Common I/O buffer support

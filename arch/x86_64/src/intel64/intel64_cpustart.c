@@ -154,9 +154,7 @@ void x86_64_ap_boot(void)
 #ifdef CONFIG_SCHED_THREAD_LOCAL
   /* Make sure that FS_BASE is not null */
 
-  write_fsbase((uintptr_t)tcb->stack_alloc_ptr +
-               sizeof(struct tls_info_s) +
-               (_END_TBSS - _START_TDATA));
+  x86_64_tp_boot(cpu);
 #endif
 
   /* Configure interrupts */
@@ -177,7 +175,12 @@ void x86_64_ap_boot(void)
    * water marks.
    */
 
-  x86_64_stack_color(tcb->stack_alloc_ptr, 0);
+  /* The TLS block at the stack bottom is already live (thread pointer
+   * and canary guard), so colour only the part above it.
+   */
+
+  x86_64_stack_color((FAR uint8_t *)tcb->stack_alloc_ptr +
+                     STACKFRAME_ALIGN_UP(tls_size()), 0);
 #endif
 
   intel64_timer_secondary_init();

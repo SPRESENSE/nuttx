@@ -35,9 +35,14 @@
 #include <sched.h>
 
 #include <nuttx/arch.h>
+#include <nuttx/clock.h>
+#include <nuttx/hrtimer.h>
+#include <nuttx/wdog.h>
 #include <nuttx/queue.h>
 #include <nuttx/kmalloc.h>
 #include <nuttx/spinlock.h>
+
+#include "clock/clock.h"
 
 /****************************************************************************
  * Pre-processor Definitions
@@ -687,5 +692,101 @@ static inline_function int nxsched_select_cpu(cpu_set_t affinity)
   return cpu;
 }
 #  endif
+
+/****************************************************************************
+ * Name: tcb_timer_start
+ *
+ * Description:
+ *   Start the wait timer with a relative delay in nanoseconds.  Returns
+ *   the absolute expiration time so the caller can compute the remaining
+ *   time if needed.
+ *
+ ****************************************************************************/
+
+static inline_function
+uint64_t tcb_timer_start(FAR struct tcb_s *tcb, uint64_t delay,
+                         hrtimer_entry_t func)
+{
+  uint64_t expected = delay + clock_systime_nsec();
+  hrtimer_start(&tcb->waittimer, func, expected, HRTIMER_MODE_ABS);
+  return expected;
+}
+
+/****************************************************************************
+ * Name: tcb_timer_start_ticks
+ *
+ * Description:
+ *   Start the wait timer with a relative delay in ticks.  The delay is
+ *   clamped to HRTIMER_MAX_DELAY / NSEC_PER_TICK.  Returns the absolute
+ *   expiration time so the caller can compute the remaining time if needed.
+ *
+ ****************************************************************************/
+
+static inline_function
+uint64_t tcb_timer_start_ticks(FAR struct tcb_s *tcb, clock_t delay,
+                               hrtimer_entry_t func)
+{
+  uint64_t ticks = (uint64_t)delay > WDOG_MAX_DELAY ?
+                   WDOG_MAX_DELAY : (uint64_t)delay;
+  return tcb_timer_start(tcb, TICK2NSEC(ticks), func);
+}
+
+/****************************************************************************
+ * Name: tcb_timer_start_abstime
+ *
+ * Description:
+ *   Start the wait timer with an absolute time (timespec).  If the time
+ *   is already in the past, clamp to the current time so the timer fires
+ *   immediately.  Returns the absolute expiration time in nanoseconds.
+ *
+ ****************************************************************************/
+
+static inline_function
+uint64_t tcb_timer_start_abstime(FAR struct tcb_s *tcb, clockid_t clockid,
+                                 FAR const struct timespec *abstime,
+                                 hrtimer_entry_t func)
+{
+  uint64_t expected = clock_realtime2nsec(clockid, abstime);
+
+  hrtimer_start(&tcb->waittimer, func, expected, HRTIMER_MODE_ABS);
+  return expected;
+}
+
+/****************************************************************************
+ * Name: tcb_timer_cancel
+ *
+ * Description:
+ *   Cancel the wait timer asynchronously.  If a callback is in-flight on
+ *   another CPU, it will fail the state check and no-op.
+ *
+ ****************************************************************************/
+
+static inline_function
+void tcb_timer_cancel(FAR struct tcb_s *tcb)
+{
+  hrtimer_cancel(&tcb->waittimer);
+
+  /* The waiter is in a task state that fails the timeout wakeup state
+   * check.  Corrupt the expiration snapshot as well, so the callback
+   * rejects itself on the next check.
+   */
+
+  tcb->waittimer.expired += INT64_MAX;
+}
+
+/****************************************************************************
+ * Name: tcb_timer_cancel_sync
+ *
+ * Description:
+ *   Cancel the wait timer and synchronously wait for any in-flight
+ *   callback to complete.
+ *
+ ****************************************************************************/
+
+static inline_function
+void tcb_timer_cancel_sync(FAR struct tcb_s *tcb)
+{
+  hrtimer_cancel_sync(&tcb->waittimer);
+}
 
 #endif /* __SCHED_SCHED_SCHED_H */

@@ -31,6 +31,7 @@
 
 #include <nuttx/arch.h>
 #include <arch/arch.h>
+#include <nuttx/tls.h>
 
 #ifdef CONFIG_SCHED_THREAD_LOCAL
 #  include <nuttx/tls.h>
@@ -92,7 +93,12 @@ void up_initial_state(struct tcb_s *tcb)
        * water marks.
        */
 
-      x86_64_stack_color(tcb->stack_alloc_ptr, 0);
+      /* The TLS block at the stack bottom is already live (thread pointer
+       * and canary guard), so colour only the part above it.
+       */
+
+      x86_64_stack_color((FAR uint8_t *)tcb->stack_alloc_ptr +
+                         STACKFRAME_ALIGN_UP(tls_size()), 0);
 #endif /* CONFIG_STACK_COLORATION */
     }
 
@@ -190,14 +196,9 @@ void up_initial_state(struct tcb_s *tcb)
  */
 
 #ifdef CONFIG_SCHED_THREAD_LOCAL
-  xcp->regs[REG_FSBASE] = ((uintptr_t)tcb->stack_alloc_ptr +
-                           sizeof(struct tls_info_s) +
-                           (_END_TBSS - _START_TDATA));
-
-  *(uint64_t *)(xcp->regs[REG_FSBASE]) = xcp->regs[REG_FSBASE];
-
   /* Do not write FSBASE now. This task is not running yet! */
 
+  xcp->regs[REG_FSBASE] = x86_64_tp_addr(tcb);
 #else
   xcp->regs[REG_FSBASE] = 0;
 #endif

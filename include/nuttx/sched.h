@@ -50,7 +50,6 @@
 #include <nuttx/hrtimer.h>
 #include <nuttx/fs/fs.h>
 #include <nuttx/mm/map.h>
-#include <nuttx/tls.h>
 #include <nuttx/spinlock_type.h>
 
 #include <arch/arch.h>
@@ -111,6 +110,7 @@
 #define TCB_FLAG_EXIT_COUNTED      (1U << 9)                      /* Bit 9: Counted as exited in group */
 #define TCB_FLAG_USER_FAULT        (1U << 10)                     /* Bit 10: Bad user address in syscall */
 #define TCB_FLAG_MUTEX_WAIT        (1U << 11)                     /* Bit 11: The semaphore wait is a mutex wait */
+#define TCB_FLAG_FREE_GROUP        (1U << 12)                     /* Bit 12: Free group before tcb free */
 
 /* Values for the struct tcb_s shared_flags bits.  Other tasks and CPUs
  * change them, so they are accessed with atomic operations.  They are
@@ -129,6 +129,7 @@
 #define TCB_FLAG_FORCED_CANCEL     (1U << 6)                      /* Bit 6: Pthread cancel is forced */
 #define TCB_FLAG_JOIN_COMPLETED    (1U << 7)                      /* Bit 7: Pthread join completed */
 #define TCB_FLAG_REAPED            (1U << 8)                      /* Bit 8: Exit waited for by parent */
+#define TCB_FLAG_GROUP_LEFT        (1U << 9)                      /* Bit 9: Left its task group */
 
 /* Values for struct task_group tg_flags */
 
@@ -142,6 +143,7 @@
 #define GROUP_FLAG_VFORK           (1U << 7)                      /* Bit 7: In the address environment of the vfork() parent */
 #define GROUP_FLAG_EXECED          (1U << 8)                      /* Bit 8: The process image came from exec() */
 #define GROUP_FLAG_STOPPED         (1U << 9)                      /* Bit 9: Stopped, the parent knows it */
+#define GROUP_FLAG_KERNEL          (1U << 10)                     /* Bit 10: Kernel task group (not user) */
 
 /* Values for struct child_status_s ch_flags */
 
@@ -481,11 +483,16 @@ struct binary_s;                    /* Forward reference                        
                                     /* Defined in include/nuttx/binfmt/binfmt.h */
 #endif
 
+struct task_info_s;                 /* Forward reference                        */
+struct mm_heap_s;                   /* Forward reference                        */
+struct tls_info_s;                  /* Forward reference                        */
+
 struct task_group_s
 {
   pid_t tg_pid;                     /* The ID of the task within the group      */
   pid_t tg_ppid;                    /* This is the ID of the parent thread      */
   uint16_t tg_flags;                /* See GROUP_FLAG_* definitions             */
+  atomic_t tg_refs;                 /* Group lifetime reference count           */
 #ifdef CONFIG_SCHED_CAPABILITIES
   uint8_t tg_caps;                  /* See PR_CAP_* definitions                 */
 #endif
@@ -565,9 +572,6 @@ struct task_group_s
 
   /* Thread local storage ***************************************************/
 
-#ifndef CONFIG_MM_KERNEL_HEAP
-  struct task_info_s tg_info_;
-#endif
   FAR struct task_info_s *tg_info;
 
   /* POSIX Signal Control Fields ********************************************/
@@ -736,7 +740,7 @@ struct tcb_s
   FAR spinlock_debug_t *wait_spinlock;
 #endif
 
-  struct wdog_s waitdog;                 /* All timed waits use this timer  */
+  struct hrtimer_s waittimer;            /* High-res timer for timed waits. */
 
   /* Stack-Related Fields ***************************************************/
 
@@ -1998,26 +2002,6 @@ void nxsched_abstick_sleep(clock_t ticks);
  ****************************************************************************/
 
 void nxsched_ticksleep(unsigned int ticks);
-
-/****************************************************************************
- * Name: nxsched_wakeup
- *
- * Description:
- *   The nxsched_wakeup() function is used to wake up a task that is
- *   currently in the sleeping state before its timeout expires.
- *
- *   This function can be used by internal scheduler logic or by
- *   system-level components that need to resume a sleeping task early.
- *
- * Input Parameters:
- *   tcb - Pointer to the TCB of the task to be awakened.
- *
- * Returned Value:
- *   None
- *
- ****************************************************************************/
-
-void nxsched_wakeup(FAR struct tcb_s *tcb);
 
 /****************************************************************************
  * Name: nxsched_usleep

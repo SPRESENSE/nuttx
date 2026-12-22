@@ -35,7 +35,6 @@
 #include <nuttx/debug.h>
 #include <nuttx/irq.h>
 #include <nuttx/arch.h>
-#include <nuttx/wdog.h>
 
 #include "sched/sched.h"
 #include "clock/clock.h"
@@ -102,7 +101,7 @@ int nxsem_clockwait(FAR sem_t *sem, clockid_t clockid,
   /* We will disable interrupts until we have completed the semaphore
    * wait.  We need to do this (as opposed to just disabling pre-emption)
    * because there could be interrupt handlers that are asynchronously
-   * posting semaphores and to prevent race conditions with watchdog
+   * posting semaphores and to prevent race conditions with the timer
    * timeout.  This is not too bad because interrupts will be re-
    * enabled while we are blocked waiting for the semaphore.
    */
@@ -120,16 +119,7 @@ int nxsem_clockwait(FAR sem_t *sem, clockid_t clockid,
 
           flags = enter_critical_section();
 
-          if (clockid == CLOCK_REALTIME)
-            {
-              wd_start_realtime(&rtcb->waitdog, abstime,
-                                nxsem_timeout, (uintptr_t)rtcb);
-            }
-          else
-            {
-              wd_start_abstime(&rtcb->waitdog, abstime,
-                               nxsem_timeout, (uintptr_t)rtcb);
-            }
+          tcb_timer_start_abstime(rtcb, clockid, abstime, nxsem_timeout);
 
           /* Now perform the blocking wait.  If nxsem_wait() fails, the
            * negated errno value will be returned below.
@@ -141,7 +131,7 @@ int nxsem_clockwait(FAR sem_t *sem, clockid_t clockid,
 
           /* Stop the watchdog timer */
 
-          wd_cancel(&rtcb->waitdog);
+          tcb_timer_cancel(rtcb);
         }
 
       /* We can now restore interrupts and delete the watchdog */

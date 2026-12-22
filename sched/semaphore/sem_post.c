@@ -231,12 +231,9 @@ int nxsem_post_slow(FAR sem_t *sem)
                   nxsem_add_holder_tcb(stcb, sem);
                 }
 
-              /* Stop the watchdog timer */
+              /* Cancel the wait timer */
 
-              if (WDOG_ISACTIVE(&stcb->waitdog))
-                {
-                  wd_cancel(&stcb->waitdog);
-                }
+              tcb_timer_cancel(stcb);
 
               /* Indicate that the wait is over. */
 

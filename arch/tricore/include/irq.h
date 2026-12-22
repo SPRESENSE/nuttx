@@ -169,7 +169,7 @@
                   (dest_cpu) * TRICORE_SRC_SPACING)
 
 #ifdef CONFIG_ARCH_IRQPRIO
-#  define TRICORE_SCHEDIRQ TRICORE_GPSR2IRQ(up_this_cpu(), up_this_cpu())
+#  define TRICORE_SCHEDIRQ TRICORE_GPSR2IRQ(up_cpu_index(), up_cpu_index())
 #endif
 
 /* TriCore interrupt priority range, higher value means higher priority. */
@@ -180,6 +180,14 @@
 
 #define TRICORE_IRQ_MIN_PRIORITY 1
 #define TRICORE_IRQ_MAX_PRIORITY 255
+
+/* CPUCALL uses GPSR{cpu}_SR7 instead of GPSR7_SR{cpu} so that it works
+ * on all TC4XX variants (TC48X/TC4ZX do not have GPSR7).
+ */
+
+#define TRICORE_CPUCALL_IRQNUM(cpu) TRICORE_GPSR2IRQ(cpu, 7)
+#define TRICORE_CPUCALL_SRC(cpu) \
+  TRICORE_IRQ2SRC(TRICORE_CPUCALL_IRQNUM(cpu))
 
 /* For use with EABI and floating point, the stack must be aligned to 8-byte
  * addresses.

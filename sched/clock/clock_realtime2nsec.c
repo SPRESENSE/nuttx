@@ -1,5 +1,5 @@
 /****************************************************************************
- * mm/iob/iob_free_chain.c
+ * sched/clock/clock_realtime2nsec.c
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -26,32 +26,54 @@
 
 #include <nuttx/config.h>
 
-#include <nuttx/arch.h>
-#include <nuttx/mm/iob.h>
+#include <time.h>
 
-#include "iob.h"
+#include <nuttx/clock.h>
+#include <nuttx/hrtimer.h>
+
+#include "clock/clock.h"
 
 /****************************************************************************
  * Public Functions
  ****************************************************************************/
 
 /****************************************************************************
- * Name: iob_free_chain
+ * Name: clock_realtime2nsec
  *
  * Description:
- *   Free an entire buffer chain, starting at the beginning of the I/O
- *   buffer chain
+ *   Convert an absolute time on the given clock to an absolute expiration
+ *   time in nanoseconds, clamped to the current time.
  *
  ****************************************************************************/
 
-void iob_free_chain(FAR struct iob_s *iob)
+uint64_t clock_realtime2nsec(clockid_t clockid,
+                             FAR const struct timespec *abstime)
 {
-  FAR struct iob_s *next;
+  uint64_t now = clock_systime_nsec();
+  uint64_t expected;
 
-  /* Free each IOB in the chain -- one at a time to keep the count straight */
-
-  for (; iob; iob = next)
+  if (clockid == CLOCK_REALTIME)
     {
-      next = iob_free(iob);
+#ifdef CONFIG_CLOCK_TIMEKEEPING
+      struct timespec rt;
+
+      nxclock_gettime(CLOCK_REALTIME, &rt);
+      clock_timespec_subtract(abstime, &rt, &rt);
+      expected = clock_time2nsec(&rt) + now;
+#else
+      struct timespec ts;
+
+      clock_timespec_subtract(abstime, &g_basetime, &ts);
+      expected = clock_time2nsec(&ts);
+      expected = HRTIMER_TIME_BEFORE(now, expected) ? expected : now;
+#endif
     }
+  else
+    {
+      DEBUGASSERT(abstime->tv_sec >= 0);
+      expected = clock_time2nsec(abstime);
+      expected = HRTIMER_TIME_BEFORE(now, expected) ? expected : now;
+    }
+
+  return expected;
 }

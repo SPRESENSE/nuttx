@@ -34,7 +34,8 @@ set(SRCS
     netdev_carrier.c
     netdev_default.c
     netdev_verify.c
-    netdev_lladdrsize.c)
+    netdev_lladdrsize.c
+    netdev_mtu.c)
 
 if(CONFIG_MM_IOB)
   list(APPEND SRCS netdev_input.c netdev_iob.c)
@@ -42,6 +43,10 @@ endif()
 
 if(CONFIG_NETDOWN_NOTIFIER)
   list(APPEND SRCS netdown_notifier.c)
+endif()
+
+if(CONFIG_NET_IPv4)
+  list(APPEND SRCS netdev_ipv4.c)
 endif()
 
 if(CONFIG_NET_IPv6)

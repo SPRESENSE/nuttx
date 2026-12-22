@@ -96,15 +96,6 @@ static volatile spinlock_t g_gic_lock = SP_UNLOCKED;
  * Private Functions
  ***************************************************************************/
 
-static inline void sys_set_bit(unsigned long addr, unsigned int bit)
-{
-  uint32_t temp;
-
-  temp = getreg32(addr);
-  temp = temp | (BIT(bit));
-  putreg32(temp, addr);
-}
-
 static inline void sys_clear_bit(unsigned long addr, unsigned int bit)
 {
   uint32_t temp;
@@ -114,31 +105,9 @@ static inline void sys_clear_bit(unsigned long addr, unsigned int bit)
   putreg32(temp, addr);
 }
 
-static inline int sys_test_bit(unsigned long addr, unsigned int bit)
-{
-  uint32_t temp;
-
-  temp = getreg32(addr);
-  return (temp & BIT(bit));
-}
-
 static inline unsigned long gic_get_rdist(void)
 {
   return g_gic_rdists[this_cpu()];
-}
-
-static inline uint32_t read_gicd_wait_rwp(void)
-{
-  uint32_t value;
-
-  value = getreg32(GICD_CTLR);
-
-  while (value & BIT(GICD_CTLR_RWP))
-    {
-      value = getreg32(GICD_CTLR);
-    }
-
-  return value;
 }
 
 /* Wait for register write pending
@@ -481,11 +450,9 @@ int arm_gic_raise_sgi(unsigned int sgi_id, uint16_t target_list)
 
   while ((i = ffs(target_list)))
     {
-      cpu += (i - 1);
-
       target_list >>= i;
 
-      curr_mpidr = arm_get_mpid(cpu);
+      curr_mpidr = arm_get_mpid(cpu + (i - 1));
       curr_cluster_id = MPID_TO_CLUSTER_ID(curr_mpidr);
 
       if (pre_cluster_id != UINT64_MAX &&
@@ -494,7 +461,7 @@ int arm_gic_raise_sgi(unsigned int sgi_id, uint16_t target_list)
           arm_gic_send_sgi(sgi_id, pre_cluster_id, tlist);
         }
 
-      tlist |= 1 << (curr_mpidr & MPIDR_AFFLVL_MASK);
+      tlist |= 1U << (curr_mpidr & MPIDR_AFFLVL_MASK);
 
       cpu += i;
       pre_cluster_id = curr_cluster_id;
@@ -547,10 +514,6 @@ static void gicv3_cpuif_init(void)
 
   gic_wait_rwp(0);
 
-  /* Clear pending */
-
-  putreg32(INTBITS_ALL, ICPENDR(base, 0));
-
   /* Configure all SGIs/PPIs as G1S or G1NS depending on
    * is run in EL1S or EL1NS respectively.
    * All interrupts will be delivered as irq
@@ -581,6 +544,12 @@ static void gicv3_cpuif_init(void)
     {
       putreg32(GIC_INT_DEF_PRI_X4, IPRIORITYR(base, intid));
     }
+
+  /* SGI12-15 are Secure Group 1 (G1S); give them the highest priority so
+   * a secure interrupt can always preempt an active non-secure one.
+   */
+
+  putreg32(0x00000000, IPRIORITYR(base, 12));
 
   /* Configure PPIs as level triggered */
 
@@ -634,21 +603,6 @@ static void gicv3_dist_init(void)
 
   putreg32(0, GICD_CTLR);
   gic_wait_rwp(GIC_SPI_INT_BASE);
-
-#ifndef CONFIG_ARCH_HAVE_TRUSTZONE
-
-  /* Before configuration, we need to check whether
-   * the GIC single security state mode is supported.
-   * Make sure GICD_CTRL_NS is 1.
-   */
-
-  sys_set_bit(GICD_CTLR, GICD_CTRL_DS);
-  if (!sys_test_bit(GICD_CTLR, GICD_CTRL_DS))
-    {
-      sinfo("Current GIC does not support single security state\n");
-      PANIC();
-    }
-#endif
 
   /* Default configuration of all SPIs */
 
@@ -1017,7 +971,7 @@ static void arm_gic_init(void)
   int       err;
 
   cpu               = this_cpu();
-  g_gic_rdists[cpu] = CONFIG_GICR_BASE +
+  g_gic_rdists[cpu] = GIC_RDIST_BASE +
                       up_cpu_index() * CONFIG_GICR_OFFSET;
 
   err = gic_validate_redist_version();

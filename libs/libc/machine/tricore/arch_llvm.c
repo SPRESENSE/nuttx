@@ -1,5 +1,5 @@
 /****************************************************************************
- * mm/iob/iob_tailroom.c
+ * libs/libc/machine/tricore/arch_llvm.c
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -26,29 +26,47 @@
 
 #include <nuttx/config.h>
 
-#include <nuttx/mm/iob.h>
+#include <string.h>
 
-#include "iob.h"
+/****************************************************************************
+ * Public Function Prototypes
+ ****************************************************************************/
+
+FAR void *__memcpy_assume_aligned(FAR void *dest, FAR const void *src,
+                                  unsigned long n);
+FAR void *__memmove_assume_aligned(FAR void *dest, FAR const void *src,
+                                   unsigned long n);
 
 /****************************************************************************
  * Public Functions
  ****************************************************************************/
 
 /****************************************************************************
- * Name: iob_tailroom
+ * Name: __memcpy_assume_aligned
  *
  * Description:
- *  Return the number of bytes at the tail of the I/O buffer chain which
- *  can be used to append data without additional allocations.
+ *   The HighTec LLVM compiler calls this for copies between objects that it
+ *   knows to be word aligned.  It is part of the HighTec C library, which
+ *   NuttX does not link.
  *
  ****************************************************************************/
 
-unsigned int iob_tailroom(FAR struct iob_s *iob)
+FAR void *__memcpy_assume_aligned(FAR void *dest, FAR const void *src,
+                                  unsigned long n)
 {
-  while (IOB_LINK_GET(iob) != NULL)
-    {
-      iob = IOB_LINK_GET(iob);
-    }
+  return memcpy(dest, src, n);
+}
 
-  return IOB_BUFSIZE(iob) - (iob->io_offset + iob->io_len);
+/****************************************************************************
+ * Name: __memmove_assume_aligned
+ *
+ * Description:
+ *   As __memcpy_assume_aligned, for overlapping copies.
+ *
+ ****************************************************************************/
+
+FAR void *__memmove_assume_aligned(FAR void *dest, FAR const void *src,
+                                   unsigned long n)
+{
+  return memmove(dest, src, n);
 }

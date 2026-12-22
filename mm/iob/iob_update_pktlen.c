@@ -110,7 +110,9 @@ int iob_update_pktlen(FAR struct iob_s *iob, unsigned int pktlen,
 
   if (remain > 0)
     {
-      nrequire += (remain + CONFIG_IOB_BUFSIZE - 1) / CONFIG_IOB_BUFSIZE;
+      size_t bufsize = CONFIG_IOB_BUFSIZE;
+
+      nrequire += (remain + bufsize - 1) / bufsize;
     }
 
   if (nrequire == 0)
@@ -162,8 +164,7 @@ int iob_update_pktlen(FAR struct iob_s *iob, unsigned int pktlen,
 
       while (next != NULL && nrequire > ninqueue)
         {
-          newnext = iob_tryalloc_with_size(IOB_BUFSIZE(iob),
-                                          throttled);
+          newnext = iob_tryalloc_next(iob, throttled);
 
           /* Add the new, empty I/O buffer to the end of the buffer chain.
            * io_flink moves to the new tail whole: it carries the chain
