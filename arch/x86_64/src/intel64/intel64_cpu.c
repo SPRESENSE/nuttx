@@ -41,6 +41,10 @@
 
 #include "x86_64_internal.h"
 
+#ifdef CONFIG_BUILD_KERNEL
+#  include "addrenv.h"
+#endif
+
 /****************************************************************************
  * Pre-processor Definitions
  ****************************************************************************/
@@ -176,6 +180,16 @@ void x86_64_cpu_tss_init(int cpu)
 
   ist64->IST2 = (uintptr_t)(g_isrstackalloc + ((cpu + 1) * IRQ_STACK_SIZE));
 
+#ifdef CONFIG_BUILD_KERNEL
+  /* The exceptions run on IST2.  Keep the GS base of this CPU above their
+   * frame, for irq_common_anygs: the word at the value of IST2.  The CPU
+   * aligns the stack to 16 bytes before it pushes the frame.
+   */
+
+  ist64->IST2 = (ist64->IST2 & ~(uint64_t)15) - X86_64_IST_RESERVE;
+  *(uint64_t *)ist64->IST2 = (uintptr_t)&per_cpu_var_smp(g_cpu_priv, cpu);
+#endif
+
   /* Now load TSS */
 
   x86_64_cpu_tss_load(cpu);
@@ -255,7 +269,7 @@ void x86_64_cpu_init(void)
 #ifdef CONFIG_ARCH_HAVE_SYSCALL
           priv->ustack    = NULL;
 #  ifdef CONFIG_BUILD_KERNEL
-          priv->uvbase    = (uint64_t *)CONFIG_ARCH_TEXT_VBASE;
+          priv->uvbase    = (uint64_t *)ARCH_ADDRENV_VBASE;
 #  endif
 #endif
 #ifdef CONFIG_ARCH_KERNEL_STACK
@@ -434,6 +448,10 @@ void x86_64_cpu_priv_set(uint8_t cpu)
   write_gsbase((uintptr_t)&per_cpu_var_smp(g_cpu_priv, cpu));
 
 #ifdef CONFIG_BUILD_KERNEL
+  /* The GS base of the user, while the kernel runs */
+
+  write_msr(MSR_KERNELGS_BASE, 0);
+
   /* Each CPU has its own CR4: no kernel fetch from user pages */
 
   x86_64_cpu_smep_init();
@@ -476,8 +494,15 @@ void x86_64_cpu_priv_set(uint8_t cpu)
             MSR_STAR_CSSYSRET((X86_GDT_USERDATA_SEL - 8) |
                               X86_GDT_RPL_USER));
 
-  /* Mask applied to RFLAGS when making a syscall */
+  /* Mask applied to RFLAGS when making a syscall.  User code can set each of
+   * these flags, and kernel code cannot run with them: TF traps on each
+   * kernel instruction, NT makes iretq fault, and AC would turn off a check
+   * of user memory if SMAP were on.  R11 keeps the flags of the caller for
+   * the return.
+   */
 
-  write_msr(MSR_FMASK, X86_64_RFLAGS_IF | X86_64_RFLAGS_DF);
+  write_msr(MSR_FMASK, X86_64_RFLAGS_IF | X86_64_RFLAGS_DF |
+            X86_64_RFLAGS_TF | X86_64_RFLAGS_NT | X86_64_RFLAGS_AC |
+            X86_64_RFLAGS_IOPL_MASK);
 #endif
 }

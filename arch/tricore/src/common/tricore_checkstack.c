@@ -41,12 +41,53 @@
 #ifdef CONFIG_STACK_COLORATION
 
 /****************************************************************************
- * Private Function Prototypes
+ * Private Functions
  ****************************************************************************/
 
 /****************************************************************************
- * Public Functions
+ * Name: tricore_find_first_color
+ *
+ * Description:
+ *   Scan the space used by csa and locate first STACK_COLOR.
+ *
  ****************************************************************************/
+
+static inline_function
+uint32_t *tricore_find_first_color(uint32_t *ptr, uint32_t *end)
+{
+  while (ptr < end && *(ptr + 1) != STACK_COLOR)
+    {
+      ptr += TC_CONTEXT_REGS;
+    }
+
+  return ptr;
+}
+
+/****************************************************************************
+ * Name: tricore_count_check_region
+ *
+ * Description:
+ *   Count remaining space within the check region.
+ *
+ ****************************************************************************/
+
+static inline_function
+size_t tricore_count_check_region(uint32_t *ptr, uint32_t *end,
+                                  size_t checksize)
+{
+  while (checksize > 0 && ptr < end)
+    {
+      if (*ptr != STACK_COLOR && !TC_CONTEXT_ALIGNED(ptr))
+        {
+          break;
+        }
+
+      checksize--;
+      ptr++;
+    }
+
+  return checksize;
+}
 
 /****************************************************************************
  * Name: tricore_stack_check
@@ -59,18 +100,20 @@
  * Input Parameters:
  *   alloc - Allocation base address of the stack
  *   size - The size of the stack in bytes
+ *   checksize - The size of check region
  *
  * Returned Value:
  *   The estimated amount of stack space used.
  *
  ****************************************************************************/
 
-size_t tricore_stack_check(uintptr_t alloc, size_t size)
+static size_t tricore_stack_check(uintptr_t alloc, size_t size,
+                                  size_t checksize)
 {
-  uintptr_t start;
-  uintptr_t end;
   uint32_t *ptr;
-  size_t mark;
+  uint32_t *end;
+  uint32_t *snapshot;
+  size_t    cnt;
 
   if (size == 0)
     {
@@ -79,27 +122,38 @@ size_t tricore_stack_check(uintptr_t alloc, size_t size)
 
   /* Get aligned addresses of the top and bottom of the stack */
 
-  start = STACKFRAME_ALIGN_UP((uintptr_t)alloc);
-  end   = STACKFRAME_ALIGN_DOWN((uintptr_t)alloc + size);
+  ptr = (uint32_t *)STACKFRAME_ALIGN_UP((uintptr_t)alloc);
+  end = (uint32_t *)STACKFRAME_ALIGN_DOWN((uintptr_t)alloc + size);
 
-  /* Get the adjusted size based on the top and bottom of the stack */
+  /* Get the adjusted size of the checksize */
 
-  size  = end - start;
+  checksize = (checksize & ~3) >> 2;
+  cnt = checksize;
 
-  /* RISC-V uses a push-down stack:  the stack grows toward lower addresses
-   * in memory.  We need to start at the lowest address in the stack memory
-   * allocation and search to higher addresses.  The first word we encounter
-   * that does not have the magic value is the high water mark.
-   */
+  /* Locate the first STACK_COLOR from the bottom of the stack */
 
-  for (ptr = (uint32_t *)start, mark = (size >> 2);
-       mark > 0 && *ptr == STACK_COLOR;
-       ptr++, mark--);
+  ptr = tricore_find_first_color(ptr, end);
 
-  /* Return our guess about how much stack space was used */
+  while (ptr < end)
+    {
+      snapshot = ptr;
+      cnt = tricore_count_check_region(ptr, end, checksize);
 
-  return mark << 2;
+      /* Re-locate from the snapshot position. */
+
+      ptr = tricore_find_first_color(ptr, end);
+      if (ptr == snapshot)
+        {
+          break;
+        }
+    }
+
+  return cnt << 2;
 }
+
+/****************************************************************************
+ * Public Functions
+ ****************************************************************************/
 
 /****************************************************************************
  * Name: up_check_tcbstack and friends
@@ -130,7 +184,8 @@ size_t up_check_tcbstack(struct tcb_s *tcb, size_t check_size)
     }
 #endif
 
-  size = tricore_stack_check((uintptr_t)tcb->stack_base_ptr, check_size);
+  size = tricore_stack_check((uintptr_t)tcb->stack_base_ptr,
+                             tcb->adj_stack_size, check_size);
 
 #ifdef CONFIG_ARCH_ADDRENV
   if (tcb->addrenv_own != NULL)
@@ -150,7 +205,9 @@ size_t up_check_intstack(int cpu, size_t check_size)
       check_size = CONFIG_ARCH_INTERRUPTSTACK & ~15;
     }
 
-  return tricore_stack_check(up_get_intstackbase(cpu), check_size);
+  return tricore_stack_check(up_get_intstackbase(cpu),
+                             CONFIG_ARCH_INTERRUPTSTACK & ~15,
+                             check_size);
 }
 #endif
 

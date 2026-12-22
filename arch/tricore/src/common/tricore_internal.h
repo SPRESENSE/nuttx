@@ -237,9 +237,10 @@ void tricore_sigdeliver(void);
 
 /* Context Save Areas *******************************************************/
 
-uintptr_t *tricore_alloc_csa(uintptr_t pc, uintptr_t sp,
+uintptr_t *tricore_alloc_csa(struct tcb_s *tcb, uintptr_t pc, uintptr_t sp,
                              uintptr_t psw, bool irqsave);
 void tricore_reclaim_csa(uintptr_t pcxi);
+void tricore_region_csainit(void *regionbase, size_t nbytes);
 
 /* Low level serial output **************************************************/
 
@@ -281,7 +282,6 @@ tricore_systimer_initialize(uintptr_t tbase, uintptr_t fr_tbase,
 /* Debug ********************************************************************/
 
 #ifdef CONFIG_STACK_COLORATION
-size_t tricore_stack_check(uintptr_t alloc, size_t size);
 void tricore_stack_color(void *stackbase, size_t nbytes);
 #endif
 

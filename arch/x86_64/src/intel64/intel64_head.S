@@ -564,11 +564,37 @@ __enable_pcid:
 
 	.type   x86_64_syscall_entry, @function
 x86_64_syscall_entry:
+#ifdef CONFIG_BUILD_KERNEL
+	/* RCX is the address after the SYSCALL instruction.  User code cannot
+	 * run at a kernel address, so this tells who called.  No register is free
+	 * yet.  All CPUs have the same value of uvbase.
+	 */
+	cmpq   g_cpu_priv+X86_64_CPUPRIV_UVBASE_OFFSET(%rip), %rcx
+	jb     syscall_from_kernel
+
+	/* User code: take the GS base of the kernel.  The lfence on both paths
+	 * stops a wrong prediction of the jump from reaching a GS access with the
+	 * wrong base.
+	 */
+	swapgs
+	lfence
+
+	/* Its RSP can have any value, so never use it */
+	movq   %rsp, %gs:X86_64_CPUPRIV_USTACK_OFFSET
+#  ifdef CONFIG_ARCH_KERNEL_STACK
+	movq   %gs:X86_64_CPUPRIV_KTOPSTK_OFFSET, %rsp
+#  endif
+	jmp    syscall_stack_ready
+
+syscall_from_kernel:
+	lfence
+#endif
 	/* Store current RSP on CPU private data first */
 	movq   %rsp, %gs:X86_64_CPUPRIV_USTACK_OFFSET
 
 #ifdef CONFIG_ARCH_KERNEL_STACK
 	/* If current RSP is greater than kernel stack, we have to switch stack.
+	 * This is kernel code that starts a user task on its user stack.
 	 * Otherwise we are in nested syscall and we can't modify stack pointer
 	 */
 	cmp    %gs:X86_64_CPUPRIV_UVBASE_OFFSET, %rsp
@@ -577,6 +603,10 @@ x86_64_syscall_entry:
 	/* Change to kernel stack */
 	movq   %gs:X86_64_CPUPRIV_KTOPSTK_OFFSET, %rsp
 no_kstack_switch:
+#endif
+
+#ifdef CONFIG_BUILD_KERNEL
+syscall_stack_ready:
 #endif
 
 	/* Store some registers on stack.
@@ -666,6 +696,15 @@ no_kstack_switch:
 	/* Return value from syscall stored in rax */
 	movq    %rcx, %rdi
 	call    x86_64_syscall
+
+#ifdef CONFIG_BUILD_KERNEL
+	/* x86_64_syscall() can leave interrupts on.  No interrupt may come after
+	 * the swapgs below: its entry code would see kernel mode and keep the GS
+	 * base of the user.
+	 */
+	cli
+#endif
+
 	movq    %rax, %rdi
 
 #ifndef CONFIG_ARCH_X86_64_HAVE_XSAVE
@@ -702,18 +741,26 @@ no_kstack_switch:
 	movq    (8*REG_RCX)(%rdi), %rcx
 
 	movq    (8*REG_R11)(%rdi), %r11
+
+#ifdef CONFIG_BUILD_KERNEL
+	/* x86_64_syscall() put the privilege level to return to in the saved CS.
+	 * A mov does not change the flags.
+	 */
+	testb   $3, (8*REG_CS)(%rdi)
 	movq    (8*REG_RDI)(%rdi), %rdi
+	jz      syscall_no_ring3
 
-#  ifdef CONFIG_BUILD_KERNEL
-	/* Do not return to RING3 if this is nested syscall */
-	cmp %gs:X86_64_CPUPRIV_UVBASE_OFFSET, %rcx
-	jb syscall_no_ring3
+	/* Return to user code pointed in RCX, with its GS base */
+	swapgs
 
-	/* Return to user code pointed in RCX */
+	.globl  x86_64_sysret_user
+x86_64_sysret_user:
 	sysretq
 
 syscall_no_ring3:
-#  endif
+#else
+	movq    (8*REG_RDI)(%rdi), %rdi
+#endif
 	/* Restore the value of RFLAGS from R11 */
 	pushq   %r11
 	popfq

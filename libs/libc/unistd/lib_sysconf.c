@@ -35,6 +35,7 @@
 #include <limits.h>
 #include <sched.h>
 #include <signal.h>
+#include <stdint.h>
 #include <errno.h>
 
 /****************************************************************************
@@ -226,8 +227,14 @@ long sysconf(int name)
       case _SC_AIO_LISTIO_MAX:
         return AIO_LISTIO_MAX;
 
+      /* Nothing limits the number of outstanding asynchronous I/O
+       * requests: they take memory (kernel builds), or a request waits for
+       * a free container (flat builds).  Report "no limit" as -1 without
+       * setting errno.
+       */
+
       case _SC_AIO_MAX:
-        return AIO_MAX;
+        return -1;
 
       case _SC_AIO_PRIO_DELTA_MAX:
         return 0;
@@ -251,7 +258,24 @@ long sysconf(int name)
         return _POSIX2_BC_STRING_MAX;
 
       case _SC_CHILD_MAX:
-        return CHILD_MAX;
+        {
+          struct rlimit rlim;
+
+          /* The RLIMIT_NPROC soft limit of the process.  -1 if there is
+           * no limit.
+           */
+
+          if (getrlimit(RLIMIT_NPROC, &rlim) == 0 &&
+              rlim.rlim_cur != RLIM_INFINITY)
+            {
+              /* rlim_t can be narrower than long.  Compare in uintmax_t. */
+
+              return (uintmax_t)rlim.rlim_cur > LONG_MAX ?
+                     LONG_MAX : rlim.rlim_cur;
+            }
+
+          return -1;
+        }
 
       case _SC_CLK_TCK:
         return CLK_TCK;
@@ -327,8 +351,13 @@ long sysconf(int name)
       case _SC_RTSIG_MAX:
         return RTSIG_MAX;
 
+      /* Nothing limits the number of semaphores of a process: an
+       * unnamed semaphore is memory of the process, a named one takes
+       * kernel memory.  Report "no limit" as -1 without setting errno.
+       */
+
       case _SC_SEM_NSEMS_MAX:
-        return SEM_NSEMS_MAX;
+        return -1;
 
       case _SC_SEM_VALUE_MAX:
         return SEM_VALUE_MAX;
@@ -488,26 +517,14 @@ long sysconf(int name)
       case _SC_XOPEN_VERSION:
         return _XOPEN_VERSION;
 
-      /* Options that <unistd.h> leaves undefined: sysconf() tells if this
-       * configuration has them.
-       */
-
       case _SC_FSYNC:
-        return _POSIX_VERSION;
+        return _POSIX_FSYNC;
 
       case _SC_IPV6:
-#ifdef CONFIG_NET_IPv6
-        return _POSIX_VERSION;
-#else
-        return -1;
-#endif
+        return _POSIX_IPV6;
 
       case _SC_REGEXP:
-#ifdef CONFIG_LIBC_REGEX
-        return _POSIX_VERSION;
-#else
-        return -1;
-#endif
+        return _POSIX_REGEXP;
 
       case _SC_THREAD_PRIO_INHERIT:
         return _POSIX_THREAD_PRIO_INHERIT;

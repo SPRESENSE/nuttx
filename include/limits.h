@@ -136,7 +136,9 @@
 #  define ARG_MAX                               _POSIX_ARG_MAX
 #endif
 
-#define CHILD_MAX                               _POSIX_CHILD_MAX
+/* CHILD_MAX is not defined: the limit is the RLIMIT_NPROC soft limit of
+ * the process, which setrlimit() can change.  Use sysconf(_SC_CHILD_MAX).
+ */
 
 #ifdef CONFIG_LINE_MAX
 #  define LINE_MAX                              CONFIG_LINE_MAX
@@ -286,7 +288,10 @@
 #else
 #  define AIO_LISTIO_MAX                        _POSIX_AIO_LISTIO_MAX
 #endif
-#define AIO_MAX                                 _POSIX_AIO_MAX
+
+/* AIO_MAX is not defined: nothing limits the number of outstanding
+ * asynchronous I/O requests (sysconf(_SC_AIO_MAX) returns -1).
+ */
 
 /* Required for POSIX message passing */
 
@@ -295,7 +300,10 @@
 
 /* Required for POSIX semaphores */
 
-#define SEM_NSEMS_MAX                           INT_MAX
+/* SEM_NSEMS_MAX is not defined: nothing limits the number of semaphores
+ * of a process (sysconf(_SC_SEM_NSEMS_MAX) returns -1).
+ */
+
 #define SEM_VALUE_MAX                           INT_MAX
 
 /* Required for POSIX pthread management.  POSIX requires at least

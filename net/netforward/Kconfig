@@ -70,6 +70,46 @@ config NET_IPFORWARD_BROADCAST
 		If selected, broadcast packets received on one network device will
 		be forwarded though other network devices.
 
+config NET_IPFORWARD_MULTICAST
+	bool "Receiver-aware multicast forwarding"
+	default n
+	depends on NET_IPFORWARD_BROADCAST && NET_SOCKOPTS && (!NET_IPv4 || NET_IGMP_SOCKET) && (!NET_IPv6 || NET_ICMPv6_SOCKET)
+	select NETDEV_IFINDEX
+	---help---
+		If selected, multicast packets are forwarded only as configured by
+		a multicast routing application, with the MRT_* socket options of
+		Linux (MRT6_* for IPv6).  The application owns the configuration:
+		it opens a raw IPPROTO_IGMP socket (IPPROTO_ICMPV6 for IPv6),
+		enables multicast routing with MRT_INIT, adds the network devices
+		that take part as virtual interfaces and adds (*,G) entries that
+		list the interface a group arrives on and the interfaces it is
+		forwarded to.
+
+		A multicast packet is forwarded only if an entry of its group
+		matches the interface that it arrived on.  Nothing is forwarded
+		while no application owns the configuration, and everything is
+		removed when the owner closes its socket.  Broadcast packets are
+		not affected and are still forwarded through all devices.
+
+		Local delivery of multicast packets is not changed by this option:
+		it is still controlled by the groups that were joined on the
+		receiving device with IGMP or MLD.
+
+		If this option is not selected, multicast packets are forwarded
+		through all network devices as before, and no additional code or
+		data is built.
+
+config NET_IPFORWARD_MULTICAST_NENTRIES
+	int "Number of multicast forwarding entries"
+	default 8
+	range 1 255
+	depends on NET_IPFORWARD_MULTICAST
+	---help---
+		The maximum number of (*,G) entries of the multicast forwarding
+		table, for IPv4 and IPv6 together.  The table is statically
+		allocated, each entry takes 24 bytes with IPv6 and 12 bytes
+		without.
+
 config NET_FORWARD_NCALLBACKS
 	int "Temporary cached forward callbacks max number"
 	default 0
@@ -119,3 +159,49 @@ config NET_FORWARD_ALLOC_STRUCT
 		Note: maximum number of allocated forwarding structures is limited
 		to CONFIG_IOB_NBUFFERS - CONFIG_IOB_THROTTLE to avoid consuming all
 		the IOBs.
+
+config NET_CANFORWARD_ASYNC
+	bool "Enable async CAN gateway forwarding"
+	default n
+	depends on NET_CANFORWARD
+	---help---
+		Enable async forwarding for CAN gateway rules.
+		When enabled, rules with CGW_FLAGS_CAN_ASYNC flag set in
+		their flags field are forwarded asynchronously via a dedicated
+		workqueue instead of being forwarded synchronously in the RX
+		path. This reduces RX path latency for fan-out scenarios such
+		as 1722-to-CAN. When disabled, all rules are forwarded
+		synchronously (original behavior).
+
+if NET_CANFORWARD_ASYNC
+
+config NET_CANFORWARD_WORK_PRIORITY
+	int "CAN gateway async forwarding work priority"
+	default 200
+	---help---
+		Priority of the dedicated CAN gateway workqueue thread used
+		for async forwarding. Must be lower than any real-time
+		periodic task that must not be preempted (e.g. 1ms cyclic
+		task at priority 201). Default 200 ensures the forwarding
+		worker yields to such tasks while still running at a
+		reasonably high priority.
+
+config NET_CANFORWARD_WORK_STACKSIZE
+	int "CAN gateway async forwarding work stack size"
+	default DEFAULT_TASK_STACKSIZE
+	---help---
+		Stack size of the dedicated CAN gateway workqueue thread.
+
+config NET_CANFORWARD_WORK_PERIOD_MS
+	int "CAN gateway deferred drain interval (0 = event-triggered)"
+	default 0
+	range 0 100
+	---help---
+		Controls how the deferred CAN gateway worker is triggered:
+		  0 - Event mode: worker is scheduled immediately when a
+		      frame is enqueued (lowest latency, higher RX cost).
+		  >0 - Periodic mode: worker drains the queue every N ms.
+		      RX path only enqueues without scheduling the worker
+		      (lower per-frame RX cost, up to N ms extra latency).
+
+endif # NET_CANFORWARD_ASYNC
