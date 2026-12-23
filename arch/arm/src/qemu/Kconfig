@@ -42,7 +42,6 @@ config ARCH_CHIP_QEMU_CORTEXA7
 	select ARCH_NEED_ADDRENV_MAPPING
 	select ARM_HAVE_NEON
 	select ARM_HAVE_PSCI
-	select ARM_HAVE_GICv2
 	select ARM_HAVE_GTM
 	select ARM_HAVE_PTM
 
@@ -55,7 +54,6 @@ config ARCH_CHIP_QEMU_CORTEXA53_AARCH32
 	select ARCH_HAVE_MULTICPU
 	select ARCH_HAVE_TRUSTZONE
 	select ARCH_NEED_ADDRENV_MAPPING
-	select ARM_HAVE_GICv2
 	select ARM_HAVE_NEON
 	select ARM_HAVE_PSCI
 	select ARM_HAVE_GTM
@@ -67,7 +65,6 @@ config ARCH_CHIP_QEMU_CORTEXR5
 	select ARCH_HAVE_FPU
 	select ARCH_HAVE_LOWVECTORS
 	select ARM_SEMIHOSTING_POWEROFF
-	select ARM_HAVE_GICv2
 	select ARM_HAVE_PTM
 
 config ARCH_CHIP_QEMU_CORTEXR52
@@ -75,13 +72,10 @@ config ARCH_CHIP_QEMU_CORTEXR52
 	select ARCH_CORTEXR52
 	select ARCH_HAVE_FETCHADD
 	select ARCH_HAVE_FPU
-	select ARCH_HAVE_IRQTRIGGER
 	select ARCH_HAVE_LOWVECTORS
 	select ARCH_HAVE_MULTICPU
-	select ARCH_HAVE_HIPRI_INTERRUPT
 	select ARMV8R_HAVE_GICv3
 	select ARM_HAVE_PTM
-	select ARM_HAVE_GICv2
 
 endchoice # Qemu Chip Selection
 
@@ -98,5 +92,22 @@ config ARCH_CHIP_QEMU_TRUSTZONE
 		The default is off. And this config can enable/disable
 		TrustZone in qemu chip.
 
+
+config SHMEM_BASEADDR
+	hex "AP/TEE shared memory window base address"
+	default 0x45000000
+	depends on ARCH_TRUSTZONE_SECURE || ARCH_TRUSTZONE_NONSECURE
+	---help---
+		The physical base address of the memory window shared by the non-secure
+		and the secure image.  Both images must agree on it, as it carries the
+		rptun resource table they hand over to each other.
+
+config SHMEM_SIZE
+	hex "AP/TEE shared memory window size"
+	default 0x100000
+	depends on ARCH_TRUSTZONE_SECURE || ARCH_TRUSTZONE_NONSECURE
+	---help---
+		The size of the shared memory window.  It holds the rptun resource
+		table and the tee syslog buffer.
 
 endif # ARCH_CHIP_QEMU_ARM

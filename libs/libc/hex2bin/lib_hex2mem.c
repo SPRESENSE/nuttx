@@ -32,8 +32,6 @@
 
 #include <nuttx/streams.h>
 
-#ifdef CONFIG_LIBC_HEX2BIN
-
 /****************************************************************************
  * Public Functions
  ****************************************************************************/
@@ -77,7 +75,7 @@ int hex2mem(int fd, unsigned long baseaddr, unsigned long endpaddr,
    */
 
   lib_rawinstream(&rawinstream, fd);
-  lib_memsostream(&memoutstream, (FAR char *)baseaddr,
+  lib_memsostream(&memoutstream, (FAR char *)(uintptr_t)baseaddr,
                   (int)(endpaddr - baseaddr));
 
   /* And do the deed */
@@ -86,5 +84,3 @@ int hex2mem(int fd, unsigned long baseaddr, unsigned long endpaddr,
                  (unsigned long)baseaddr, (unsigned long)endpaddr,
                  (enum hex2bin_swap_e)swap);
 }
-
-#endif /* CONFIG_LIBC_HEX2BIN */

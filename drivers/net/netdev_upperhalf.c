@@ -39,6 +39,7 @@
 #include <nuttx/mm/iob.h>
 #include <nuttx/net/bridge.h>
 #include <nuttx/net/can.h>
+#include <nuttx/net/ieee1722.h>
 #include <nuttx/net/net.h>
 #include <nuttx/net/netdev_lowerhalf.h>
 #include <nuttx/net/pkt.h>
@@ -340,7 +341,7 @@ static void netdev_upper_txavail_work(FAR struct netdev_upperhalf_s *upper)
        * every completion that landed while we were transmitting.
        */
 
-      atomic_xchg(&upper->txdone, 0);
+      (void)atomic_xchg(&upper->txdone, 0);
 
       do
         {
@@ -412,6 +413,32 @@ netdev_upper_vlan_dev(FAR struct netdev_upperhalf_s *upper, uint16_t vid)
 }
 
 /****************************************************************************
+ * Name: netdev_upper_has_vlan
+ *
+ * Description:
+ *   Return true if the device has at least one VLAN child attached.  The
+ *   vlan[] table may be sparse (delete leaves holes without compaction), so
+ *   the whole table must be scanned rather than only checking vlan[0].
+ *
+ ****************************************************************************/
+
+static inline_function
+bool netdev_upper_has_vlan(FAR struct netdev_upperhalf_s *upper)
+{
+  int i;
+
+  for (i = 0; i < CONFIG_NET_VLAN_COUNT; i++)
+    {
+      if (upper->vlan[i].dev != NULL)
+        {
+          return true;
+        }
+    }
+
+  return false;
+}
+
+/****************************************************************************
  * Name: netdev_upper_vlan_foreach
  *
  * Description:
@@ -453,12 +480,21 @@ netdev_upper_vlan_foreach(FAR struct netdev_upperhalf_s *upper,
  *   pkt   - The received packet
  *
  * Returned Value:
- *   0:Success; negated errno on failure
+ *   The VLAN device the packet was queued to, or NULL if it was not queued
+ *   to any.  A NULL return leaves the packet owned by the caller, which has
+ *   to dispose of it: feed it into the physical device's own RX path, or
+ *   free it where that path is not reachable.  A frame for a VLAN device
+ *   that is down or for an unknown VID is freed here, and NULL is returned
+ *   with *dropped set.
+ *
+ *   Announcing the pending data with netdev_lower_rxready() is left to the
+ *   caller, since netpoll cannot afford it.
  *
  ****************************************************************************/
 
-static int netdev_upper_vlan_dispatch(FAR struct netdev_upperhalf_s *upper,
-                                      FAR netpkt_t *pkt)
+static FAR struct netdev_lowerhalf_s *
+netdev_upper_vlan_dispatch(FAR struct netdev_upperhalf_s *upper,
+                           FAR netpkt_t *pkt, FAR bool *dropped)
 {
   FAR struct netdev_lowerhalf_s *vlan;
   FAR struct netdev_lowerhalf_s *lower = upper->lower;
@@ -467,9 +503,11 @@ static int netdev_upper_vlan_dispatch(FAR struct netdev_upperhalf_s *upper,
   FAR struct eth_hdr_s *eth_hdr;
   uint16_t vid;
 
+  *dropped = false;
+
   if (lower->netdev.d_lltype != NET_LL_ETHERNET)
     {
-      return -ENOENT;
+      return NULL;
     }
 
   /* Check if this is an 802.1Q VLAN tagged packet */
@@ -477,7 +515,7 @@ static int netdev_upper_vlan_dispatch(FAR struct netdev_upperhalf_s *upper,
   eth_hdr = (FAR struct eth_hdr_s *)netpkt_getdata(lower, pkt);
   if (eth_hdr->type != HTONS(ETHERTYPE_VLAN))
     {
-      return -ENOENT;
+      return NULL;
     }
 
   vlan_hdr = (FAR struct eth_8021qhdr_s *)netpkt_getdata(lower, pkt);
@@ -492,22 +530,20 @@ static int netdev_upper_vlan_dispatch(FAR struct netdev_upperhalf_s *upper,
 
       netpkt_free(lower, pkt, NETPKT_RX);
       NETDEV_RXDROPPED(&vlan->netdev);
+      *dropped = true;
+      return NULL;
     }
-  else if (vlan)
-    {
-      if (vlan_dispatch(vlan, pkt) == 0)
-        {
-          netdev_lower_rxready(vlan);
-        }
-    }
-  else
+  else if (vlan == NULL)
     {
       nerr("ERROR: Dropped, unknown vlan id: %d\n", vid);
       netpkt_free(lower, pkt, NETPKT_RX);
       NETDEV_RXDROPPED(&lower->netdev);
+      *dropped = true;
+      return NULL;
     }
 
-  return 0;
+  vlan_dispatch(vlan, pkt);
+  return vlan;
 }
 #endif
 
@@ -566,6 +602,35 @@ static void eth_input(FAR struct net_driver_s *dev)
       /* Handle ARP packet */
 
       arp_input(dev);
+    }
+  else
+#endif
+#ifdef CONFIG_NET_CANFORWARD_IEEE1722ACF
+  if (eth_hdr->type == HTONS(ETHTYPE_AVBTP))
+    {
+      ninfo("avtp frame\n");
+
+      uint8_t subtype = *(FAR uint8_t *)IOB_DATA(dev->d_iob);
+
+      if (subtype == IEEE1722_SUBTYPE_TSCF ||
+          subtype == IEEE1722_SUBTYPE_NTSCF)
+        {
+          /* Handle AVTP ACF packet */
+
+          ieee1722acf_input(dev, subtype);
+        }
+      else
+        {
+          /* Drop non-ACF AVTP packets for now, reserved
+           * for future implementation of other AVTP subtypes.
+           */
+
+          ninfo("INFO: Dropped, not AVTP ACF: %02x\n", subtype);
+          NETDEV_RXDROPPED(dev);
+          dev->d_len = 0;
+          netdev_iob_release(dev);
+          return;
+        }
     }
   else
 #endif
@@ -763,6 +828,10 @@ static void netdev_upper_rxpoll_work(FAR struct netdev_upperhalf_s *upper)
   FAR struct netdev_lowerhalf_s *lower = upper->lower;
   FAR struct net_driver_s       *dev   = &lower->netdev;
   FAR netpkt_t                  *pkt;
+#if defined(CONFIG_NET_VLAN) && defined(CONFIG_NET_ETHERNET)
+  FAR struct netdev_lowerhalf_s *vlan;
+  bool                           dropped;
+#endif
 
   /* Loop while receive() successfully retrieves valid Ethernet frames.
    * Stop when the device is down (upper->ifdown).
@@ -777,7 +846,13 @@ static void netdev_upper_rxpoll_work(FAR struct netdev_upperhalf_s *upper)
        * device lock for better real-time behavior.
        */
 
-      if (netdev_upper_vlan_dispatch(upper, pkt) == 0)
+      vlan = netdev_upper_vlan_dispatch(upper, pkt, &dropped);
+      if (vlan != NULL)
+        {
+          netdev_lower_rxready(vlan);
+          continue;
+        }
+      else if (dropped)
         {
           continue;
         }
@@ -808,6 +883,10 @@ static void netdev_upper_rxpoll_work(FAR struct netdev_upperhalf_s *upper)
 static void netdev_upper_work(FAR void *arg)
 {
   FAR struct netdev_upperhalf_s *upper = arg;
+
+#ifdef CONFIG_NET_VLAN
+  netdev_upper_vlan_foreach(upper, netdev_lower_txdone);
+#endif
 
   /* RX path may release driver-side resources, so do RX first. */
 
@@ -1067,6 +1146,52 @@ static int netdev_upper_ethtool_ioctl(FAR struct net_driver_s *dev,
           {
             ret = lower->eth_ops->set_channels2(lower,
                                   (FAR struct ethtool_chns2 *)arg);
+          }
+        break;
+
+      case ETHTOOL_GSSET_INFO:
+        if (lower->eth_ops->get_sset_count)
+          {
+            FAR struct ethtool_sset_info *info =
+                                  (FAR struct ethtool_sset_info *)arg;
+            uint64_t mask = info->sset_mask;
+            int i;
+            int n = 0;
+            int rc;
+
+            info->sset_mask = 0;
+            for (i = 0; mask != 0; i++, mask >>= 1)
+              {
+                if (!(mask & 1))
+                  {
+                    continue;
+                  }
+
+                rc = lower->eth_ops->get_sset_count(lower, i);
+                if (rc >= 0)
+                  {
+                    info->sset_mask |= ((uint64_t)1 << i);
+                    info->data[n++] = rc;
+                  }
+              }
+
+            ret = 0;
+          }
+        break;
+
+      case ETHTOOL_GSTRINGS:
+        if (lower->eth_ops->get_strings)
+          {
+            ret = lower->eth_ops->get_strings(lower,
+                                  (FAR struct ethtool_gstrings *)arg);
+          }
+        break;
+
+      case ETHTOOL_GSTATS:
+        if (lower->eth_ops->get_ethtool_stats)
+          {
+            ret = lower->eth_ops->get_ethtool_stats(lower,
+                                  (FAR struct ethtool_stats *)arg);
           }
         break;
 
@@ -2006,15 +2131,33 @@ void netdev_lower_txdone(FAR struct netdev_lowerhalf_s *dev)
    * cannot miss a completion and strand a re-queued packet.
    */
 
-  atomic_xchg(&upper->txdone, 1);
+  (void)atomic_xchg(&upper->txdone, 1);
+
+#ifdef CONFIG_NET_VLAN
+  /* VLAN children transmit through the real device.  A child whose packet
+   * got -EBUSY keeps it in its own txq and waits for a completion, which
+   * only the real device reports.  So always notify the children, even
+   * when the real device itself has nothing queued; otherwise their
+   * packets stay queued until the real device sends something.
+   *
+   * The recursion is bounded: VLAN devices do not have grand-children,
+   * so the inner call only walks an empty vlan[] table.
+   *
+   * For NETDEV_RX_DIRECT we drive the children synchronously here.
+   * For the worker-thread variants the propagation is done inside
+   * netdev_upper_work (scheduled below).
+   */
+
+  if (dev->rxtype == NETDEV_RX_DIRECT)
+    {
+      netdev_upper_vlan_foreach(upper, netdev_lower_txdone);
+    }
+#endif
 
   if (!IOB_QEMPTY(&dev->netdev.d_txq))
     {
       if (dev->rxtype == NETDEV_RX_DIRECT)
         {
-#ifdef CONFIG_NET_VLAN
-          netdev_upper_vlan_foreach(upper, netdev_lower_txdone);
-#endif
           netdev_upper_txavail_work(dev->netdev.d_private);
         }
       else
@@ -2022,6 +2165,18 @@ void netdev_lower_txdone(FAR struct netdev_lowerhalf_s *dev)
           netdev_upper_queue_work(&dev->netdev);
         }
     }
+#ifdef CONFIG_NET_VLAN
+  else if (dev->rxtype != NETDEV_RX_DIRECT && netdev_upper_has_vlan(upper))
+    {
+      /* The physical has nothing of its own to send, but VLAN children
+       * might.  Schedule the worker so netdev_upper_work can run the
+       * VLAN foreach (work_queue() dedups duplicate enqueues, so this
+       * is safe to call unconditionally).
+       */
+
+      netdev_upper_queue_work(&dev->netdev);
+    }
+#endif
 
   NETDEV_TXDONE(&dev->netdev);
 }
@@ -2105,7 +2260,65 @@ int netdev_lower_vlan_del(FAR struct netdev_lowerhalf_s *dev, uint16_t vid)
 
   return -ENOENT;
 }
-#endif
+
+/****************************************************************************
+ * Name: netdev_lower_vlan_rxpoll
+ *
+ * Description:
+ *   Pull every pending frame out of a physical device and dispatch it into
+ *   the RX queue of the VLAN device owning its VID, so that a subsequent
+ *   receive() on a VLAN device can return it.
+ *
+ *   This exists for netpoll: the upper-half RX path that normally performs
+ *   this dispatch cannot run with interrupts disabled.  It shares the
+ *   dispatch with the regular path, and simply skips the
+ *   netdev_lower_rxready() that path does afterwards, so no blocking lock
+ *   is taken and the network stack is not entered.
+ *
+ *   Any frame that is not delivered to a VLAN device is dropped, whether
+ *   it is untagged, carries an unknown VID, or is a truncated tag.  Such a
+ *   frame belongs to the physical device's own RX path, and reaching that
+ *   path needs netdev_lock() plus the network stack below it, neither of
+ *   which is available here.  This mirrors what netpoll already does on a
+ *   physical device, where netpoll_udp_recv() discards everything that is
+ *   not a UDP datagram addressed to us.
+ *
+ * Input Parameters:
+ *   dev - The physical (trunk) lower half device
+ *
+ * Assumptions:
+ *   Called from netpoll context, i.e. with interrupts disabled.  Must not
+ *   be used as a general RX path: the upper half owns that while it runs.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_NET_NETPOLL
+void netdev_lower_vlan_rxpoll(FAR struct netdev_lowerhalf_s *dev)
+{
+  FAR struct netdev_upperhalf_s *upper = dev->netdev.d_private;
+  FAR netpkt_t *pkt;
+  bool dropped;
+
+  while ((pkt = dev->ops->receive(dev)) != NULL)
+    {
+      NETDEV_RXPACKETS(&dev->netdev);
+
+      /* A queued frame is left for vlan_receive() to pick up, with the
+       * (dormant) upper half not notified.  A frame that the dispatch did
+       * not take comes back to us still owned, and has nowhere to go while
+       * netpoll owns the RX path.
+       */
+
+      if (netdev_upper_vlan_dispatch(upper, pkt, &dropped) == NULL &&
+          !dropped)
+        {
+          NETDEV_RXDROPPED(&dev->netdev);
+          netpkt_free(dev, pkt, NETPKT_RX);
+        }
+    }
+}
+#endif /* CONFIG_NET_NETPOLL */
+#endif /* CONFIG_NET_VLAN */
 
 /****************************************************************************
  * Name: netdev_lower_get

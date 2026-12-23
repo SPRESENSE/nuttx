@@ -28,6 +28,7 @@
 
 #include <sys/types.h>
 #include <sched.h>
+#include <stdbool.h>
 #include <errno.h>
 
 #include <nuttx/arch.h>
@@ -47,6 +48,42 @@
 static void release_tcb_resources(FAR struct tcb_s *tcb)
 {
   FAR struct task_group_s *group = tcb->group;
+  int ttype = tcb->flags & TCB_FLAG_TTYPE_MASK;
+#if defined(CONFIG_ARCH_ADDRENV)
+  FAR struct addrenv_s *oldenv = NULL;
+  bool switched = false;
+#endif
+
+  /* Delete the thread's stack if one has been allocated.  This runs from
+   * release_tcb_cb() on the mm delay list, in a normal task context, and
+   * while the group reference above is still valid.  The stack of a user
+   * thread lives in the group's heap, whose address is only mapped in the
+   * group's address environment.  This callback can be flushed by any
+   * task's kernel heap allocation, so temporarily select the group's
+   * address environment before freeing the stack when it is not the
+   * current one.
+   */
+
+  if (tcb->stack_alloc_ptr)
+    {
+#if defined(CONFIG_ARCH_ADDRENV)
+      if (tcb->addrenv_own != NULL &&
+          tcb->addrenv_own != this_task()->addrenv_curr)
+        {
+          addrenv_select(tcb->addrenv_own, &oldenv);
+          switched = true;
+        }
+
+      up_release_stack(tcb, ttype);
+
+      if (switched)
+        {
+          addrenv_restore(oldenv);
+        }
+#else
+      up_release_stack(tcb, ttype);
+#endif
+    }
 
 #ifdef CONFIG_PIC
   /* Delete the task's allocated DSpace region (external modules only) */
@@ -93,6 +130,12 @@ static void release_tcb_cb(FAR void *arg)
   FAR struct tcb_s *tcb = arg;
 
   release_tcb_resources(tcb);
+
+  /* The last reference holder has dropped its reference: the exit
+   * semaphore is not waited on any more, destroy it with the TCB.
+   */
+
+  nxsem_destroy(&tcb->exit_sem);
 }
 
 /****************************************************************************
@@ -110,7 +153,9 @@ void nxsched_releasepid(pid_t pid)
 {
   irqstate_t flags = enter_critical_section();
   int hash_ndx = PIDHASH(pid);
+  FAR struct tcb_s *tcb = g_pidhash[hash_ndx];
 
+  DEBUGASSERT(tcb);
 #ifndef CONFIG_SCHED_CPULOAD_NONE
   /* Decrement the total CPU load count held by this thread from the
    * total for all threads.
@@ -125,8 +170,17 @@ void nxsched_releasepid(pid_t pid)
    */
 
   g_pidhash[hash_ndx] = NULL;
+  DEBUGASSERT(atomic_read(&tcb->refs) > 0);
+  atomic_sub(&tcb->refs, 1);
 
   leave_critical_section(flags);
+
+  /* Wait tcb->refs to be 0 */
+
+  while (atomic_read(&tcb->refs))
+    {
+      nxsem_wait(&tcb->exit_sem);
+    }
 }
 
 /****************************************************************************
@@ -166,13 +220,11 @@ int nxsched_release_tcb(FAR struct tcb_s *tcb, uint8_t ttype)
       DEBUGASSERT(tcb->holdsem == NULL);
 #endif
 
-      /* Release the task's process ID if one was assigned.  PID
-       * zero is reserved for the IDLE task.  The TCB of the IDLE
-       * task is never release so a value of zero simply means that
-       * the process ID was never allocated to this TCB.
+      /* Release the pid of a TCB that never ran: the exit paths release
+       * it themselves, after nxtask_exithook(), and clear tcb->pid.
        */
 
-      if (tcb->pid)
+      if (tcb->pid != 0 && g_pidhash[PIDHASH(tcb->pid)] == tcb)
         {
           nxsched_releasepid(tcb->pid);
         }
@@ -192,20 +244,10 @@ int nxsched_release_tcb(FAR struct tcb_s *tcb, uint8_t ttype)
       nxtask_resume_vfork(tcb);
 #endif
 
-      /* Free the stack while the address environment of the exiting task
-       * is still selected: kumm_free() resolves the user heap from the
-       * current task in the kernel build, so releasing it later from an
-       * unrelated task's context would free into the wrong heap.
-       */
-
-      if (tcb->stack_alloc_ptr)
-        {
-          up_release_stack(tcb, ttype);
-        }
-
       /* Schedule the release on the mm delay list: the callback runs on
-       * the next allocation, outside of any spinlock.  The heap manager
-       * frees the TCB block itself after the callback returns.
+       * the next allocation, outside of any spinlock, and releases the
+       * stack together with the other resources.  The heap manager frees
+       * the TCB block itself after the callback returns.
        */
 
       if (tcb->flags & TCB_FLAG_FREE_TCB)

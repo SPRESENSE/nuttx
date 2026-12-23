@@ -20,6 +20,4 @@
 #
 # ##############################################################################
 
-if(CONFIG_LIB_HEX2BIN)
-  target_sources(c PRIVATE lib_fhex2mem.c lib_hex2bin.c lib_hex2mem.c)
-endif()
+target_sources(c PRIVATE lib_fhex2mem.c lib_hex2bin.c lib_hex2mem.c)

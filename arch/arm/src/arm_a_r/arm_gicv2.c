@@ -53,8 +53,6 @@
 
 #define IGROUPR_SGI_SECURE_VAL 0x00000fffu
 
-#ifdef CONFIG_ARM_HAVE_GICv2
-
 /****************************************************************************
  * Private Data
  ****************************************************************************/
@@ -97,6 +95,34 @@ static void arm_gic_wait_done(cpu_set_t cpuset)
 #define arm_gic_init_done()
 #define arm_gic_wait_done(cpuset)
 #endif
+
+static void arm_cpu_sgi(int sgi, unsigned int cpuset)
+{
+  uint32_t regval;
+
+  arm_gic_wait_done(cpuset);
+
+  regval = GIC_ICDSGIR_INTID(sgi) | GIC_ICDSGIR_CPUTARGET(cpuset) |
+           GIC_ICDSGIR_TGTFILTER_LIST;
+
+#if defined(CONFIG_ARCH_TRUSTZONE_SECURE)
+  if (IGROUPR_SGI_SECURE_VAL & BIT(sgi))
+#endif
+    {
+      /* Set NSATT be 1: forward the SGI specified in the SGIINTID field to a
+       * specified CPU interfaces only if the SGI is configured as Group 1 on
+       * that interface.
+       * For non-secure context, the configuration of GIC_ICDSGIR_NSATT_GRP1
+       * is not mandatory in the GICv2 specification, but for SMP scenarios,
+       * this value needs to be configured, otherwise issues may occur in the
+       * SMP scenario.
+       */
+
+      regval |= GIC_ICDSGIR_NSATT_GRP1;
+    }
+
+  putreg32(regval, GIC_ICDSGIR);
+}
 
 /****************************************************************************
  * Public Functions
@@ -172,53 +198,63 @@ void up_secure_irq_all(bool secure)
 
 void arm_gic0_initialize(void)
 {
-  unsigned int nlines = arm_gic_nlines();
+#ifdef CONFIG_ARCH_TRUSTZONE_SECURE
   unsigned int irq;
+#endif
 #ifdef CONFIG_ARM_BUSY_WAIT
   uint32_t regval;
 #endif
 
   arm_gic_dump("Entry arm_gic0_initialize", true, 0);
 
-  /* Initialize SPIs.  The following should be done only by CPU0. */
-
-  /* A processor in Secure State sets:
-   *
-   * 1. Which interrupts are non-secure (ICDISR).  All set to one (group
-   *    1).
-   * 2. Trigger mode of the SPI (ICDICFR). All fields set to 0b01->Level
-   *    sensitive, 1-N model.
-   * 3. Interrupt Clear-Enable (ICDICER)
-   * 3. Priority of the SPI using the priority set register (ICDIPR).
-   *    Priority values are 8-bit unsigned binary. A GIC supports a
-   *    minimum of 16 and a maximum of 256 priority levels. Here all
-   *    are set to the middle priority 128 (0x80).
-   * 4. Target that receives the SPI interrupt (ICDIPTR).  Set all to
-   *    CPU0.
+  /* Wipe stale GIC state left by a previous boot that died mid-IRQ: the
+   * running priority (APRn) and the distributor active/pending bits
+   * survive a warm reset, and an elevated running priority blocks all
+   * lower-priority interrupts, hanging the next boot.
    */
 
-  /* Registers with 1-bit per interrupt */
+  /* Secure APR: Group0 interrupts. */
 
-  for (irq = GIC_IRQ_SPI; irq < nlines; irq += 32)
+  putreg32(0, GIC_ICCAPR1);
+  putreg32(0, GIC_ICCAPR2);
+  putreg32(0, GIC_ICCAPR3);
+  putreg32(0, GIC_ICCAPR4);
+
+  /* Non-secure APR: Group1 interrupts. */
+
+  putreg32(0, GIC_ICCNSAPR1);
+  putreg32(0, GIC_ICCNSAPR2);
+  putreg32(0, GIC_ICCNSAPR3);
+  putreg32(0, GIC_ICCNSAPR4);
+
+  /* Clear this CPU's banked SGIs/PPIs only; SPIs may be shared with other
+   * images and are set up by their users through up_enable_irq() etc.
+   */
+
+  putreg32(0xffffffff, GIC_ICDCAR(0));
+  putreg32(0xffffffff, GIC_ICDICPR(0));
+
+#ifdef CONFIG_ARCH_TRUSTZONE_SECURE
+  /* Both worlds belong to one system here, so no SPI belongs to another
+   * image: start every SPI disabled and idle, so none left enabled by an
+   * earlier stage runs before its user enables it.
+   */
+
+  for (irq = GIC_IRQ_SPI; irq < arm_gic_nlines(); irq += 32)
     {
-      putreg32(0xffffffff, GIC_ICDISR(irq));   /* SPIs group 1 */
-      putreg32(0xffffffff, GIC_ICDICER(irq));  /* SPIs disabled */
+      putreg32(0xffffffff, GIC_ICDICER(irq));
+      putreg32(0xffffffff, GIC_ICDCAR(irq));
+      putreg32(0xffffffff, GIC_ICDICPR(irq));
     }
+#endif
 
-  /* Registers with 2-bits per interrupt */
+#if defined(CONFIG_ARCH_TRUSTZONE_SECURE) || defined(CONFIG_ARCH_HIPRI_INTERRUPT)
+  /* Group 0 is signalled as FIQ, so make every interrupt group 1 and let
+   * up_secure_irq() move the secure ones back to group 0.
+   */
 
-  for (irq = GIC_IRQ_SPI; irq < nlines; irq += 16)
-    {
-      putreg32(0x55555555, GIC_ICDICFR(irq));  /* SPIs level sensitive */
-    }
-
-  /* Registers with 8-bits per interrupt */
-
-  for (irq = GIC_IRQ_SPI; irq < nlines; irq += 4)
-    {
-      putreg32(0x80808080, GIC_ICDIPR(irq));   /* SPI priority */
-      putreg32(0x01010101, GIC_ICDIPTR(irq));  /* SPI on CPU0 */
-    }
+  up_secure_irq_all(false);
+#endif
 
 #ifdef CONFIG_ARM_GICv2M
   arm_gic_v2m_initialize();
@@ -246,6 +282,39 @@ void arm_gic0_initialize(void)
 #endif
 
   arm_gic_dump("Exit arm_gic0_initialize", true, 0);
+}
+
+/****************************************************************************
+ * Name: arm_gic_disable_irqs
+ *
+ * Description:
+ *   Disable the secure or the non-secure interrupts and clear their
+ *   pending state.  Every interrupt, including SGI and PPI, is configured
+ *   in the distributor of this GIC and the two sets are told apart by
+ *   their interrupt security registers.
+ *
+ * Input Parameters:
+ *   secure - True to disable the secure interrupts (Group0 and Group1
+ *            Secure), false to disable the non-secure ones.
+ *
+ * Returned Value:
+ *   None
+ *
+ ****************************************************************************/
+
+void arm_gic_disable_irqs(bool secure)
+{
+  unsigned int nlines = arm_gic_nlines();
+  unsigned int irq;
+
+  for (irq = 0; irq < nlines; irq += GIC_NUM_INTR_PER_REG)
+    {
+      uint32_t isr  = getreg32(GIC_ICDISR(irq));
+      uint32_t mask = secure ? ~isr : isr;
+
+      putreg32(mask, GIC_ICDICER(irq));
+      putreg32(mask, GIC_ICDICPR(irq));
+    }
 }
 
 /****************************************************************************
@@ -299,7 +368,11 @@ void arm_gic_initialize(void)
   putreg32(0x80808080, GIC_ICDIPR(8));      /* SGI[8:11] priority */
   putreg32(0x00000000, GIC_ICDIPR(12));     /* SGI[12:15] priority */
   putreg32(0x80808000, GIC_ICDIPR(24));     /* PPI[0] priority */
+#ifdef CONFIG_ARCH_TRUSTZONE_SECURE
+  putreg32(0x80800080, GIC_ICDIPR(28));     /* PPI[1:4], secure timer 0 */
+#else
   putreg32(0x80808080, GIC_ICDIPR(28));     /* PPI[1:4] priority */
+#endif
 
   /* Set the binary point register.
    *
@@ -379,13 +452,16 @@ void arm_gic_initialize(void)
              GIC_ICCICRU_IRQBYPDISGRP1);
   icddcr  = GIC_ICDDCR_ENABLE;
 #else
-  /* Enable the Group 0 interrupts, FIQEn and disable Group 0/1
-   * bypass.
+  /* Enable Group 0 now; Group 1 (IRQ) is left to the non-secure world when
+   * a TrustZone partition exists, but must be enabled here otherwise.
    */
 
-  iccicr |= (GIC_ICCICRS_ENABLEGRP0 | GIC_ICCICRS_ENABLEGRP1 |
+  iccicr |= (GIC_ICCICRS_ENABLEGRP0 |
              GIC_ICCICRS_FIQBYPDISGRP0 | GIC_ICCICRS_IRQBYPDISGRP0 |
              GIC_ICCICRS_FIQBYPDISGRP1 | GIC_ICCICRS_IRQBYPDISGRP1);
+#ifndef CONFIG_ARCH_TRUSTZONE_SECURE
+  iccicr |= GIC_ICCICRS_ENABLEGRP1;
+#endif
   icddcr  = (GIC_ICDDCR_ENABLEGRP0 | GIC_ICDDCR_ENABLEGRP1);
 #endif
 
@@ -533,6 +609,7 @@ uint32_t *arm_decodefiq(uint32_t *regs)
 #  else
   putreg32(regval, GIC_ICCEOIR);
 #  endif
+
   return regs;
 }
 #endif
@@ -566,6 +643,32 @@ void up_enable_irq(int irq)
   if (irq > GIC_IRQ_SGI15 && irq < NR_IRQS)
     {
       uintptr_t regaddr;
+
+#ifdef CONFIG_ARCH_TRUSTZONE_NONSECURE
+      /* A priority nobody has set still reads 0: give it the 0x80 the
+       * distributor init used to write, which is stored as 0xc0 in the
+       * non-secure half below every secure interrupt.
+       */
+
+      regaddr = GIC_ICDIPR(irq) + (irq & 3);
+      if (getreg8(regaddr) == 0)
+        {
+          putreg8(0x80, regaddr);
+        }
+#endif
+
+      /* Route this SPI to the calling CPU before enabling it.
+       * Essential for multi-core systems (SMP and BMP) where
+       * per-core device drivers register interrupts from their
+       * own CPU but all SPIs default to CPU0 at GIC reset.
+       * The call is a no-op on single-core systems.
+       *
+       * If a driver needs a custom affinity mask, it must call
+       * up_affinity_irq() AFTER up_enable_irq() — the implicit
+       * routing done here can then be overridden explicitly.
+       */
+
+      up_affinity_irq(irq, 1 << up_cpu_index());
 
       /* Write '1' to the corresponding bit in the distributor Interrupt
        * Set-Enable Register (ICDISER)
@@ -792,34 +895,6 @@ int up_set_irq_type(int irq, int mode)
   return -EINVAL;
 }
 
-void arm_cpu_sgi(int sgi, unsigned int cpuset)
-{
-  uint32_t regval;
-
-  arm_gic_wait_done(cpuset);
-
-  regval = GIC_ICDSGIR_INTID(sgi) | GIC_ICDSGIR_CPUTARGET(cpuset) |
-           GIC_ICDSGIR_TGTFILTER_LIST;
-
-#if defined(CONFIG_ARCH_TRUSTZONE_SECURE)
-  if (sgi >= GIC_IRQ_SGI0 && sgi <= GIC_IRQ_SGI7)
-#endif
-    {
-      /* Set NSATT be 1: forward the SGI specified in the SGIINTID field to a
-       * specified CPU interfaces only if the SGI is configured as Group 1 on
-       * that interface.
-       * For non-secure context, the configuration of GIC_ICDSGIR_NSATT_GRP1
-       * is not mandatory in the GICv2 specification, but for SMP scenarios,
-       * this value needs to be configured, otherwise issues may occur in the
-       * SMP scenario.
-       */
-
-      regval |= GIC_ICDSGIR_NSATT_GRP1;
-    }
-
-  putreg32(regval, GIC_ICDSGIR);
-}
-
 /****************************************************************************
  * Name: up_get_legacy_irq
  *
@@ -856,5 +931,3 @@ int up_get_legacy_irq(uint32_t devfn, uint8_t line, uint8_t pin)
 
   return -ENOTSUP;
 }
-
-#endif /* CONFIG_ARM_HAVE_GICv2 */

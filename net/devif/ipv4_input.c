@@ -94,6 +94,7 @@
 #include "igmp/igmp.h"
 
 #include "netforward/netforward.h"
+#include "netdev/netdev.h"
 #include "devif/devif.h"
 #include "nat/nat.h"
 #include "ipfilter/ipfilter.h"
@@ -116,7 +117,6 @@
  *
  ****************************************************************************/
 
-#ifdef CONFIG_DEBUG_FEATURES
 static int ipv4_check_opt(FAR struct ipv4_hdr_s *ipv4)
 {
   FAR uint8_t *opt = (FAR uint8_t *)(ipv4 + 1);
@@ -125,11 +125,13 @@ static int ipv4_check_opt(FAR struct ipv4_hdr_s *ipv4)
   optlen = ((ipv4->vhl & IPv4_HLMASK) << 2) - IPv4_HDRLEN;
   while (optlen > 0)
     {
-      if (opt[0] == IPOPT_END_TYPE)
+      uint8_t type = opt[0];
+
+      if (type == IPOPT_END_TYPE)
         {
           break;
         }
-      else if (opt[0] == IPOPT_NOOP_TYPE)
+      else if (type == IPOPT_NOOP_TYPE)
         {
           opt++;
           optlen--;
@@ -138,9 +140,68 @@ static int ipv4_check_opt(FAR struct ipv4_hdr_s *ipv4)
         {
           int len = opt[1];
 
-          if (len > optlen)
+          if (len < 2 || len > optlen)
             {
               return -EINVAL;
+            }
+
+          /* Validate the internal consistency of options that carry a
+           * pointer field (RFC 791).  A malformed option (e.g. a Timestamp
+           * option whose length / pointer are not aligned to the entry
+           * size) MUST cause the datagram to be silently discarded.
+           */
+
+          if (type == IPOPT_TIMESTAMP_TYPE)
+            {
+              uint8_t ptr;
+              uint8_t flag;
+              int entry;
+
+              if (len < IPOPT_TIMESTAMP_LEN_HDR)
+                {
+                  return -EINVAL;
+                }
+
+              ptr  = opt[2];
+              flag = opt[3] & IPOPT_TIMESTAMP_FLAG_MASK;
+
+              /* Only flags 0/1/3 are defined by RFC 791; reject others */
+
+              if (flag != IPOPT_TIMESTAMP_FLAG_TSONLY &&
+                  flag != IPOPT_TIMESTAMP_FLAG_TSADDR &&
+                  flag != IPOPT_TIMESTAMP_FLAG_PRESPEC)
+                {
+                  return -EINVAL;
+                }
+
+              entry = flag == IPOPT_TIMESTAMP_FLAG_TSONLY ?
+                      IPOPT_TIMESTAMP_LEN_ENTRY :
+                      IPOPT_TIMESTAMP_LEN_ADDR_ENTRY;
+
+              if (ptr < IPOPT_TIMESTAMP_MIN_POINTER || ptr >= len ||
+                  ((len - IPOPT_TIMESTAMP_LEN_HDR) % entry) != 0 ||
+                  ((ptr - IPOPT_TIMESTAMP_MIN_POINTER) % entry) != 0)
+                {
+                  return -EINVAL;
+                }
+            }
+          else if (type == IPOPT_RR_TYPE ||
+                   type == IPOPT_LSRR_TYPE ||
+                   type == IPOPT_SSRR_TYPE)
+            {
+              uint8_t ptr;
+
+              if (len < IPOPT_RR_LEN_HDR)
+                {
+                  return -EINVAL;
+                }
+
+              ptr = opt[2];
+              if (ptr < IPOPT_RR_MIN_POINTER || ptr >= len ||
+                  ((ptr - IPOPT_RR_MIN_POINTER) % IPOPT_RR_LEN_ENTRY) != 0)
+                {
+                  return -EINVAL;
+                }
             }
 
           opt += len;
@@ -154,7 +215,6 @@ static int ipv4_check_opt(FAR struct ipv4_hdr_s *ipv4)
 
   return OK;
 }
-#endif
 
 /****************************************************************************
  * Name: ipv4_fragin_or_drop
@@ -217,8 +277,12 @@ static int ipv4_in(FAR struct net_driver_s *dev)
 {
   FAR struct ipv4_hdr_s *ipv4 = IPv4BUF;
   in_addr_t destipaddr;
+  in_addr_t srcipaddr;
   uint16_t totlen;
   bool isfrag;
+#ifdef CONFIG_NET_IPFORWARD_MULTICAST
+  bool mrouter = false;
+#endif
   int ret = OK;
 
   /* This is where the input processing starts.
@@ -313,7 +377,6 @@ static int ipv4_in(FAR struct net_driver_s *dev)
 
   isfrag = (ipv4->ipoffset[0] & 0x3f) != 0 || ipv4->ipoffset[1] != 0;
 
-#ifdef CONFIG_DEBUG_FEATURES
   if (ipv4_check_opt(ipv4) != OK)
     {
 #ifdef CONFIG_NET_STATISTICS
@@ -322,7 +385,20 @@ static int ipv4_in(FAR struct net_driver_s *dev)
       nwarn("WARNING: IP options error\n");
       goto drop;
     }
+
+  srcipaddr = net_ip4addr_conv32(ipv4->srcipaddr);
+
+  if (net_ipv4addr_cmp(srcipaddr, INADDR_BROADCAST) ||
+      (net_ipv4addr_maskcmp(srcipaddr, dev->d_ipaddr, dev->d_netmask) &&
+       net_ipv4addr_broadcast(srcipaddr, dev->d_netmask)) ||
+      IN_MULTICAST(NTOHL(srcipaddr)))
+    {
+#ifdef CONFIG_NET_STATISTICS
+      g_netstats.ipv4.drop++;
 #endif
+      nerr("WARNING: martian source error\n");
+      goto drop;
+    }
 
 #if defined(CONFIG_NET_NAT44) || defined(CONFIG_NET_IPFILTER)
   if (isfrag)
@@ -398,7 +474,14 @@ static int ipv4_in(FAR struct net_driver_s *dev)
 
           bool forwarded = ipv4_forward_broadcast(dev, ipv4);
 
-          if (!forwarded)
+          /* A multicast router needs the reports of other hosts, which are
+           * sent to groups that this host did not join.
+           */
+
+          mrouter = ipv4->proto == IP_PROTO_IGMP &&
+                    netfwd_mcast_hasowner(AF_INET);
+
+          if (!forwarded && !mrouter)
 #endif
             {
 #ifdef CONFIG_NET_STATISTICS
@@ -406,9 +489,26 @@ static int ipv4_in(FAR struct net_driver_s *dev)
 #endif
             }
 
-          goto drop;
+#ifdef CONFIG_NET_IPFORWARD_MULTICAST
+          if (!mrouter)
+#endif
+            {
+              goto drop;
+            }
         }
     }
+#ifdef CONFIG_NET_IPFORWARD
+  else if (netdev_findby_ipv4addr(destipaddr) != NULL)
+    {
+      /* The destination IP belongs to another local interface.  In a
+       * multi-interface configuration the packet may arrive on one
+       * interface but be destined for an IP assigned to another local
+       * interface.  Deliver it locally: forwarding such a packet via
+       * ipv4_dev_forward() is incorrect and can cause a recursive assert
+       * on some platforms.
+       */
+    }
+#endif
   else
     {
 #ifdef CONFIG_NET_IPFORWARD
@@ -512,6 +612,18 @@ static int ipv4_in(FAR struct net_driver_s *dev)
       /* Check for IGMP input */
 
       case IP_PROTO_IGMP:  /* IGMP input */
+#ifdef CONFIG_NET_IPFORWARD_MULTICAST
+        if (mrouter)
+          {
+            /* Only for the raw sockets: igmp_input() would add the group to
+             * the groups of this host.
+             */
+
+            icmp_igmp_deliver(dev);
+            goto drop;
+          }
+#endif
+
         igmp_input(dev);
         break;
 #endif
