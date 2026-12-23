@@ -183,6 +183,21 @@ int video_register(FAR const char *devpath,
 
 int video_unregister(FAR const char *devpath);
 
+/* Backward-compatibility aliases for the former video_* API.
+ * These declarations map the old function names to the corresponding
+ * capture_* symbols so existing source code can continue using the old API.
+ */
+
+#if defined(__GNUC__) || defined(__clang__)
+
+int video_initialize(FAR const char *devpath)
+  __asm__(__asm_symbol(capture_initialize));
+
+int video_uninitialize(FAR const char *devpath)
+  __asm__(__asm_symbol(capture_uninitialize));
+
+#endif
+
 #ifdef __cplusplus
 }
 #endif
