@@ -32,9 +32,11 @@
 #include <poll.h>
 
 #include <nuttx/arch.h>
+#include <nuttx/fs/fs.h>
 #include <nuttx/spi/spi.h>
 #include <nuttx/kmalloc.h>
 #include <nuttx/lib/lib.h>
+#include <nuttx/poll.h>
 #include <nuttx/kthread.h>
 #include <nuttx/mutex.h>
 #include <nuttx/wireless/nrc7292.h>
@@ -77,7 +79,7 @@ struct atcmd_ring_buffer_s
 struct nrc7292_dev_s
 {
   FAR char             *path;
-  FAR struct pollfd    *pfd;
+  FAR struct pollfd_s  *pfd;
   FAR struct spi_dev_s *spi;
   mutex_t              rw_lock;
   mutex_t              refslock;
@@ -111,7 +113,7 @@ static ssize_t nrc7292_write(FAR struct file *filep, FAR const char *buff,
                              size_t len);
 static int     nrc7292_ioctl(FAR struct file *filep, int cmd,
                              unsigned long arg);
-static int     nrc7292_poll(FAR struct file *filep, FAR struct pollfd *fds,
+static int     nrc7292_poll(FAR struct file *filep, FAR struct pollfd_s *fds,
                             bool setup);
 
 static int     nrc7292_spi_init(FAR struct nrc7292_dev_s *dev);
@@ -138,7 +140,6 @@ static const struct file_operations g_nrc7292_fops =
   nrc7292_write, /* write */
   NULL,          /* seek */
   nrc7292_ioctl, /* ioctl */
-  NULL,          /* mmap */
   NULL,          /* truncate */
   nrc7292_poll   /* poll */
 };
@@ -679,7 +680,7 @@ static int nrc7292_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
  * Name: nrc7292_poll
  ****************************************************************************/
 
-static int nrc7292_poll(FAR struct file *filep, FAR struct pollfd *fds,
+static int nrc7292_poll(FAR struct file *filep, FAR struct pollfd_s *fds,
                         bool setup)
 {
   FAR struct inode *inode;
