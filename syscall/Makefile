@@ -63,9 +63,11 @@ VPATH = proxies:stubs:wraps
 BIN1 = libproxies$(LIBEXT)
 BIN2 = libstubs$(LIBEXT)
 BIN3 = libwraps$(LIBEXT)
-SYSCALLWRAPS = syscall_wraps.ldcmd
 
-all: $(BIN1) $(BIN2) $(BIN3) $(SYSCALLWRAPS)
+all: $(BIN2) $(BIN3)
+ifneq ($(CONFIG_BUILD_FLAT),y)
+all: $(BIN1)
+endif
 .PHONY: context depend clean distclean
 
 $(AOBJS): %$(OBJEXT): %.S
@@ -83,8 +85,6 @@ $(BIN2): $(STUB_OBJS)
 $(BIN3): $(WRAP_OBJS)
 	$(call ARCHIVE_REBUILD, $@, $(WRAP_OBJS))
 
-$(SYSCALLWRAPS): .context
-
 makedepfile: $(CSRCS:.c=.ddc) $(ASRCS:.S=.dds)
 	$(call CATFILE, Make.dep, $^)
 	$(call DELFILE, $^)
@@ -98,13 +98,10 @@ depend: .depend
 .context: syscall.csv
 	$(Q) $(MAKE) -C $(TOPDIR)$(DELIM)tools -f Makefile.host mksyscall
 ifeq ($(CONFIG_LIB_SYSCALL),y)
+ifneq ($(CONFIG_BUILD_FLAT),y)
 	$(Q) (cd proxies; $(MKSYSCALL) -p $(CSVFILE);)
-	$(Q) (cd stubs; $(MKSYSCALL) -s $(CSVFILE);)
 endif
-ifeq ($(CONFIG_LIB_SYSCALL_WRAPPER),y)
-	$(Q) (cd wraps; $(MKSYSCALL) -w $(CSVFILE);)
-	$(Q) $(CPP) $(CPPFLAGS) $(SYSCALLWRAPS:.ldcmd=.h) | \
-	  sed -e '1,/WRAPOPTSTARTS/d' -e '/^#/d' > $(SYSCALLWRAPS)
+	$(Q) (cd stubs; $(MKSYSCALL) -s $(CSVFILE);)
 endif
 	$(Q) touch $@
 
@@ -129,6 +126,5 @@ distclean: clean
 	$(call DELFILE, proxies$(DELIM)*.c)
 	$(call DELFILE, stubs$(DELIM)*.c)
 	$(call DELFILE, wraps$(DELIM)*.c)
-	$(call DELFILE, $(SYSCALLWRAPS))
 
 -include Make.dep
