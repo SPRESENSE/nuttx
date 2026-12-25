@@ -50,6 +50,7 @@
 #include <nuttx/nuttx.h>
 #include <nuttx/irq.h>
 #include <nuttx/tls.h>
+#include <nuttx/tls_task.h>
 #include <nuttx/sched.h>
 #include <nuttx/kmalloc.h>
 #include <nuttx/mm/mempool.h>
@@ -543,6 +544,7 @@ static int proc_fdget(pid_t pid, int fd, FAR struct file **filep)
     }
 
   leave_critical_section(flags);
+  nxsched_put_tcb(tcb);
   return ret;
 }
 

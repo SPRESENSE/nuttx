@@ -479,7 +479,7 @@ pid_t   fork(void);
 pid_t   vfork(void);
 #endif
 pid_t   getpid(void);
-pid_t   getpgid(pid_t pid);
+pid_t   getpgid(pid_t);
 pid_t   getpgrp(void);
 pid_t   gettid(void);
 pid_t   getppid(void);
@@ -489,40 +489,40 @@ pid_t   setpgrp(void);
 pid_t   setsid(void);
 pid_t   tcgetpgrp(int fd);
 int     tcsetpgrp(int fd, pid_t pgrp);
-void    _exit(int status) noreturn_function;
-unsigned int sleep(unsigned int seconds);
-int     usleep(useconds_t usec);
+void    _exit(int) noreturn_function;
+unsigned int sleep(unsigned int);
+int     usleep(useconds_t);
 int     pause(void);
-int     nice(int inc);
+int     nice(int);
 
-int     daemon(int nochdir, int noclose);
+int     daemon(int, int);
 
 /* File descriptor operations */
 
-int     close(int fd);
+int     close(int);
 int     posix_close(int fd, int flag);
-int     dup(int fd);
-int     dup2(int fd1, int fd2);
-int     dup3(int fd1, int fd2, int flags);
+int     dup(int);
+int     dup2(int, int);
+int     dup3(int, int, int);
 int     fdatasync(int fd);
-int     fsync(int fd);
-off_t   lseek(int fd, off_t offset, int whence);
-ssize_t read(int fd, FAR void *buf, size_t nbytes);
-ssize_t write(int fd, FAR const void *buf, size_t nbytes);
-ssize_t pread(int fd, FAR void *buf, size_t nbytes, off_t offset);
-ssize_t pwrite(int fd, FAR const void *buf, size_t nbytes, off_t offset);
+int     fsync(int);
+off_t   lseek(int, off_t, int);
+ssize_t read(int, FAR void *, size_t);
+ssize_t write(int, FAR const void *, size_t);
+ssize_t pread(int, FAR void *, size_t, off_t);
+ssize_t pwrite(int, FAR const void *, size_t, off_t);
 ssize_t copy_file_range(int infd, FAR off_t *inoff, int outfd,
                         FAR off_t *outoff, size_t len, unsigned int flags);
-int     ftruncate(int fd, off_t length);
-int     fchown(int fd, uid_t owner, gid_t group);
-int     lockf(int fd, int cmd, off_t len);
+int     ftruncate(int, off_t);
+int     fchown(int, uid_t, gid_t);
+int     lockf(int, int, off_t);
 
 /* Check if a file descriptor corresponds to a terminal I/O file */
 
-int     isatty(int fd);
+int     isatty(int);
 
-FAR char *ttyname(int fd);
-int       ttyname_r(int fd, FAR char *buf, size_t buflen);
+FAR char *ttyname(int);
+int       ttyname_r(int, FAR char *, size_t);
 
 /* Legacy BSD interfaces */
 
@@ -544,7 +544,7 @@ FAR void *sbrk(intptr_t incr);
 /* Special devices */
 
 int     pipe(int pipefd[2]);
-int     pipe2(int pipefd[2], int flags);
+int     pipe2(int[2], int);
 
 /* Pipe-based process I/O.  libc has them when pipes, posix_spawn() and
  * waitpid() are enabled.
@@ -557,39 +557,35 @@ int     dpclose(int, pid_t);
 
 /* Schedule an alarm */
 
-unsigned int alarm(unsigned int seconds);
+unsigned int alarm(unsigned int);
 
 /* Working directory operations */
 
-int     chdir(FAR const char *path);
-int     fchdir(int fd);
+int     chdir(FAR const char *);
+int     fchdir(int);
 #ifdef CONFIG_FS_CHROOT
 int     chroot(FAR const char *path);
 #endif
-FAR char *getcwd(FAR char *buf, size_t size);
+FAR char *getcwd(FAR char *, size_t);
 FAR char *get_current_dir_name(void);
 
 /* File path operations */
 
-int     access(FAR const char *path, int amode);
-int     faccessat(int dirfd, FAR const char *path, int mode, int flags);
-int     rmdir(FAR const char *pathname);
-int     unlink(FAR const char *pathname);
-int     unlinkat(int dirfd, FAR const char *pathname, int flags);
-int     truncate(FAR const char *path, off_t length);
-int     link(FAR const char *path1, FAR const char *path2);
-int     linkat(int olddirfd, FAR const char *path1,
-               int newdirfd, FAR const char *path2, int flags);
-int     symlink(FAR const char *path1, FAR const char *path2);
-int     symlinkat(FAR const char *path1, int dirfd,
-                  FAR const char *path2);
-ssize_t readlink(FAR const char *path, FAR char *buf, size_t bufsize);
-ssize_t readlinkat(int dirfd, FAR const char *path, FAR char *buf,
-                   size_t bufsize);
-int     chown(FAR const char *path, uid_t owner, gid_t group);
-int     lchown(FAR const char *path, uid_t owner, gid_t group);
-int     fchownat(int dirfd, FAR const char *path, uid_t owner,
-                 gid_t group, int flags);
+int     access(FAR const char *, int);
+int     faccessat(int, FAR const char *, int, int);
+int     rmdir(FAR const char *);
+int     unlink(FAR const char *);
+int     unlinkat(int, FAR const char *, int);
+int     truncate(FAR const char *, off_t);
+int     link(FAR const char *, FAR const char *);
+int     linkat(int, FAR const char *, int, FAR const char *, int);
+int     symlink(FAR const char *, FAR const char *);
+int     symlinkat(FAR const char *, int, FAR const char *);
+ssize_t readlink(FAR const char *, FAR char *, size_t);
+ssize_t readlinkat(int, FAR const char *, FAR char *, size_t);
+int     chown(FAR const char *, uid_t, gid_t);
+int     lchown(FAR const char *, uid_t, gid_t);
+int     fchownat(int, FAR const char *, uid_t, gid_t, int);
 
 /* Execution of programs from files */
 
@@ -601,12 +597,12 @@ int     fchownat(int dirfd, FAR const char *path, uid_t owner,
  */
 
 #ifdef CONFIG_LIBC_EXECFUNCS
-int     execl(FAR const char *path, FAR const char *arg0, ...);
-int     execle(FAR const char *path, FAR const char *arg0, ...);
+int     execl(FAR const char *, FAR const char *, ...);
+int     execle(FAR const char *, FAR const char *, ...);
 int     execlp(FAR const char *file, FAR const char *arg0, ...);
-int     execv(FAR const char *path, FAR char * const argv[]);
-int     execve(FAR const char *path, FAR char *const argv[],
-               FAR char *const envp[]);
+int     execv(FAR const char *, FAR char * const[]);
+int     execve(FAR const char *, FAR char *const[],
+               FAR char *const[]);
 int     execvp(FAR const char *file, FAR char * const argv[]);
 int     execvpe(FAR const char *file, FAR char * const argv[],
                 FAR char * const envp[]);
@@ -614,11 +610,11 @@ int     execvpe(FAR const char *file, FAR char * const argv[],
 
 /* Byte operations */
 
-void    swab(FAR const void *src, FAR void *dest, ssize_t nbytes);
+void    swab(FAR const void *, FAR void *, ssize_t);
 
 /* getopt and friends */
 
-int     getopt(int argc, FAR char * const argv[], FAR const char *optstring);
+int     getopt(int, FAR char * const[], FAR const char *);
 
 /* Accessor functions associated with getopt(). */
 
@@ -634,32 +630,32 @@ extern int       optind;      /* Index into argv */
 extern int       optopt;      /* Unrecognized option character */
 #endif
 
-int     gethostname(FAR char *name, size_t namelen);
-int     sethostname(FAR const char *name, size_t namelen);
+int     gethostname(FAR char *, size_t);
+int     sethostname(FAR const char *, size_t);
 int     getdomainname(FAR char *name, size_t namelen);
 int     setdomainname(FAR const char *name, size_t namelen);
 
 /* Get configurable system variables */
 
-long    sysconf(int name);
-long    fpathconf(int fildes, int name);
-long    pathconf(FAR const char *path, int name);
-size_t  confstr(int name, FAR char *buf, size_t len);
+long    sysconf(int);
+long    fpathconf(int, int);
+long    pathconf(FAR const char *, int);
+size_t  confstr(int, FAR char *, size_t);
 
 /* User and group identity management */
 
-int     setuid(uid_t uid);
+int     setuid(uid_t);
 uid_t   getuid(void);
-int     setgid(gid_t gid);
+int     setgid(gid_t);
 gid_t   getgid(void);
 
-int     seteuid(uid_t uid);
+int     seteuid(uid_t);
 uid_t   geteuid(void);
-int     setegid(gid_t gid);
+int     setegid(gid_t);
 gid_t   getegid(void);
 
-int     setreuid(uid_t ruid, uid_t euid);
-int     setregid(gid_t rgid, gid_t egid);
+int     setreuid(uid_t, uid_t);
+int     setregid(gid_t, gid_t);
 
 int     getresuid(FAR uid_t *ruid, FAR uid_t *euid, FAR uid_t *suid);
 int     getresgid(FAR gid_t *rgid, FAR gid_t *egid, FAR gid_t *sgid);
@@ -671,22 +667,21 @@ int     getgroups(int, FAR gid_t[]);
 int     issetugid(void);
 int     setgroups(int, FAR const gid_t *);
 
-int     getentropy(FAR void *buffer, size_t length);
+int     getentropy(FAR void *, size_t);
 
 void    sync(void);
-int     syncfs(int fd);
+int     syncfs(int);
 
-int     profil(FAR unsigned short *buf, size_t bufsiz,
-               size_t offset, unsigned int scale);
+int     profil(FAR unsigned short *, size_t, size_t, unsigned int);
 
-FAR char *getpass(FAR const char *prompt);
+FAR char *getpass(FAR const char *);
 #ifdef CONFIG_FILE_STREAM
 FAR char *getusershell(void);
 void    setusershell(void);
 void    endusershell(void);
 #endif
 #ifdef CONFIG_CRYPTO
-FAR char *crypt(FAR const char *key, FAR const char *salt);
+FAR char *crypt(FAR const char *, FAR const char *);
 
 /* NuttX's crypt_r() writes to a buffer of the caller.  glibc and
  * libxcrypt have crypt_r(key, salt, FAR struct crypt_data *) in
@@ -695,8 +690,7 @@ FAR char *crypt(FAR const char *key, FAR const char *salt);
  */
 
 #ifndef NUTTX_NO_EXTENSIONS /* See nuttx/compiler.h */
-FAR char *crypt_r(FAR const char *key, FAR const char *salt,
-                  FAR char *output);
+FAR char *crypt_r(FAR const char *, FAR const char *, FAR char *);
 #endif
 #endif
 

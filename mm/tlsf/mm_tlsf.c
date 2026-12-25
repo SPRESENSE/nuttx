@@ -50,6 +50,7 @@
 #include <nuttx/sched.h>
 #include <nuttx/sched_note.h>
 #include <nuttx/tls.h>
+#include <nuttx/tls_task.h>
 #include <nuttx/trace.h>
 #include <nuttx/pgalloc.h>
 
@@ -726,6 +727,7 @@ static void memdump_handler(FAR void *ptr, size_t size, int used,
 void mm_addregion(FAR struct mm_heap_s *heap, FAR void *heapstart,
                   size_t heapsize)
 {
+  uintptr_t adj;
 #if CONFIG_MM_REGIONS > 1
   int idx;
 
@@ -742,6 +744,18 @@ void mm_addregion(FAR struct mm_heap_s *heap, FAR void *heapstart,
 #else
 #  define idx 0
 #endif
+
+  /* TLSF takes only aligned memory: cut the unaligned start and end */
+
+  adj = ALIGN_UP((uintptr_t)heapstart, tlsf_align_size()) -
+        (uintptr_t)heapstart;
+  if (heapsize <= adj)
+    {
+      return;
+    }
+
+  heapstart += adj;
+  heapsize   = ALIGN_DOWN(heapsize - adj, tlsf_align_size());
 
 #ifdef CONFIG_MM_FILL_ALLOCATIONS
   /* Use the fill value to mark uninitialized user memory */
@@ -1272,8 +1286,17 @@ void mm_initialize_heap(FAR const struct mm_heap_config_s *config,
   FAR const char *name = config->name;
   FAR void *heapstart = config->start;
   size_t heapsize = config->size;
+  uintptr_t adj;
 
   minfo("Heap: name=%s start=%p size=%zu\n", name, heapstart, heapsize);
+
+  /* First ensure that the memory to be used is aligned */
+
+  adj = ALIGN_UP((uintptr_t)heapstart, tlsf_align_size()) -
+        (uintptr_t)heapstart;
+  heapstart += adj;
+  heapsize  -= adj;
+
   if (!config->allocheap)
     {
       /* Reserve a block space for mm_heap_s context */
@@ -1591,7 +1614,14 @@ void mm_memdump(FAR struct mm_heap_s *heap,
                            tcb->stack_alloc_ptr, tcb->adj_stack_size, name);
         }
 
+      /* mm/ is compiled for user space too, but only the kernel has
+       * nxsched_put_tcb().  nxsched_get_tcb() above has the same
+       * condition.
+       */
+
+#if defined(CONFIG_BUILD_FLAT) || defined(__KERNEL__)
       nxsched_put_tcb(tcb);
+#endif
       memdump_info_pool(&priv, heap);
     }
   else if (pid == PID_MM_FREE)
