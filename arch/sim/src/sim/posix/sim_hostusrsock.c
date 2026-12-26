@@ -66,16 +66,12 @@ static void host_usrsock_clear_fd(int fd, fd_set *fds)
 
       if (fd == g_active_maxfd)
         {
-          while (fd--)
+          /* It can still be in the other set */
+
+          while (fd >= 0 && !FD_ISSET(fd, &g_active_read_fds) &&
+                 !FD_ISSET(fd, &g_active_write_fds))
             {
-              if (FD_ISSET(fd, &g_active_read_fds))
-                {
-                  break;
-                }
-              else if (FD_ISSET(fd, &g_active_write_fds))
-                {
-                  break;
-                }
+              fd--;
             }
 
           g_active_maxfd = fd;
@@ -557,7 +553,7 @@ ssize_t host_usrsock_recvfrom(int sockfd, void *buf, size_t len, int flags,
           usrsock_event_callback(sockfd, NUTTX_USRSOCK_EVENT_REMOTE_CLOSED);
         }
 
-      return -errno;
+      return ret < 0 ? -errno : 0;
     }
 
   if (src_addr && addrlen)
