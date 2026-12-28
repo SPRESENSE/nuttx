@@ -590,6 +590,35 @@ static uint32_t blank_arr[SPI_BLANK_ARRAY_SIZE];
  * Private Functions
  ****************************************************************************/
 
+/****************************************************************************
+ * Name: esp_spi_swap16
+ *
+ * Description:
+ *   Byte-swap 16-bit words for MSB-first SPI transfer on little-endian CPU.
+ *
+ * Input Parameters:
+ *   dst    - Destination byte buffer (may alias src)
+ *   src    - Source byte buffer
+ *   nbytes - Number of bytes to swap
+ *
+ * Returned Value:
+ *   None.
+ *
+ ****************************************************************************/
+
+static void esp_spi_swap16(uint8_t *dst, const uint8_t *src, size_t nbytes)
+{
+  size_t i;
+
+  for (i = 0; i + 1 < nbytes; i += 2)
+    {
+      uint8_t lo = src[i];
+
+      dst[i] = src[i + 1];
+      dst[i + 1] = lo;
+    }
+}
+
 #if SPI_LL_SUPPORT_CLK_SRC_PRE_DIV
 static uint32_t spi_find_clock_src_pre_div(uint32_t src_freq,
                                            uint32_t target_freq)
@@ -692,6 +721,13 @@ static uint32_t spi_common_dma_setup(int chan, bool tx,
         }
 
       pdata += data_len;
+    }
+
+  /* All descriptors used, the rest goes in the next transfer */
+
+  if (i == num)
+    {
+      i = num - 1;
     }
 
   dma_desc[i].dw0.suc_eof = tx ? 1 : 0;
@@ -1000,7 +1036,7 @@ static void esp_spi_dma_exchange(struct esp_spi_priv_s *priv,
   int tx_dma_channel_id;
   int rx_dma_channel_id;
   uint32_t n;
-  uint16_t alignment;
+  size_t alignment;
   uint32_t bytes = total;
   uint8_t *txbuffer_temp;
   uint8_t *rxbuffer_temp;
@@ -1020,6 +1056,8 @@ static void esp_spi_dma_exchange(struct esp_spi_priv_s *priv,
 #endif
   bool tx_realoc = false;
   bool rx_realoc = false;
+  bool has_tx = (txbuffer != NULL);
+  bool swap = (priv->nbits == 16);
 
   if (txbuffer == NULL)
     {
@@ -1027,7 +1065,7 @@ static void esp_spi_dma_exchange(struct esp_spi_priv_s *priv,
     }
 
 #if SOC_CACHE_INTERNAL_MEM_VIA_L1CACHE
-  esp_cache_get_alignment(MALLOC_CAP_DMA, (size_t *)&alignment);
+  esp_cache_get_alignment(MALLOC_CAP_DMA, &alignment);
 #else
   alignment = 4;
 #endif
@@ -1046,7 +1084,7 @@ static void esp_spi_dma_exchange(struct esp_spi_priv_s *priv,
   spiinfo("tx_dma_channel_id: %d, rx_dma_channel_id: %d\n",
           tx_dma_channel_id, rx_dma_channel_id);
 
-  if ((!esp_ptr_dma_capable(txbuffer) || tx_unaligned))
+  if (!esp_ptr_dma_capable(txbuffer) || tx_unaligned || (has_tx && swap))
     {
       /* If txbuf in the desc not DMA-capable, or not bytes aligned to
        * alignment, malloc a new one.
@@ -1059,7 +1097,15 @@ static void esp_spi_dma_exchange(struct esp_spi_priv_s *priv,
       tx_byte_len = (total + alignment - 1) & (~(alignment - 1));
       uint32_t *temp = kmm_memalign(alignment, tx_byte_len);
 
-      memcpy(temp, txbuffer, tx_byte_len);
+      if (has_tx && swap)
+        {
+          esp_spi_swap16((uint8_t *)temp, txbuffer, total);
+        }
+      else
+        {
+          memcpy(temp, txbuffer, tx_byte_len);
+        }
+
       txbuffer_temp = (uint8_t *)temp;
       tp = txbuffer_temp;
       tx_realoc = true;
@@ -1078,7 +1124,15 @@ static void esp_spi_dma_exchange(struct esp_spi_priv_s *priv,
   assert(ret == ESP_OK);
 #endif
 
-  if ((!esp_ptr_dma_capable(rxbuffer) || rx_unaligned))
+  if (rxbuffer == NULL)
+    {
+      /* Send only, nothing to receive */
+
+      rx_byte_len = 0;
+      rxbuffer_temp = NULL;
+      rp = NULL;
+    }
+  else if ((!esp_ptr_dma_capable(rxbuffer) || rx_unaligned))
     {
       uint32_t *temp;
 
@@ -1107,9 +1161,12 @@ static void esp_spi_dma_exchange(struct esp_spi_priv_s *priv,
    * back during dma transaction
    */
 
-  ret = esp_cache_msync((void *)rxbuffer_temp,
-                        rx_byte_len, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
-  assert(ret == ESP_OK);
+  if (rxbuffer_temp != NULL)
+    {
+      ret = esp_cache_msync((void *)rxbuffer_temp,
+                            rx_byte_len, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+      assert(ret == ESP_OK);
+    }
 #endif
 
   trans.cs_keep_active = priv->dev_cfg->cs_hold;
@@ -1124,6 +1181,14 @@ static void esp_spi_dma_exchange(struct esp_spi_priv_s *priv,
 
   spi_hal_setup_device(priv->ctx, priv->dev_cfg);
 
+  /* The polled path checks trans_done in the raw interrupt status, the
+   * interrupt handler would clear it before the poll loop sees it. Only
+   * enable the interrupt while DMA transfers are running.
+   */
+
+  spi_ll_clear_int_stat(priv->ctx->hw);
+  spi_ll_enable_int(priv->ctx->hw);
+
   while (bytes != 0)
     {
       n = spi_common_dma_setup(tx_dma_channel_id, true, priv->dma_txdesc,
@@ -1133,6 +1198,10 @@ static void esp_spi_dma_exchange(struct esp_spi_priv_s *priv,
       trans.rx_bitlen = n * 8;
       trans.rcv_buffer = (uint8_t *)rp;
       trans.send_buffer = (uint8_t *)tp;
+
+      /* Keep CS active between the chunks of a single exchange */
+
+      trans.cs_keep_active = priv->dev_cfg->cs_hold || bytes > n;
 
       spi_hal_setup_trans(priv->ctx, priv->dev_cfg, &trans);
 
@@ -1179,9 +1248,14 @@ static void esp_spi_dma_exchange(struct esp_spi_priv_s *priv,
       bytes -= n;
     }
 
+  spi_ll_disable_int(priv->ctx->hw);
+
 #if SOC_CACHE_INTERNAL_MEM_VIA_L1CACHE
-  ret = esp_cache_msync((void *)rxbuffer_temp,
-                        rx_byte_len, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+  if (rxbuffer_temp != NULL)
+    {
+      ret = esp_cache_msync((void *)rxbuffer_temp,
+                            rx_byte_len, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+    }
 #endif
 
   if (tx_realoc)
@@ -1193,6 +1267,11 @@ static void esp_spi_dma_exchange(struct esp_spi_priv_s *priv,
     {
       memcpy(rxbuffer, rxbuffer_temp, rx_byte_len);
       kmm_free(rxbuffer_temp);
+    }
+
+  if (rxbuffer != NULL && swap)
+    {
+      esp_spi_swap16(rxbuffer, rxbuffer, total);
     }
 
   spi_ll_clear_int_stat(priv->ctx->hw);
@@ -1217,12 +1296,17 @@ static void esp_spi_dma_exchange(struct esp_spi_priv_s *priv,
 
 static uint32_t esp_spi_poll_send(struct esp_spi_priv_s *priv, uint32_t wd)
 {
-  uint32_t val;
+  uint32_t val = 0;
   spi_hal_dev_config_t *hal_dev = priv->dev_cfg;
   spi_hal_trans_config_t trans =
     {
       0
     };
+
+  if (priv->nbits == 16)
+    {
+      wd = ((wd & 0xff) << 8) | ((wd >> 8) & 0xff);
+    }
 
   trans.tx_bitlen = priv->nbits;
   trans.rx_bitlen = priv->nbits;
@@ -1244,6 +1328,11 @@ static uint32_t esp_spi_poll_send(struct esp_spi_priv_s *priv, uint32_t wd)
 
   while (!spi_hal_usr_is_done(priv->ctx));
   spi_hal_fetch_result(priv->ctx);
+
+  if (priv->nbits == 16)
+    {
+      val = ((val & 0xff) << 8) | ((val >> 8) & 0xff);
+    }
 
   spiinfo("send=0x%" PRIx32 " and recv=0x%" PRIx32 "\n", wd, val);
 
@@ -1312,6 +1401,8 @@ static void esp_spi_poll_exchange(struct esp_spi_priv_s *priv,
   uintptr_t bytes_remaining = total_bytes;
   uint8_t *tp = (uint8_t *)txbuffer;
   uint8_t *rp = (uint8_t *)rxbuffer;
+  bool swap = (priv->nbits == 16);
+  uint32_t swapbuf[SPI_MAX_BUF_SIZE / sizeof(uint32_t)];
   spi_hal_trans_config_t trans =
     {
       0
@@ -1344,6 +1435,13 @@ static void esp_spi_poll_exchange(struct esp_spi_priv_s *priv,
           spiinfo("send %" PRIu32 " bytes value=0x%" PRIx32 "\n",
                   transfer_size, blank_arr[0]);
         }
+      else if (swap)
+        {
+          esp_spi_swap16((uint8_t *)swapbuf, tp, transfer_size);
+          trans.send_buffer = (uint8_t *)swapbuf;
+          spiinfo("send %" PRIu32 " bytes addr=0x%p\n",
+                  transfer_size, tp);
+        }
       else
         {
           trans.send_buffer = (uint8_t *)tp;
@@ -1364,6 +1462,11 @@ static void esp_spi_poll_exchange(struct esp_spi_priv_s *priv,
       if (rp != NULL)
         {
           spi_hal_fetch_result(priv->ctx);
+          if (swap)
+            {
+              esp_spi_swap16(rp, rp, transfer_size);
+            }
+
           spiinfo("recv %" PRIu32 " bytes addr=0x%p\n",
                   transfer_size, rp);
           rp += transfer_size;
@@ -1659,7 +1762,6 @@ static void esp_spi_init(struct spi_dev_s *dev)
       priv->ctx->hw = SPI_LL_GET_HW(priv->id);
 
       spi_ll_master_init(priv->ctx->hw);
-      spi_ll_enable_int(priv->ctx->hw);
       spi_ll_set_mosi_delay(priv->ctx->hw, 0, 0);
 #else
       spi_hal_init(priv->ctx, priv->id);

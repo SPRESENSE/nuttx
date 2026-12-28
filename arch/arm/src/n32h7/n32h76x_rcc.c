@@ -76,6 +76,26 @@
 #  define USE_PLL3
 #endif
 
+/* Divider of the PLL1B output, 100 MHz from a 600 MHz VCO unless the board
+ * sets it in board.h.
+ */
+
+#ifndef N32_PLL1B_DIV
+#  define N32_PLL1B_DIV 6
+#endif
+
+/* Core power source, selected with CONFIG_N32H7_PWR_LDO, _SMPS or _EXTERNAL;
+ * the internal LDO is the reset default
+ */
+
+#if defined(CONFIG_N32H7_PWR_EXTERNAL)
+#  define N32_PWR_VCORESRC PWR_VCORESRC_EXT
+#elif defined(CONFIG_N32H7_PWR_SMPS)
+#  define N32_PWR_VCORESRC PWR_VCORESRC_SMPS
+#else
+#  define N32_PWR_VCORESRC PWR_VCORESRC_LDO
+#endif
+
 #if defined(N32_BOARD_USEHSI) && !defined(N32_BOARD_HSIDIV)
 #error When HSI is used, you have to define N32_BOARD_HSIDIV in board/include/board.h
 #endif
@@ -97,10 +117,10 @@ static inline void rcc_reset(void)
   uint32_t regval;
 
 #if defined(CONFIG_N32H7_PWR)
+
   /* Config PWR */
 
-  n32_pwr_setcorepwrsrc(PWR_VCORESRC_LDO);
-
+  n32_pwr_setcorepwrsrc(N32_PWR_VCORESRC);
 #endif
 
   /* Set HSIEN bit */
@@ -1321,7 +1341,7 @@ void n32_stdclockconfig(void)
 
       regval  = getreg32(N32_RCC_PLL1DIV);
       regval &= ~RCC_PLL1DIV_PLL1BDIV_MASK;
-      regval |= RCC_PLL1DIV_PLL1BDIV_DIV(6);
+      regval |= RCC_PLL1DIV_PLL1BDIV_DIV(N32_PLL1B_DIV);
       putreg32(regval, N32_RCC_PLL1DIV);
 
       /* Configure sys_clk source is PLL1A */

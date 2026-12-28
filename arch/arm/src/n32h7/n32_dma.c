@@ -1301,6 +1301,17 @@ static void n32_sdma_start(DMA_HANDLE handle, dma_callback_t callback,
   dmabase_putreg(dmachan, N32_DMA_TCINTMSK_OFFSET, regval);
   dmabase_putreg(dmachan, N32_DMA_ERRINTMSK_OFFSET, regval);
 
+  /* A channel that follows a list reports each block it completes: the
+   * list may have no end, so the transfer complete interrupt alone would
+   * leave its user waiting for nothing.
+   */
+
+  if (dmachan_getreg(dmachan, N32_DMA_CH_CTRL_OFFSET) &
+      (uint32_t)(DMA_CHCTRL_LLPSRCEN | DMA_CHCTRL_LLPDSTEN))
+    {
+      dmabase_putreg(dmachan, N32_DMA_BTCINTMSK_OFFSET, regval);
+    }
+
   /* Enable all interrupts at the DMA controller */
 
   regval  = dmachan_getreg(dmachan, N32_DMA_CH_CTRL_OFFSET);
@@ -1514,12 +1525,11 @@ static bool n32_sdma_capable(n32_dmacfg_t *cfg)
           break;
         }
 
-      case N32_SRAM_BASE:
+      case N32_RAM_BASE:
         {
           /* DTCM not supported for standard DMA (DMA1/DMA2) */
 
-          if (cfg->maddr >= N32_DTCRAM_BASE
-              && (cfg->maddr - N32_DTCRAM_BASE) < 0x1ffff)
+          if (cfg->maddr - N32_DTCRAM_BASE < N32_DTCRAM_SIZE)
             {
               dmainfo("transfer targets DTCRAM\n");
               return false;
@@ -1531,8 +1541,7 @@ static bool n32_sdma_capable(n32_dmacfg_t *cfg)
         {
           /* ITCM not supported for standard DMA (DMA1/DMA2) */
 
-          if (cfg->maddr >= N32_ITCM_BASE
-              && (cfg->maddr - N32_ITCM_BASE) < 0xffff)
+          if (cfg->maddr - N32_ITCRAM_BASE < N32_ITCRAM_SIZE)
             {
               dmainfo("transfer targets ITCM RAM\n");
               return false;

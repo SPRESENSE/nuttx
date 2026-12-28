@@ -986,7 +986,7 @@ static int fuse_open(FAR struct file *filep, FAR const char *relpath,
           return ret;
         }
 
-      ret = fuse_open_node(conn, entry.nodeid, oflags, &oout);
+      ret = fuse_open_node(conn, entry.nodeid, oflags & ~O_TRUNC, &oout);
     }
 
   if (ret < 0)
@@ -1001,6 +1001,19 @@ static int fuse_open(FAR struct file *filep, FAR const char *relpath,
   memcpy(fp->relpath, relpath, pathlen);
 
   filep->f_priv = fp;
+
+  /* FUSE_ATOMIC_O_TRUNC is not negotiated: the client has to truncate */
+
+  if ((oflags & O_TRUNC) != 0 && (oflags & O_ACCMODE) != O_RDONLY)
+    {
+      ret = fuse_truncate(filep, 0);
+      if (ret < 0)
+        {
+          fuse_close(filep);
+          return ret;
+        }
+    }
+
   return 0;
 }
 
@@ -1126,6 +1139,8 @@ static ssize_t fuse_readv(FAR struct file *filep, FAR struct uio *uio)
   struct iovec vout[FUSE_IOV_SEGS];
   struct iovec vin[1];
   size_t total = 0;
+  off_t offset = uio->uio_offset != UIO_OFFSET_UNSPECIFIED ?
+                 uio->uio_offset : filep->f_pos;
   ssize_t ret = 0;
 
   /* Transfer in rounds:  each one is sized by the transport capacity
@@ -1154,7 +1169,7 @@ static ssize_t fuse_readv(FAR struct file *filep, FAR struct uio *uio)
       req.hin.nodeid = fp->nodeid;
 
       arg.fh     = fp->fh;
-      arg.offset = filep->f_pos;
+      arg.offset = offset;
       arg.size   = chunk;
 
       vin[0].iov_base = &arg;
@@ -1181,7 +1196,8 @@ static ssize_t fuse_readv(FAR struct file *filep, FAR struct uio *uio)
           nread = chunk;
         }
 
-      filep->f_pos += nread;
+      offset += nread;
+
       total += nread;
       uio_advance(uio, nread);
 
@@ -1191,6 +1207,11 @@ static ssize_t fuse_readv(FAR struct file *filep, FAR struct uio *uio)
         {
           break;
         }
+    }
+
+  if (uio->uio_offset == UIO_OFFSET_UNSPECIFIED)
+    {
+      filep->f_pos = offset;
     }
 
   return total > 0 ? total : ret;
@@ -1211,7 +1232,9 @@ static ssize_t fuse_writev(FAR struct file *filep, FAR struct uio *uio)
   struct iovec vout[1];
   struct iovec vin[FUSE_IOV_SEGS];
   size_t total = 0;
-  int ret;
+  off_t offset = uio->uio_offset != UIO_OFFSET_UNSPECIFIED ?
+                 uio->uio_offset : filep->f_pos;
+  int ret = 0;
 
   while (uio->uio_resid > 0)
     {
@@ -1234,7 +1257,8 @@ static ssize_t fuse_writev(FAR struct file *filep, FAR struct uio *uio)
                              maxbytes, &chunk);
       if (chunk == 0)
         {
-          return total > 0 ? total : -ENOMEM;
+          ret = -ENOMEM;
+          break;
         }
 
       memset(&req, 0, sizeof(req));
@@ -1244,7 +1268,7 @@ static ssize_t fuse_writev(FAR struct file *filep, FAR struct uio *uio)
       req.hin.nodeid = fp->nodeid;
 
       win.fh     = fp->fh;
-      win.offset = filep->f_pos;
+      win.offset = offset;
       win.size   = chunk;
 
       vin[0].iov_base = &win;
@@ -1256,7 +1280,7 @@ static ssize_t fuse_writev(FAR struct file *filep, FAR struct uio *uio)
       ret = fuse_request(conn, &req, vin, count + 1, vout, 1);
       if (ret < 0)
         {
-          return total > 0 ? total : ret;
+          break;
         }
 
       /* Cap to the bytes actually gathered:  uio_advance must not move
@@ -1268,7 +1292,8 @@ static ssize_t fuse_writev(FAR struct file *filep, FAR struct uio *uio)
           wout.size = chunk;
         }
 
-      filep->f_pos += wout.size;
+      offset += wout.size;
+
       total += wout.size;
       uio_advance(uio, wout.size);
 
@@ -1278,7 +1303,12 @@ static ssize_t fuse_writev(FAR struct file *filep, FAR struct uio *uio)
         }
     }
 
-  return total;
+  if (uio->uio_offset == UIO_OFFSET_UNSPECIFIED)
+    {
+      filep->f_pos = offset;
+    }
+
+  return total > 0 ? total : ret;
 }
 
 /****************************************************************************
@@ -1296,6 +1326,14 @@ static off_t fuse_seek(FAR struct file *filep, off_t offset, int whence)
   struct iovec vout[1];
   struct iovec vin[1];
   int ret;
+
+  /* The server does not know the file position of the client */
+
+  if (whence == SEEK_CUR)
+    {
+      offset += filep->f_pos;
+      whence  = SEEK_SET;
+    }
 
   memset(&req, 0, sizeof(req));
   memset(&lin, 0, sizeof(lin));
@@ -1328,10 +1366,6 @@ static off_t fuse_seek(FAR struct file *filep, off_t offset, int whence)
         {
           case SEEK_SET:
             filep->f_pos = offset;
-            break;
-
-          case SEEK_CUR:
-            filep->f_pos += offset;
             break;
 
           case SEEK_END:

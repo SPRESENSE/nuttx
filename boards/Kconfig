@@ -1569,6 +1569,16 @@ config ARCH_BOARD_MOXA
 	---help---
 		Moxa
 
+config ARCH_BOARD_BFT_V1
+	bool "Battle Flight V1"
+	depends on ARCH_CHIP_N32H760VI
+	select ARCH_HAVE_LEDS
+	select ARCH_HAVE_BUTTONS
+	select ARCH_HAVE_IRQBUTTONS
+	---help---
+		This is the board configuration for the port of NuttX to the
+		Battle Flight V1.
+
 config ARCH_BOARD_N32H762IIL7
 	bool "Nation Tech N32H762IIL7 DevKit"
 	depends on ARCH_CHIP_N32H762II
@@ -1577,6 +1587,7 @@ config ARCH_BOARD_N32H762IIL7
 	select ARCH_HAVE_IRQBUTTONS
 	---help---
 		This is the board configuration for the port of NuttX to the
+		Nation Tech N32H762IIL7 DevKit.
 
 config ARCH_BOARD_N32H765ZIL7_STB
 	bool "Nation Tech N32H765ZIL7_STB DevKit"
@@ -2934,6 +2945,14 @@ config ARCH_BOARD_RTL8721F_EVB
 		board featuring the Realtek RTL8721F (SDK codename Green2;
 		km4tz application/host core, Cortex-M33).
 
+config ARCH_BOARD_NRF51_MICROBIT
+	bool "NRF51 microbit"
+	depends on ARCH_CHIP_NRF51
+	select ARCH_HAVE_IRQBUTTONS
+	---help---
+		This option selects support for the qemu:microbit board
+		based on nRF51822 (ARM Cortex-M0).
+
 config ARCH_BOARD_SABRE_6QUAD
 	bool "NXP/Freescale i.MX6 Sabre-6Quad board"
 	depends on ARCH_CHIP_IMX6_6QUAD
@@ -4099,6 +4118,20 @@ config ARCH_BOARD_VERDIN_MX8MP
 	---help---
 		Toradex Verdin i.MX8MP
 
+config ARCH_BOARD_VERSATILE_PB
+	bool "ARM Versatile Platform Baseboard"
+	depends on ARCH_CHIP_VERSATILE
+	---help---
+		ARM Versatile Platform Baseboard (VersatilePB) with ARM926EJ-S
+		processor.  Supports QEMU emulation via qemu-system-arm -M versatilepb.
+
+config ARCH_BOARD_REALVIEW_EB
+	bool "ARM RealView Emulation Baseboard"
+	depends on ARCH_CHIP_REALVIEW
+	---help---
+		ARM RealView Emulation Baseboard with ARM926EJ-S or ARM1136
+		processor.  Supports QEMU emulation via qemu-system-arm -M realview-eb.
+
 config ARCH_BOARD_Z16F2800100ZCOG
 	bool "Zilog Z16F2800100ZCOG Development Kit"
 	depends on ARCH_CHIP_Z16F2811
@@ -4603,6 +4636,7 @@ config ARCH_BOARD
 	default "mps2-an500"                   if ARCH_BOARD_MPS2_AN500
 	default "mps2-an521"                   if ARCH_BOARD_MPS2_AN521
 	default "mps3-an547"                   if ARCH_BOARD_MPS3_AN547
+	default "nrf51-microbit"            if ARCH_BOARD_NRF51_MICROBIT
 	default "pke8721daf"                   if ARCH_BOARD_PKE8721DAF
 	default "rtl8720f_evb"                 if ARCH_BOARD_RTL8720F_EVB
 	default "rtl8721f_evb"                 if ARCH_BOARD_RTL8721F_EVB
@@ -4753,6 +4787,7 @@ config ARCH_BOARD
 	default "apple-ipod-video"             if ARCH_BOARD_APPLE_IPOD_VIDEO
 	default "sim"                          if ARCH_BOARD_SIM
 	default "moxa"                         if ARCH_BOARD_MOXA
+	default "bft_v1"                       if ARCH_BOARD_BFT_V1
 	default "n32h762iil7"                  if ARCH_BOARD_N32H762IIL7
 	default "n32h765zil7_stb"              if ARCH_BOARD_N32H765ZIL7_STB
 	default "spresense"                    if ARCH_BOARD_SPRESENSE
@@ -4766,6 +4801,8 @@ config ARCH_BOARD
 	default "csk6011a-nano"                if ARCH_BOARD_CSK6011A_NANO
 	default "frdm-mcxn236"                 if ARCH_BOARD_FRDM_MCXN236
 	default "devebox-stm32h743"            if ARCH_BOARD_DEVEBOX_STM32H743
+	default "versatile-pb"              if ARCH_BOARD_VERSATILE_PB
+	default "realview-eb"               if ARCH_BOARD_REALVIEW_EB
 
 comment "Common Board Options"
 
@@ -4912,11 +4949,20 @@ endif
 if ARCH_BOARD_RTL8721F_EVB
 source "boards/arm/rtl8721f/rtl8721f_evb/Kconfig"
 endif
+if ARCH_BOARD_NRF51_MICROBIT
+source "boards/arm/nrf51/nrf51-microbit/Kconfig"
+endif
 if ARCH_BOARD_QEMU_ARMV7A
 source "boards/arm/qemu/qemu-armv7a/Kconfig"
 endif
 if ARCH_BOARD_RTL8730E_EVB
 source "boards/arm/rtl8730e/rtl8730e_evb/Kconfig"
+endif
+if ARCH_BOARD_VERSATILE_PB
+source "boards/arm/versatile/versatile-pb/Kconfig"
+endif
+if ARCH_BOARD_REALVIEW_EB
+source "boards/arm/realview/realview-eb/Kconfig"
 endif
 if ARCH_BOARD_QEMU_ARMV8A
 source "boards/arm64/qemu/qemu-armv8a/Kconfig"
@@ -5125,6 +5171,12 @@ source "boards/arm/max326xx/max32660-evsys/Kconfig"
 endif
 if ARCH_BOARD_MOXA
 source "boards/arm/moxart/moxa/Kconfig"
+endif
+if ARCH_BOARD_BFT_V1
+source "boards/arm/n32h7/bft_v1/Kconfig"
+endif
+if ARCH_BOARD_N32H762IIL7
+source "boards/arm/n32h7/n32h762iil7/Kconfig"
 endif
 if ARCH_BOARD_NRF52_FEATHER
 source "boards/arm/nrf52/nrf52-feather/Kconfig"
@@ -6423,7 +6475,9 @@ config BOARDCTL_BOOT_ENTRY
 
 		Architecture-specific logic must provide the up_boot_entry()
 		interface, which leaves the CPU in the state the image's boot
-		protocol requires and enters it.
+		protocol requires and enters it.  A board may override the weak
+		board_boot_entry() hook when hand-off goes through platform
+		firmware rather than a direct jump.
 
 config BOARDCTL_MKRD
 	bool "Enable application space creation of RAM disks"

@@ -172,6 +172,29 @@ void board_late_initialize(void);
 #endif
 
 /****************************************************************************
+ * Name: board_app_start
+ *
+ * Description:
+ *   If CONFIG_INIT_NONE is selected there is no initialization task, and
+ *   board_app_start() is called at the end of the boot-up sequence, after
+ *   board_late_initialize() and the C++ static constructors, to start the
+ *   applications.  It takes over from the initialization task:
+ *   board_late_initialize() brings up the board and its drivers, and
+ *   board_app_start() starts what the initialization task used to start.
+ *   Boards that select CONFIG_INIT_NONE must provide it.
+ *
+ *   With CONFIG_BOARD_LATE_INITIALIZE it runs on the same temporary kernel
+ *   thread as board_late_initialize().  Otherwise it runs on the IDLE
+ *   thread with the scheduler locked: it must not wait, and the tasks it
+ *   creates only run once the boot-up sequence has completed.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_INIT_NONE
+void board_app_start(void);
+#endif
+
+/****************************************************************************
  * Name: board_app_finalinitialize
  *
  * Description:
@@ -357,6 +380,50 @@ int board_slot_info(FAR struct boardioc_slot_info_s *info);
 #ifdef CONFIG_BOARDCTL_BOOT_IMAGE
 int board_boot_image(FAR const char *path, uint32_t hdr_size);
 #endif
+
+/****************************************************************************
+ * Name:  board_boot_entry
+ *
+ * Description:
+ *   Hand control to an already loaded image.  The weak default in
+ *   boardctl() delegates to up_boot_entry() (leaving the CPU in the state
+ *   the architecture's Linux/NuttX boot protocol requires); boards that
+ *   hand control off through platform firmware instead may override this
+ *   with a strong definition.
+ *
+ * Input Parameters:
+ *   entry - Entry point of the loaded image.
+ *   arg   - Boot argument passed to the image, e.g. a device tree.
+ *
+ * Returned Value:
+ *   On success this function does not return: control passes to the image.
+ *   If it returns, the hand-off did not take place and a negated errno is
+ *   reported so the caller may log the failure and fall back.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_BOARDCTL_BOOT_ENTRY
+int board_boot_entry(uintptr_t entry, uintptr_t arg);
+#endif
+
+/****************************************************************************
+ * Name:  board_boardid
+ *
+ * Description:
+ *   Report the board id the board layer knows.  The weak default in
+ *   boardctl() reports -ENOSYS, so a board that keeps no such record needs
+ *   no override and the caller falls back to its own defaults.
+ *
+ * Input Parameters:
+ *   boardid - The location to receive the board id; 0 means unknown.
+ *
+ * Returned Value:
+ *   Zero (OK) is returned on success.  Otherwise a negated errno value is
+ *   returned indicating the nature of the failure.
+ *
+ ****************************************************************************/
+
+int board_boardid(FAR uint32_t *boardid);
 
 /****************************************************************************
  * Name:  board_timerhook

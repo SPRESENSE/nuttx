@@ -82,6 +82,13 @@ static int stm32_oneshot_handler(int irg_num, void * context, void *arg)
   tmrinfo("Expired...\n");
   DEBUGASSERT(oneshot != NULL && oneshot->handler);
 
+  /* Ignore an interrupt left pending by a cancelled one-shot */
+
+  if (!STM32_TIM_CHECKINT(oneshot->tch, GTIM_SR_UIF))
+    {
+      return OK;
+    }
+
   /* The clock was stopped, but not disabled when the RC match occurred.
    * Disable the TC now and disable any further interrupts.
    */
@@ -281,6 +288,13 @@ int stm32_oneshot_start(struct stm32_oneshot_s *oneshot,
 
   tmrinfo("usec=%llu period=%08llx\n", usec, period);
 
+  /* The counter does not run with a period of zero */
+
+  if (period == 0)
+    {
+      period = 1;
+    }
+
   /* The period must fit in the timer counter */
 
   if (period > ((uint64_t)1 << STM32_TIM_GETWIDTH(oneshot->tch)) - 1)
@@ -375,8 +389,12 @@ int stm32_oneshot_cancel(struct stm32_oneshot_s *oneshot,
        * (as when pre-emption is enabled and disabled).
        */
 
-      ts->tv_sec  = 0;
-      ts->tv_nsec = 0;
+      if (ts)
+        {
+          ts->tv_sec  = 0;
+          ts->tv_nsec = 0;
+        }
+
       leave_critical_section(flags);
       return OK;
     }

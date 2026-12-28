@@ -152,6 +152,8 @@
 #define TCP_RESET             0x20U /* The peer reset the connection */
 #define TCP_RESETERR          0x40U /* ECONNRESET of it not yet reported */
 #define TCP_SYNFIRST          0x80U /* The first SYN of connect() not sent */
+#define TCP_NOBUFS           0x100U /* A sender waits for free buffers */
+#define TCP_BUFPOLL          0x200U /* This TCP_POLL event is for it */
 
 /* The Max Range count of TCP Selective ACKs */
 
@@ -175,6 +177,7 @@
  *   conn->sa/conn->sv - RTT estimator state (8*SRTT and 4*RTTVAR)
  *   conn->keeptimer   - keep-alive timer (already deciseconds)
  *   conn->rx_acktimer - delayed ACK timer
+ *   TCP_NOBUFS_DSEC   - next look for free buffers (TCP_NOBUFS)
  *
  * A single shared unit is required because tcp_timer() decrements every
  * pending timer by the same amount (the value that tcp_get_timeout()
@@ -214,9 +217,20 @@
 #define TCP_RTO_MAX        (120 * DSEC_PER_SEC) /* 120s */
 #define TCP_RTO_MIN        (DSEC_PER_SEC / 5)   /* 200ms */
 #define TCP_ZERO_PROBE_MIN (1 * DSEC_PER_SEC)   /* 1s */
+#define TCP_NOBUFS_DSEC    1                    /* 100ms */
 
 #if TCP_RTO < TCP_RTO_MIN || TCP_RTO > TCP_RTO_MAX
 #  error "CONFIG_NET_TCP_RTO must stay within [TCP_RTO_MIN, TCP_RTO_MAX]"
+#endif
+
+/* The device to resolve the address of the peer on.  NULL: the route selects
+ * it, but this can be another device than the one of SO_BINDTODEVICE.
+ */
+
+#ifdef CONFIG_NET_BINDTODEVICE
+#  define TCP_RESOLVE_DEV(conn) ((conn)->dev)
+#else
+#  define TCP_RESOLVE_DEV(conn) NULL
 #endif
 
 /****************************************************************************
@@ -446,6 +460,14 @@ struct tcp_conn_s
 
   FAR struct tcp_conn_s    *blparent;
   FAR struct tcp_backlog_s *backlog;
+#endif
+
+#ifdef CONFIG_NET_BINDTODEVICE
+  /* The listener that answered the SYN of this connection.  Only compare
+   * it: the listener can be gone.
+   */
+
+  FAR struct tcp_conn_s *listener;
 #endif
 
 #ifdef CONFIG_NET_TCP_KEEPALIVE
@@ -746,7 +768,8 @@ int tcp_local_ipv4_device(FAR struct tcp_conn_s *conn);
  *
  * Returned Value:
  *   Zero (OK) is returned on success.  A negated errno value is returned
- *   on failure.  -ENETUNREACH is the only expected error value.
+ *   on failure:  -ENETUNREACH, or -ENODEV if the device of SO_BINDTODEVICE
+ *   is gone.
  *
  ****************************************************************************/
 
@@ -788,7 +811,8 @@ int tcp_local_ipv6_device(FAR struct tcp_conn_s *conn);
  *
  * Returned Value:
  *   Zero (OK) is returned on success.  A negated errno value is returned
- *   on failure.  -EHOSTUNREACH is the only expected error value.
+ *   on failure:  -ENETUNREACH, or -ENODEV if the device of SO_BINDTODEVICE
+ *   is gone.
  *
  ****************************************************************************/
 
@@ -1275,6 +1299,23 @@ void tcp_timer(FAR struct net_driver_s *dev, FAR struct tcp_conn_s *conn);
 void tcp_update_timer(FAR struct tcp_conn_s *conn);
 
 /****************************************************************************
+ * Name: tcp_retry_timer
+ *
+ * Description:
+ *   The timer expired, but there is no free I/O buffer to handle it.  Let
+ *   it expire again after 100 ms.
+ *
+ * Input Parameters:
+ *   conn - The TCP "connection" to poll for TX data
+ *
+ * Returned Value:
+ *   None
+ *
+ ****************************************************************************/
+
+void tcp_retry_timer(FAR struct tcp_conn_s *conn);
+
+/****************************************************************************
  * Name: tcp_update_retrantimer
  *
  * Description:
@@ -1378,14 +1419,27 @@ void tcp_stop_timer(FAR struct tcp_conn_s *conn);
  * Name: tcp_findlistener
  *
  * Description:
- *   Return the connection listener for connections on this port (if any)
+ *   Return the connection listener for connections on this port (if any).
+ *   A listener that is bound to another device (SO_BINDTODEVICE) does not
+ *   match.  One that is bound to this device goes before one that is not
+ *   bound.
+ *
+ * Input Parameters:
+ *   uaddr   - The local address
+ *   portno  - The local port, in network byte order
+ *   domain  - IP domain (PF_INET or PF_INET6)
+ *   ifindex - The index of the device, or 0 for any device
  *
  * Assumptions:
  *   The network is locked
  *
  ****************************************************************************/
 
-#if defined(CONFIG_NET_IPv4) && defined(CONFIG_NET_IPv6)
+#ifdef CONFIG_NET_BINDTODEVICE
+FAR struct tcp_conn_s *tcp_findlistener(FAR union ip_binding_u *uaddr,
+                                        uint16_t portno, uint8_t domain,
+                                        uint8_t ifindex);
+#elif defined(CONFIG_NET_IPv4) && defined(CONFIG_NET_IPv6)
 FAR struct tcp_conn_s *tcp_findlistener(FAR union ip_binding_u *uaddr,
                                         uint16_t portno,
                                         uint8_t domain);
@@ -2117,7 +2171,10 @@ bool tcp_should_send_recvwindow(FAR struct tcp_conn_s *conn);
  *   OK
  *     At least one byte of data could be successfully written.
  *   -EWOULDBLOCK
- *     There is no room in the output buffer.
+ *     There is no room in the output buffer.  An ACK of the peer makes room.
+ *   -ENOBUFS
+ *     There is no free buffer.  All connections share them, so no event of
+ *     this connection tells when there is one, see tcp_wait_buffers().
  *   -EBADF
  *     An invalid descriptor was specified.
  *   -ENOTCONN
@@ -2126,6 +2183,31 @@ bool tcp_should_send_recvwindow(FAR struct tcp_conn_s *conn);
  ****************************************************************************/
 
 int psock_tcp_cansend(FAR struct tcp_conn_s *conn);
+
+/****************************************************************************
+ * Name: tcp_wait_buffers
+ *
+ * Description:
+ *   A sender or poll() found no free buffer.  Look for one with the timer
+ *   of the connection until the event handlers can report POLLOUT.  This is
+ *   not necessary while data is not acknowledged: its ACK is an event.
+ *
+ * Input Parameters:
+ *   conn - The TCP connection of interest
+ *
+ * Returned Value:
+ *   None
+ *
+ * Assumptions:
+ *   The connection is locked.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_NET_TCP_WRITE_BUFFERS
+void tcp_wait_buffers(FAR struct tcp_conn_s *conn);
+#else
+#  define tcp_wait_buffers(conn)
+#endif
 
 #ifdef CONFIG_NET_TCP_WRITE_BUFFERS
 

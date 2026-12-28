@@ -48,6 +48,7 @@
 #include "semaphore/semaphore.h"
 #include "signal/signal.h"
 #include "mqueue/mqueue.h"
+#include "timer/timer.h"
 
 /****************************************************************************
  * Private Types
@@ -58,6 +59,7 @@ struct sig_arg_s
 {
   pid_t pid;
   bool need_restore;
+  bool kill;         /* SIGKILL interrupts a signal handler */
 };
 
 /****************************************************************************
@@ -89,7 +91,11 @@ static int sig_handler(FAR void *cookie)
       atomic_and(&tcb->shared_flags, ~TCB_FLAG_CPU_LOCKED);
     }
 
-  if (tcb->sigdeliver)
+  /* The signal handler can have returned meanwhile: then the task takes
+   * SIGKILL from the queue itself, and must not be interrupted.
+   */
+
+  if (arg->kill ? nxsig_kill_handler(tcb) : tcb->sigdeliver != NULL)
     {
       up_schedule_sigaction(tcb);
     }
@@ -106,7 +112,8 @@ static int sig_handler(FAR void *cookie)
  *
  * Description:
  *   Insert a queued signal action in ascending signal number order,
- *   keeping FIFO order for equal signal numbers.
+ *   keeping FIFO order for equal signal numbers.  SIGKILL goes first: no
+ *   handler of another signal runs before it.
  *
  ****************************************************************************/
 
@@ -117,7 +124,9 @@ static void nxsig_add_prioritized_action(FAR sigq_t *sigq,
   FAR sigq_t *curr;
 
   for (curr = (FAR sigq_t *)queue->head;
-       curr != NULL && curr->info.si_signo <= sigq->info.si_signo;
+       curr != NULL && (nxsig_iskill(curr->info.si_signo) ||
+                        (!nxsig_iskill(sigq->info.si_signo) &&
+                         curr->info.si_signo <= sigq->info.si_signo));
        prev = curr, curr = curr->flink);
 
   if (prev != NULL)
@@ -153,6 +162,7 @@ static int nxsig_queue_action(FAR struct tcb_s *stcb,
                               FAR bool *deliver)
 {
   FAR sigq_t    *sigq;
+  bool           kill;
   int            ret = OK;
 
   DEBUGASSERT(stcb != NULL && stcb->group != NULL);
@@ -187,17 +197,28 @@ static int nxsig_queue_action(FAR struct tcb_s *stcb,
           memcpy(&sigq->info, info, sizeof(siginfo_t));
           sigq->info.si_user = sigact->act.sa_user;
           sigq->source = source;
+#ifdef CONFIG_SIG_DEFAULT
+          sigq->defaction = nxsig_isdefault(stcb, info->si_signo);
+#endif
 
           /* Insert in ascending signal number order (FIFO within same) */
 
+          kill = !nxsig_kill_handler(stcb);
           nxsig_add_prioritized_action(sigq, &(stcb->sigpendactionq));
+          kill = kill && nxsig_kill_handler(stcb);
 
           /* Then schedule execution of the signal handling action on the
            * recipient's thread. SMP related handling will be done in
            * up_schedule_sigaction()
+           *
+           * A thread that is in a signal handler takes the next action when
+           * the handler returns.  Only SIGKILL does not wait for that: it
+           * interrupts the handler, once.  It never returns to the handler,
+           * so the state that up_schedule_sigaction() saved for the return
+           * from the handler can be lost.
            */
 
-          if (!stcb->sigdeliver)
+          if (!stcb->sigdeliver || kill)
             {
 #ifdef CONFIG_SMP
               int cpu = stcb->cpu;
@@ -208,7 +229,8 @@ static int nxsig_queue_action(FAR struct tcb_s *stcb,
                 {
                   struct sig_arg_s arg;
 
-                  arg.pid = stcb->pid;
+                  arg.pid  = stcb->pid;
+                  arg.kill = kill;
                   if (atomic_or(&stcb->shared_flags, TCB_FLAG_CPU_LOCKED) &
                       TCB_FLAG_CPU_LOCKED)
                     {
@@ -692,6 +714,68 @@ static int nxsig_wake_waiter(pid_t pid, FAR void *arg)
 #endif
 
 /****************************************************************************
+ * Name: nxsig_default_ignored
+ *
+ * Description:
+ *   Return true if the signal is at a default action that ignores it
+ *   (SIGURG, and SIGCONT, whose continue happens in nxsig_tcbdispatch()).
+ *   Its default action has an entry, but the entry does nothing.
+ *
+ *   SIGCONT is not ignored while a stop of stcb is queued or runs:
+ *   nxsched_suspend() then looks for the queued SIGCONT, and does not stop
+ *   the thread.
+ *
+ * Assumptions:
+ *   Called in a critical section.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_SIG_DEFAULT
+static bool nxsig_default_ignored(FAR struct tcb_s *stcb, int signo)
+{
+#ifdef CONFIG_SIG_SIGSTOP_ACTION
+  FAR sq_queue_t *queue[2];
+  FAR sq_entry_t *entry;
+  int i;
+#endif
+
+  if (!nxsig_isdefault(stcb, signo) || !nxsig_default_ignores(signo))
+    {
+      return false;
+    }
+
+#ifdef CONFIG_SIG_SIGSTOP_ACTION
+  if (signo == SIGCONT)
+    {
+      queue[0] = &stcb->sigpendactionq;
+      queue[1] = &stcb->sigpostedq;
+      for (i = 0; i < 2; i++)
+        {
+          sq_for_every(queue[i], entry)
+            {
+              switch (((FAR sigq_t *)entry)->info.si_signo)
+                {
+                  case SIGSTOP:
+                  case SIGTSTP:
+                  case SIGTTIN:
+                  case SIGTTOU:
+                    return false;
+
+                  default:
+                    break;
+                }
+            }
+        }
+    }
+#endif
+
+  return true;
+}
+#else
+#  define nxsig_default_ignored(stcb, signo) false
+#endif
+
+/****************************************************************************
  * Public Functions
  ****************************************************************************/
 
@@ -716,6 +800,7 @@ static int nxsig_wake_waiter(pid_t pid, FAR void *arg)
  * Input Parameters:
  *   stcb - Pointer to the task control block of the task to be woken up.
  *   info - Pointer to the signal information that caused the wakeup.
+ *   source - The POSIX timer of the signal, or NULL.
  *
  * Returned Value:
  *   None
@@ -723,13 +808,25 @@ static int nxsig_wake_waiter(pid_t pid, FAR void *arg)
  ****************************************************************************/
 
 static void nxsig_wakeup_task(FAR struct tcb_s *stcb,
-                              FAR siginfo_t *info)
+                              FAR siginfo_t *info,
+                              FAR const void *source)
 {
   FAR struct tcb_s *rtcb = this_task();
 
   if (stcb->sigunbinfo != NULL)
     {
       memcpy(stcb->sigunbinfo, info, sizeof(siginfo_t));
+
+      /* A timer signal that a sigwaitinfo() accepts now: the overrun
+       * count of the timer now.  A pending signal that is sent again can
+       * be older than this dispatch.
+       */
+
+      if (source != NULL)
+        {
+          stcb->sigunbinfo->si_overrun =
+            timer_signal_overrun(source, info->si_signo);
+        }
     }
 
   sigemptyset(&stcb->sigwaitmask);
@@ -860,12 +957,16 @@ int nxsig_tcbdispatch(FAR struct tcb_s *stcb, FAR siginfo_t *info,
        * it is not added to the pending signals, and it does not interrupt
        * a wait.  Kernel threads keep the old behaviour: the OS wakes them
        * with signals that have no action.
+       *
+       * So is an unmasked signal at a default action that ignores it
+       * (POSIX, nxsig_default_ignored()).
        */
 
       if (masked == 0 &&
           (stcb->flags & TCB_FLAG_TTYPE_MASK) != TCB_FLAG_TTYPE_KERNEL)
         {
-          ignored = nxsig_find_action(stcb->group, info->si_signo) == NULL;
+          ignored = nxsig_find_action(stcb->group, info->si_signo) == NULL ||
+                    nxsig_default_ignored(stcb, info->si_signo);
         }
 #endif
 
@@ -912,7 +1013,7 @@ int nxsig_tcbdispatch(FAR struct tcb_s *stcb, FAR siginfo_t *info,
               ((masked == 0 && !ignored) ||
                (nxsig_ismember(&stcb->sigwaitmask, info->si_signo) == 1)))
             {
-              nxsig_wakeup_task(stcb, info);
+              nxsig_wakeup_task(stcb, info, source);
 
 #if defined(CONFIG_LIB_SYSCALL) && defined(CONFIG_ENABLE_ALL_SIGNALS)
               /* Must also add signal action if in system call */
@@ -970,10 +1071,11 @@ int nxsig_tcbdispatch(FAR struct tcb_s *stcb, FAR siginfo_t *info,
         {
 #ifdef CONFIG_ENABLE_ALL_SIGNALS
           /* Find if there is a group sigaction associated with this
-           * signal.
+           * signal.  An ignored signal queues nothing.
            */
 
-          sigact = nxsig_find_action(stcb->group, info->si_signo);
+          sigact = ignored ? NULL :
+                   nxsig_find_action(stcb->group, info->si_signo);
 
           /* Queue any sigaction's requested by this task. */
 
@@ -992,7 +1094,7 @@ int nxsig_tcbdispatch(FAR struct tcb_s *stcb, FAR siginfo_t *info,
               (!ignored ||
                nxsig_ismember(&stcb->sigwaitmask, info->si_signo) == 1))
             {
-              nxsig_wakeup_task(stcb, info);
+              nxsig_wakeup_task(stcb, info, source);
             }
 
           /* If the task neither was waiting for the signal nor had a

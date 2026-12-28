@@ -38,6 +38,7 @@
 #include <nuttx/signal.h>
 
 #include "signal/signal.h"
+#include "timer/timer.h"
 
 /****************************************************************************
  * Public Functions
@@ -74,11 +75,13 @@ void nxsig_deliver(FAR struct tcb_s *stcb)
   for (; ; )
     {
       /* Test if this task is already handling a signal (we don't permit
-       * nested signals on the same thread).
+       * nested signals on the same thread).  SIGKILL does not wait for the
+       * signal handler: the handler does not run again.
        */
 
       flags = enter_critical_section();
-      if ((stcb->flags & TCB_FLAG_SIGNAL_ACTION) != 0)
+      if ((stcb->flags & TCB_FLAG_SIGNAL_ACTION) != 0 &&
+          !nxsig_kill_queued(stcb))
         {
           /* Yes.. then we must wait for the signal handler to return */
 
@@ -97,6 +100,17 @@ void nxsig_deliver(FAR struct tcb_s *stcb)
           break;
         }
 
+      /* A timer signal is delivered now: si_overrun is the overrun count
+       * of the timer at this time (timer_getoverrun()).  The timer counts
+       * the next expirations for its next signal.
+       */
+
+      if (sigq->source != NULL)
+        {
+          sigq->info.si_overrun =
+            timer_signal_overrun(sigq->source, sigq->info.si_signo);
+        }
+
       /* Indicate that a signal is being delivered */
 
       stcb->flags |= TCB_FLAG_SIGNAL_ACTION;
@@ -106,7 +120,7 @@ void nxsig_deliver(FAR struct tcb_s *stcb)
 
       /* Add the signal structure to the sigpostedq.  NOTE:  Since signals
        * are processed one at a time, there should never be more than one
-       * signal in the sigpostedq
+       * signal in the sigpostedq, or two if SIGKILL ends a signal handler
        */
 
       sq_addlast((FAR sq_entry_t *)sigq, &(stcb->sigpostedq));
@@ -223,30 +237,34 @@ void nxsig_deliver(FAR struct tcb_s *stcb)
  * Description:
  *   Run the queued signal actions of the calling thread, also those that
  *   other threads and interrupt handlers queue meanwhile.  Then let
- *   nxsig_tcbdispatch() schedule the actions of the thread again.
+ *   nxsig_tcbdispatch() schedule the actions of the thread again.  In a
+ *   signal handler, the actions stay queued: nxsig_deliver() runs them when
+ *   the handler returns.
  *
  * Input Parameters:
- *   rtcb - The calling thread.  It set its sigdeliver function itself.
+ *   rtcb - The calling thread.  It set its sigdeliver function itself, but
+ *          an interrupt can have run the actions and reset it since then.
  *
  ****************************************************************************/
 
 void nxsig_run_actions(FAR struct tcb_s *rtcb)
 {
   irqstate_t flags;
-  bool empty;
+  bool done;
 
   do
     {
-      (rtcb->sigdeliver)(rtcb);
+      nxsig_deliver(rtcb);
 
       flags = enter_critical_section();
-      empty = sq_empty(&rtcb->sigpendactionq);
-      if (empty)
+      done  = sq_empty(&rtcb->sigpendactionq) ||
+              (rtcb->flags & TCB_FLAG_SIGNAL_ACTION) != 0;
+      if (done)
         {
           rtcb->sigdeliver = NULL;
         }
 
       leave_critical_section(flags);
     }
-  while (!empty);
+  while (!done);
 }
