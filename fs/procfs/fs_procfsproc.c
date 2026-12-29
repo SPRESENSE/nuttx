@@ -171,13 +171,16 @@ static FAR const char * const g_policy[4] =
 
 #if CONFIG_FS_PROCFS_PREALLOC_PROCFILE > 0
 
-/* Static mempool: prealloc slots, no dynamic expansion */
+/* Static mempool: prealloc slots, no dynamic expansion, per-CPU on BMP.
+ * Requests that cannot be served fall back to the heap.
+ */
 
-MEMPOOL_DEFINE(g_proc_file_pool,
-               sizeof(struct proc_file_s),
-               CONFIG_FS_PROCFS_PREALLOC_PROCFILE,
-               CONFIG_FS_PROCFS_PREALLOC_PROCFILE,
-               0);
+MEMPOOL_DEFINE_BMP_WITH_ALLOC(g_proc_file_pool,
+                              sizeof(struct proc_file_s),
+                              CONFIG_FS_PROCFS_PREALLOC_PROCFILE,
+                              CONFIG_FS_PROCFS_PREALLOC_PROCFILE,
+                              0, NULL, NULL);
+#define g_proc_file_pool this_cpu_var_bmp(g_proc_file_pool)
 
 #endif /* CONFIG_FS_PROCFS_PREALLOC_PROCFILE > 0 */
 
@@ -446,33 +449,49 @@ static FAR const char * const g_ttypenames[4] =
  * Private Functions
  ****************************************************************************/
 
+/****************************************************************************
+ * Name: proc_file_alloc
+ *
+ * Description:
+ *   Allocate a zeroed proc_file_s.  Use the pre-allocated pool when a slot
+ *   is free, otherwise fall back to the heap.
+ *
+ ****************************************************************************/
+
+static FAR struct proc_file_s *proc_file_alloc(void)
+{
 #if CONFIG_FS_PROCFS_PREALLOC_PROCFILE > 0
+  FAR struct proc_file_s *procfile;
 
-static FAR struct proc_file_s *proc_file_alloc(void)
-{
-  return (FAR struct proc_file_s *)
-    mempool_zallocate(&g_proc_file_pool, 0);
+  procfile = mempool_tryallocate(&g_proc_file_pool);
+  if (procfile != NULL)
+    {
+      memset(procfile, 0, sizeof(struct proc_file_s));
+      return procfile;
+    }
+
+  fwarn("WARNING: proc_file_s falls back to heap\n");
+#endif
+
+  return fs_heap_zalloc(sizeof(struct proc_file_s));
 }
+
+/****************************************************************************
+ * Name: proc_file_free
+ ****************************************************************************/
 
 static void proc_file_free(FAR struct proc_file_s *procfile)
 {
-  mempool_release(&g_proc_file_pool, (FAR void *)procfile);
-}
+#if CONFIG_FS_PROCFS_PREALLOC_PROCFILE > 0
+  if (mempool_member(&g_proc_file_pool, procfile))
+    {
+      mempool_release(&g_proc_file_pool, procfile);
+      return;
+    }
+#endif
 
-#else /* CONFIG_FS_PROCFS_PREALLOC_PROCFILE == 0 */
-
-static FAR struct proc_file_s *proc_file_alloc(void)
-{
-  return (FAR struct proc_file_s *)
-    fs_heap_zalloc(sizeof(struct proc_file_s));
-}
-
-static void proc_file_free(FAR struct proc_file_s *procfile)
-{
   fs_heap_free(procfile);
 }
-
-#endif /* CONFIG_FS_PROCFS_PREALLOC_PROCFILE */
 
 /****************************************************************************
  * Name: proc_fdnum
@@ -1632,10 +1651,15 @@ static int proc_groupenv_callback(FAR void *arg, FAR const char *pair)
   size_t copysize;
   int namelen;
 #ifdef CONFIG_ARCH_ADDRENV
-  FAR struct addrenv_s *targetenv;
+  FAR struct addrenv_s *targetenv = NULL;
+  bool switchenv;
 #endif
 
   DEBUGASSERT(arg != NULL && pair != NULL);
+
+#ifdef CONFIG_ARCH_ADDRENV
+  switchenv = info->tcb->addrenv_own != NULL;
+#endif
 
   /* This callback is invoked by env_foreach() with info->tcb's own address
    * environment selected, since "pair" points into info->tcb's user heap
@@ -1685,7 +1709,7 @@ static int proc_groupenv_callback(FAR void *arg, FAR const char *pair)
    */
 
 #ifdef CONFIG_ARCH_ADDRENV
-  if (info->tcb->addrenv_own != NULL)
+  if (switchenv)
     {
       addrenv_select(nxsched_self()->addrenv_own, &targetenv);
     }
@@ -1696,7 +1720,7 @@ static int proc_groupenv_callback(FAR void *arg, FAR const char *pair)
                                   &info->offset);
 
 #ifdef CONFIG_ARCH_ADDRENV
-  if (info->tcb->addrenv_own != NULL)
+  if (switchenv)
     {
       addrenv_restore(targetenv);
     }
@@ -1727,10 +1751,15 @@ static ssize_t proc_groupenv(FAR struct proc_file_s *procfile,
   FAR struct task_group_s *group = tcb->group;
   struct proc_envinfo_s info;
 #ifdef CONFIG_ARCH_ADDRENV
-  FAR struct addrenv_s *oldenv;
+  FAR struct addrenv_s *addrenv;
+  FAR struct addrenv_s *oldenv = NULL;
 #endif
 
   DEBUGASSERT(group != NULL);
+
+#ifdef CONFIG_ARCH_ADDRENV
+  addrenv = tcb->addrenv_own;
+#endif
 
   /* Initialize the info structure */
 
@@ -1754,9 +1783,9 @@ static ssize_t proc_groupenv(FAR struct proc_file_s *procfile,
    */
 
 #ifdef CONFIG_ARCH_ADDRENV
-  if (tcb->addrenv_own != NULL)
+  if (addrenv != NULL)
     {
-      addrenv_select(tcb->addrenv_own, &oldenv);
+      addrenv_select(addrenv, &oldenv);
     }
 #endif
 
@@ -1765,7 +1794,7 @@ static ssize_t proc_groupenv(FAR struct proc_file_s *procfile,
   env_foreach(group->tg_info, proc_groupenv_callback, &info);
 
 #ifdef CONFIG_ARCH_ADDRENV
-  if (tcb->addrenv_own != NULL)
+  if (addrenv != NULL)
     {
       addrenv_restore(oldenv);
     }

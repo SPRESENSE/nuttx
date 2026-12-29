@@ -134,7 +134,12 @@ int clock_nanosleep(clockid_t clockid, int flags,
       *rmtp = *rqtp;
     }
 
-  if (clockid >= CLOCK_REALTIME && clockid <= CLOCK_BOOTTIME)
+  /* Reject the calling thread's CPU-time clock; POSIX leaves other
+   * CPU-time clocks unspecified.
+   */
+
+  if (clockid >= CLOCK_REALTIME && clockid <= CLOCK_BOOTTIME &&
+      clockid != CLOCK_THREAD_CPUTIME_ID)
     {
       /* Just a wrapper around nxsig_clockwait() */
 

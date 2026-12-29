@@ -254,7 +254,7 @@ int neighbor_lookup(FAR const net_ipv6addr_t ipaddr,
  * Input Parameters:
  *   dev     - The device driver structure
  *   ipaddr  - The IPv6 address
- *   iob     - The IOB to be queued
+ *   iob     - The IOB to be queued.  It is freed on an error.
  *
  * Returned Value:
  *   Zero (OK) if the Neighbor Table entry was successfully modified.
@@ -286,6 +286,19 @@ int neighbor_queue_iob(FAR struct net_driver_s *dev,
           if (memcmp(&entry->ne_addr.u.na_ethernet, &g_zero_ethaddr,
                      sizeof(struct ether_addr)) == 0)
             {
+              /* Packets to a host that does not answer must not take the
+               * IOBs of all others, so they only get as many as stay free.
+               * One packet can always wait.
+               */
+
+              if (!IOB_QEMPTY(&entry->ne_queue) &&
+                  iob_count(iob_peek_queue(&entry->ne_queue)) +
+                  iob_count(iob) > iob_navail(true))
+                {
+                  iob_free_chain(iob);
+                  return -ENOBUFS;
+                }
+
               iob_add_queue(iob, &entry->ne_queue);
               if (work_available(&entry->ne_work))
                 {
@@ -299,6 +312,7 @@ int neighbor_queue_iob(FAR struct net_driver_s *dev,
         }
     }
 
+  iob_free_chain(iob);
   return -ENOENT;
 }
 

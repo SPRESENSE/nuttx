@@ -470,6 +470,36 @@ add_custom_target(
     "'$<TARGET_PROPERTY:nuttx_target_interface,ALL_TARGETS>'" >> target_dump
   WORKING_DIRECTORY ${NUTTX_BINARY_DIR})
 
+# Function: nuttx_target_compile_definitions_with_include
+#
+# According to the CMake documentation CMake does not allow macro definitions
+# containing function declarations as they are considered unsafe.
+#
+# For example: -DFUNC(str)=WRAP_FUNC(COND, str) It is not allowed.
+#
+# Therefore, we encapsulate a macro to add function declarations as temporary
+# header files resolving this through compiler include.
+#
+# Usage: set(FUNCTION_DEF "#define FUNC(str)=WRAP_FUNC(COND, str)")
+# nuttx_target_compile_definitions_with_include(my_target FUNCTION_DEF)
+#
+macro(nuttx_target_compile_definitions_with_include target defvar)
+  string(RANDOM LENGTH 8 RANDOM_STR)
+  file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/${target}_defs_${RANDOM_STR}.h
+       "${${defvar}}")
+  if(CONFIG_ARCH_TOOLCHAIN_TASKING)
+    target_compile_options(
+      ${target}
+      PRIVATE "--include-file"
+              "${CMAKE_CURRENT_BINARY_DIR}/${target}_defs_${RANDOM_STR}.h")
+  else()
+    target_compile_options(
+      ${target}
+      PRIVATE "-include"
+              "${CMAKE_CURRENT_BINARY_DIR}/${target}_defs_${RANDOM_STR}.h")
+  endif()
+endmacro()
+
 # Generate host tools CMake binary directory
 execute_process(COMMAND ${CMAKE_COMMAND} -B ${NUTTX_BINARY_DIR}/bin_host -S
                         ${NUTTX_DIR}/tools)
@@ -488,3 +518,60 @@ function(nuttx_build_host_target target)
     COMMAND cmake --build ${NUTTX_BINARY_DIR}/bin_host --target ${target}
     SOURCES ${ARGN})
 endfunction()
+
+# Macro: nuttx_check_cpp_version
+#
+# define macros to check the C++ version and prepend variables
+#
+# Usage: nuttx_check_cpp_version()
+#
+# message(STATUS "C++ Ver: ${CPP_STANDARD_VERSION}")
+#
+# message(STATUS "C++ 14+: ${CPP_STD_14_OR_ABOVE}")
+#
+# message(STATUS "C++ 17+: ${CPP_STD_17_OR_ABOVE}")
+#
+# message(STATUS "C++ 20+: ${CPP_STD_20_OR_ABOVE}")
+#
+macro(nuttx_check_cpp_version)
+  if("${CONFIG_CXX_STANDARD}" MATCHES "[+]+([0-9]+[a-z]?)")
+    set(_ver "${CMAKE_MATCH_1}")
+    if(_ver MATCHES "^[0-9]+$")
+      set(CPP_STANDARD_VERSION ${_ver})
+    elseif(_ver STREQUAL "0x" OR _ver STREQUAL "1x")
+      set(CPP_STANDARD_VERSION 11)
+    elseif(_ver STREQUAL "1y")
+      set(CPP_STANDARD_VERSION 14)
+    elseif(_ver STREQUAL "1z")
+      set(CPP_STANDARD_VERSION 17)
+    elseif(_ver STREQUAL "2a")
+      set(CPP_STANDARD_VERSION 20)
+    elseif(_ver STREQUAL "2b")
+      set(CPP_STANDARD_VERSION 23)
+    elseif(_ver STREQUAL "2c")
+      set(CPP_STANDARD_VERSION 26)
+    else()
+      set(CPP_STANDARD_VERSION 0)
+    endif()
+  else()
+    set(CPP_STANDARD_VERSION 0)
+  endif()
+
+  set(CPP_STD_14_OR_ABOVE FALSE)
+  set(CPP_STD_17_OR_ABOVE FALSE)
+  set(CPP_STD_20_OR_ABOVE FALSE)
+  set(CPP_STD_23_OR_ABOVE FALSE)
+
+  if(CPP_STANDARD_VERSION GREATER_EQUAL 14)
+    set(CPP_STD_14_OR_ABOVE TRUE)
+  endif()
+  if(CPP_STANDARD_VERSION GREATER_EQUAL 17)
+    set(CPP_STD_17_OR_ABOVE TRUE)
+  endif()
+  if(CPP_STANDARD_VERSION GREATER_EQUAL 20)
+    set(CPP_STD_20_OR_ABOVE TRUE)
+  endif()
+  if(CPP_STANDARD_VERSION GREATER_EQUAL 23)
+    set(CPP_STD_23_OR_ABOVE TRUE)
+  endif()
+endmacro()

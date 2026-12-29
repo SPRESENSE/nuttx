@@ -41,6 +41,17 @@
  * Description:
  *  backtrace() parsing the return address through frame pointer
  *
+ *  stack frame:
+ *  +---------------------+ <- caller's SP
+ *  |     args r0, r1     | <- passed by register
+ *  +---------------------+
+ *  | saved lr (return)   | <- push {r7, lr}
+ *  | saved r7 (fp)       |
+ *  +---------------------+ <- r7 (frame pointer)
+ *  | local var (r1)      | <- sp-0
+ *  | local var (r0)      | <- sp-4
+ *  +---------------------+ <- sp (sp-8)
+ *
  ****************************************************************************/
 
 nosanitize_address
@@ -54,11 +65,15 @@ static int backtrace(uintptr_t *base, uintptr_t *limit,
     {
       if ((*skip)-- <= 0)
         {
-          buffer[i++] = pc;
+          buffer[i++] = (void *)((uintptr_t)pc & ~1);
         }
     }
 
-  for (; i < size; fp = (uintptr_t *)*(fp - 1))
+  /* [fp + 0] = last frame's fp
+   * [fp + 1] = return address (caller's PC)
+   */
+
+  for (; i < size; fp = (uintptr_t *)fp[0])
     {
       if (fp == NULL || fp > limit || fp < base || *fp == 0)
         {
@@ -67,7 +82,7 @@ static int backtrace(uintptr_t *base, uintptr_t *limit,
 
       if ((*skip)-- <= 0)
         {
-          buffer[i++] = (void *)*fp;
+          buffer[i++] = (void *)((fp[1] & ~1) - 2);
         }
     }
 
@@ -127,6 +142,7 @@ int up_backtrace(struct tcb_s *tcb,
     {
       if (up_interrupt_context())
         {
+          uint32_t *regs = (uint32_t *)running_regs();
 #if CONFIG_ARCH_INTERRUPTSTACK > 7
           void *istackbase = (void *)up_get_intstackbase(this_cpu());
 
@@ -140,12 +156,12 @@ int up_backtrace(struct tcb_s *tcb,
                           (void *)__builtin_frame_address(0),
                           NULL, buffer, size, &skip);
 #endif /* CONFIG_ARCH_INTERRUPTSTACK > 7 */
-          if (ret < size)
+          if (ret < size && regs != NULL)
             {
               ret += backtrace(rtcb->stack_base_ptr,
                                rtcb->stack_base_ptr + rtcb->adj_stack_size,
-                               (void *)((uint32_t *)running_regs())[REG_FP],
-                               (void *)((uint32_t *)running_regs())[REG_PC],
+                               (void *)regs[REG_FP],
+                               (void *)regs[REG_PC],
                                &buffer[ret], size - ret, &skip);
             }
         }
@@ -159,10 +175,17 @@ int up_backtrace(struct tcb_s *tcb,
     }
   else
     {
+      uint32_t *regs = (uint32_t *)tcb->xcp.regs;
+
+      if (regs == NULL)
+        {
+          return 0;
+        }
+
       ret = backtrace(tcb->stack_base_ptr,
                       tcb->stack_base_ptr + tcb->adj_stack_size,
-                      (void *)tcb->xcp.regs[REG_FP],
-                      (void *)tcb->xcp.regs[REG_PC],
+                      (void *)regs[REG_FP],
+                      (void *)regs[REG_PC],
                       buffer, size, &skip);
     }
 

@@ -353,11 +353,6 @@ static int gdb_putchar_flush(FAR struct gdb_state_s *state)
   if (state->tx_pos > 0)
     {
       ret = state->send(state->priv, state->tx_buf, state->tx_pos);
-      if (ret < 0)
-        {
-          return ret;
-        }
-
       state->tx_pos = 0;
     }
 
@@ -2196,29 +2191,6 @@ static int gdb_step(FAR struct gdb_state_s *state)
   return gdb_send_ok_packet(state);
 }
 
-/****************************************************************************
- * Name: gdb_continue
- *
- * Description:
- *   The handle continue packet is used by GDB to request information from
- *
- * Input Parameters:
- *   state  - The pointer to the GDB state structure.
- *
- * Returned Value:
- *   0  if successful.
- *   Negative value on error.
- *
- * Note : Command Format: c
- *        Response Format: OK
- *
- ****************************************************************************/
-
-static int gdb_continue(FAR struct gdb_state_s *state)
-{
-  return gdb_send_ok_packet(state);
-}
-
 #endif
 
 /****************************************************************************
@@ -2256,7 +2228,9 @@ static int gdb_panic_callback(FAR struct notifier_block *nb,
       base = clock_systime_ticks();
       while (clock_systime_ticks() - base < SEC2TICK(state->panic_timeout))
         {
-          ret = state->recv(state->priv, &c, 1);
+          ret = state->rx_size > 0
+                ? state->recv(state->priv, state->rx_buf, state->rx_size)
+                : state->recv(state->priv, &c, 1);
           if (ret > 0)
             {
               break;
@@ -2274,12 +2248,22 @@ static int gdb_panic_callback(FAR struct notifier_block *nb,
     {
       for (; ; )
         {
-          ret = state->recv(state->priv, &c, 1);
+          ret = state->rx_size > 0
+                ? state->recv(state->priv, state->rx_buf, state->rx_size)
+                : state->recv(state->priv, &c, 1);
           if (ret > 0)
             {
               break;
             }
         }
+    }
+
+  /* Process first received packet. */
+
+  if (state->rx_size > 0)
+    {
+      state->rx_len = ret;
+      state->rx_pos = 0;
     }
 
   gdb_process(state, GDB_STOPREASON_NONE, NULL);
@@ -2485,9 +2469,10 @@ int gdb_process(FAR struct gdb_state_s *state, int stopreason,
 {
   int ret;
 
+  state->pid = _SCHED_GETTID();
+
   if (stopreason != GDB_STOPREASON_NONE)
     {
-      state->pid = _SCHED_GETTID();
       gdb_update_regcache(state);
       gdb_send_stop(state, stopreason, stopaddr);
     }
@@ -2556,12 +2541,7 @@ int gdb_process(FAR struct gdb_state_s *state, int stopreason,
 
             goto out;
           case 'c': /* Continue */
-            ret = gdb_continue(state);
-            if (ret < 0)
-              {
-                break;
-              }
-
+            ret = OK;
             goto out;
 #endif
           default:

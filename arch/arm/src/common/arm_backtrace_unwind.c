@@ -52,6 +52,15 @@
 #define BACKTRACE_MAX_DEPTH 32
 
 /****************************************************************************
+ * Pre-processor Definitions
+ ****************************************************************************/
+
+#ifdef CONFIG_BUILD_PROTECTED
+#define UEXIDX_START ((__EIT_entry *)(USERSPACE->us_unwindstart))
+#define UEXIDX_END   ((__EIT_entry *)(USERSPACE->us_unwindend))
+#endif
+
+/****************************************************************************
  * Private Types
  ****************************************************************************/
 
@@ -167,6 +176,13 @@ search_index(unsigned long addr, const struct __EIT_entry *start,
       start = origin;
     }
 
+  /* Possible userspace unwind empty */
+
+  if (start == stop)
+    {
+      return NULL;
+    }
+
   /* Prel31 for address relavive to start */
 
   addr_prel31 = (addr - (unsigned long)start) & 0x7fffffff;
@@ -247,11 +263,42 @@ unwind_find_origin(const struct __EIT_entry *start,
 nosanitize_address
 static const struct __EIT_entry *unwind_find_entry(unsigned long addr)
 {
+  static const struct __EIT_entry *origin;
+  const __EIT_entry *ret = NULL;
+
+  /* The origin (first .ARM.exidx entry with a positive prel31 offset) is a
+   * link-time constant of the read-only unwind table, so cache it instead
+   * of recomputing on every lookup.  backtrace_record() reaches here for
+   * every frame of every recorded allocation when CONFIG_MM_RECORD_STACK
+   * is enabled; the redundant O(log N) binary search it previously ran per
+   * frame was a dominant cost on large KASAN debug builds and could stretch
+   * heavy allocation phases (e.g. C++ static initialization) past the test
+   * framework's busy-loop threshold.  The value is a pure function of
+   * read-only data, so the lock-free lazy init is safe: concurrent callers
+   * simply recompute the same pointer.
+   */
+
+  if (origin == NULL)
+    {
+      origin = unwind_find_origin(__exidx_start, __exidx_end);
+    }
+
   /* Main unwind table */
 
-  return search_index(addr, __exidx_start,
-                      unwind_find_origin(__exidx_start, __exidx_end),
-                      __exidx_end);
+  if (addr >= (uintptr_t)_stext && addr < (uintptr_t)_etext)
+    {
+      ret = search_index(addr, __exidx_start, origin, __exidx_end);
+    }
+#ifdef CONFIG_BUILD_PROTECTED
+  else
+    {
+      ret = search_index(addr, UEXIDX_START,
+                         unwind_find_origin(UEXIDX_START, UEXIDX_END),
+                         UEXIDX_END);
+    }
+#endif
+
+  return ret;
 }
 
 nosanitize_address
@@ -899,6 +946,7 @@ int up_backtrace(struct tcb_s *tcb,
 
   if (tcb == NULL || tcb == rtcb)
     {
+      tcb = rtcb;
       frame.fp = (unsigned long)__builtin_frame_address(0);
       frame.lr = (unsigned long)__builtin_return_address(0);
       frame.sp = frame.fp;
@@ -960,15 +1008,33 @@ int up_backtrace(struct tcb_s *tcb,
     }
   else
     {
-      frame.fp = tcb->xcp.regs[REG_FP];
-      frame.sp = tcb->xcp.regs[REG_SP];
-      frame.lr = tcb->xcp.regs[REG_LR];
-      frame.pc = tcb->xcp.regs[REG_PC];
+      uint32_t *regs = (uint32_t *)tcb->xcp.regs;
+
+      if (regs == NULL)
+        {
+          return 0;
+        }
+
+      frame.fp = regs[REG_FP];
+      frame.sp = regs[REG_SP];
+      frame.lr = regs[REG_LR];
+      frame.pc = regs[REG_PC];
       frame.stack_base = (unsigned long)tcb->stack_base_ptr;
       frame.stack_top = frame.stack_base + tcb->adj_stack_size;
 
       ret = backtrace_unwind(&frame, buffer, size, &skip);
     }
+
+#ifdef CONFIG_LIB_SYSCALL
+  for (int i = tcb->xcp.nsyscalls - 1; ret < size && i >= 0; i--)
+    {
+      frame.pc = tcb->xcp.syscall[i].sysreturn;
+      frame.sp = tcb->xcp.syscall[i].sp;
+      frame.fp = tcb->xcp.syscall[i].fp;
+      frame.lr = tcb->xcp.syscall[i].lr;
+      ret += backtrace_unwind(&frame, &buffer[ret], size - ret, &skip);
+    }
+#endif
 
   return ret;
 }

@@ -687,7 +687,7 @@ unsigned int arp_snapshot(FAR struct arpreq *snapshot,
  * Input Parameters:
  *   dev     - The device driver structure
  *   ipaddr  - The IP address as an inaddr_t
- *   iob     - The IOB to be queued
+ *   iob     - The IOB to be queued.  It is freed on an error.
  *
  * Returned Value:
  *   Zero (OK) if the ARP table entry was successfully modified.  A negated
@@ -710,6 +710,19 @@ int arp_queue_iob(FAR struct net_driver_s *dev, in_addr_t ipaddr,
   if (tabptr && memcmp(&tabptr->at_ethaddr, &g_zero_ethaddr,
                        sizeof(tabptr->at_ethaddr)) == 0)
     {
+      /* Packets to a host that does not answer must not take the IOBs of
+       * all others, so they only get as many as stay free.  One packet can
+       * always wait.
+       */
+
+      if (!IOB_QEMPTY(&tabptr->at_queue) &&
+          iob_count(iob_peek_queue(&tabptr->at_queue)) + iob_count(iob) >
+          iob_navail(true))
+        {
+          iob_free_chain(iob);
+          return -ENOBUFS;
+        }
+
       iob_add_queue(iob, &tabptr->at_queue);
       if (work_available(&tabptr->at_work))
         {
@@ -721,6 +734,7 @@ int arp_queue_iob(FAR struct net_driver_s *dev, in_addr_t ipaddr,
     }
 
   nwarn("WARNING: No in-progress ARP entry found for IOB queue\n");
+  iob_free_chain(iob);
   return -ENOENT;
 }
 #endif

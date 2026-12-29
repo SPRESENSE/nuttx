@@ -27,11 +27,13 @@
 #include <nuttx/config.h>
 #if defined(CONFIG_NET) && defined(CONFIG_NET_UDP)
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 #include <nuttx/debug.h>
 #include <sys/time.h>
 
+#include <nuttx/mm/iob.h>
 #include <nuttx/net/netconfig.h>
 #include <nuttx/net/netdev.h>
 #include <nuttx/net/netstats.h>
@@ -46,6 +48,43 @@
  ****************************************************************************/
 
 /****************************************************************************
+ * Name: udp_readahead_full
+ *
+ * Description:
+ *   Check if the read-ahead of the connection has no room for one more
+ *   datagram.  The first datagram always has room.
+ *
+ *   A socket that nobody reads must not take the IOBs of all others.  So
+ *   the IOBs in its read-ahead can only be as many as the ones that stay
+ *   free: one socket gets at most a half of them, two sockets a third each,
+ *   and there is always room for others, such as a TCP connection.
+ *
+ * Assumptions:
+ *   The connection is locked.
+ *
+ ****************************************************************************/
+
+static bool udp_readahead_full(FAR struct udp_conn_s *conn,
+                               FAR struct iob_s *iob)
+{
+  if (conn->readahead == NULL)
+    {
+      return false;
+    }
+
+#if CONFIG_NET_RECV_BUFSIZE > 0
+  if (conn->readahead->io_pktlen > conn->rcvbufs)
+    {
+      return true;
+    }
+#endif
+
+  /* Count IOBs and not bytes: a short datagram can take a whole IOB */
+
+  return iob_count(conn->readahead) + iob_count(iob) > iob_navail(true);
+}
+
+/****************************************************************************
  * Name: udp_datahandler
  *
  * Description:
@@ -58,31 +97,17 @@ static uint16_t udp_datahandler(FAR struct net_driver_s *dev,
                                 FAR struct udp_conn_s *conn,
                                 FAR uint8_t *buffer, uint16_t buflen)
 {
+  struct udp_srcaddr_s src_addr;
   FAR struct iob_s *iob;
   int ret;
-#ifdef CONFIG_NET_IPv6
-  struct sockaddr_in6 src_addr6 =
-  {
-    0
-  };
-#endif
-
-#ifdef CONFIG_NET_IPv4
-  struct sockaddr_in src_addr4 =
-  {
-    0
-  };
-#endif
 
   uint8_t src_addr_size;
   uint8_t meta[UDP_READAHEAD_META_SIZE];
-  FAR void *src_addr;
   int offset;
   int pos;
 
   conn_lock(&conn->sconn);
-#if CONFIG_NET_RECV_BUFSIZE > 0
-  if (conn->readahead && conn->readahead->io_pktlen > conn->rcvbufs)
+  if (udp_readahead_full(conn, dev->d_iob))
     {
       /* The read-ahead buffer is full, drop the datagram. */
 
@@ -96,7 +121,6 @@ static uint16_t udp_datahandler(FAR struct net_driver_s *dev,
       netdev_iob_release(dev);
       return 0;
     }
-#endif
 
   iob = dev->d_iob;
 
@@ -108,13 +132,12 @@ static uint16_t udp_datahandler(FAR struct net_driver_s *dev,
       FAR struct udp_hdr_s *udp   = UDPIPv6BUF;
       FAR struct ipv6_hdr_s *ipv6 = IPv6BUF;
 
-      src_addr6.sin6_family = AF_INET6;
-      src_addr6.sin6_port   = udp->srcport;
+      src_addr.sa_family = AF_INET6;
+      src_addr.sa_port   = udp->srcport;
 
-      net_ipv6addr_copy(src_addr6.sin6_addr.s6_addr, ipv6->srcipaddr);
+      net_ipv6addr_copy(src_addr.sa_addr.in6, ipv6->srcipaddr);
 
-      src_addr_size = sizeof(src_addr6);
-      src_addr = &src_addr6;
+      src_addr_size = UDP_SRCADDR_LEN(in6);
     }
 #endif /* CONFIG_NET_IPv6 */
 
@@ -136,14 +159,13 @@ static uint16_t udp_datahandler(FAR struct net_driver_s *dev,
 
           /* Encode the IPv4 address as an IPv4-mapped IPv6 address */
 
-          src_addr6.sin6_family = AF_INET6;
-          src_addr6.sin6_port = udp->srcport;
+          src_addr.sa_family = AF_INET6;
+          src_addr.sa_port   = udp->srcport;
 
           ipv4addr = net_ip4addr_conv32(ipv4->srcipaddr);
-          ip6_map_ipv4addr(ipv4addr, src_addr6.sin6_addr.s6_addr16);
+          ip6_map_ipv4addr(ipv4addr, src_addr.sa_addr.in6);
 
-          src_addr_size = sizeof(src_addr6);
-          src_addr = &src_addr6;
+          src_addr_size = UDP_SRCADDR_LEN(in6);
         }
       else
 #endif
@@ -151,15 +173,13 @@ static uint16_t udp_datahandler(FAR struct net_driver_s *dev,
           FAR struct udp_hdr_s *udp   = UDPIPv4BUF;
           FAR struct ipv4_hdr_s *ipv4 = IPv4BUF;
 
-          src_addr4.sin_family = AF_INET;
-          src_addr4.sin_port   = udp->srcport;
+          src_addr.sa_family = AF_INET;
+          src_addr.sa_port   = udp->srcport;
 
-          net_ipv4addr_copy(src_addr4.sin_addr.s_addr,
+          net_ipv4addr_copy(src_addr.sa_addr.in4,
                             net_ip4addr_conv32(ipv4->srcipaddr));
-          memset(src_addr4.sin_zero, 0, sizeof(src_addr4.sin_zero));
 
-          src_addr_size = sizeof(src_addr4);
-          src_addr = &src_addr4;
+          src_addr_size = UDP_SRCADDR_LEN(in4);
         }
     }
 #endif /* CONFIG_NET_IPv4 */
@@ -178,7 +198,8 @@ static uint16_t udp_datahandler(FAR struct net_driver_s *dev,
 
   offset = (dev->d_appdata - iob->io_data) - iob->io_offset;
   offset -= src_addr_size;
-  ret = iob_trycopyin(iob, src_addr, src_addr_size, offset, true);
+  ret = iob_trycopyin(iob, (FAR const uint8_t *)&src_addr, src_addr_size,
+                      offset, true);
   if (ret < 0)
     {
       goto errout;

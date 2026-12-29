@@ -235,6 +235,11 @@ struct xcpt_syscall_s
   uint32_t r2;          /* Saved R2 across syscall dispatch */
   uint32_t r3;          /* Saved R3 across syscall dispatch */
   uint32_t r12;         /* Saved R12 (ip) across syscall dispatch */
+#ifdef CONFIG_SCHED_BACKTRACE
+  uint32_t fp;          /* Saved FP for syscall backtrace */
+  uint32_t sp;          /* Saved SP for syscall backtrace */
+  uint32_t lr;          /* Saved LR for syscall backtrace */
+#endif
 };
 #endif
 
@@ -507,6 +512,14 @@ static inline_function uintptr_t up_getusrsp(void *regs)
   uint32_t *ptr = (uint32_t *)regs;
   return ptr[REG_SP];
 }
+
+/* Return the interrupted PC.  arm_a_r has no separate hardware exception
+ * frame to recover from, so when regs is NULL fall back to the saved
+ * context of the running task.
+ */
+
+#define up_getusrpc(regs) \
+    (((uint32_t *)((regs) ? (regs) : running_regs()))[REG_PC])
 
 /* Keep the IRQ flag in per-CPU memory.  TPIDRPRW stores the task pointer
  * and TPIDRURW stores the TLS base on ARMv7-A/R and later.  Earlier cores

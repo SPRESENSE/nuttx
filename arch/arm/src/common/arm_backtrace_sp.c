@@ -121,6 +121,9 @@ static int backtrace_branch(unsigned long top, unsigned long sp,
   unsigned long addr;
   uint16_t ins16;
   int i;
+  irqstate_t flags;
+
+  flags = enter_critical_section();
 
   for (i = 0; i < size && sp < top; sp += sizeof(unsigned long))
     {
@@ -170,6 +173,8 @@ static int backtrace_branch(unsigned long top, unsigned long sp,
             }
         }
     }
+
+  leave_critical_section(flags);
 
   return i;
 }
@@ -268,6 +273,7 @@ int up_backtrace(struct tcb_s *tcb,
 
       if (up_interrupt_context())
         {
+          unsigned long usp = up_getusrsp(running_regs());
 #if CONFIG_ARCH_INTERRUPTSTACK > 7
           unsigned long top = up_get_intstackbase(this_cpu()) +
                               INTSTACK_SIZE;
@@ -276,12 +282,12 @@ int up_backtrace(struct tcb_s *tcb,
                               rtcb->adj_stack_size;
 #endif
           ret = backtrace_branch(top, sp, buffer, size, &skip);
-          if (ret < size)
+          if (ret < size && usp != 0)
             {
               ret += backtrace_branch((unsigned long)
                                       rtcb->stack_base_ptr +
                                       rtcb->adj_stack_size,
-                                      ((uint32_t *)running_regs())[REG_SP],
+                                      usp,
                                       &buffer[ret],
                                       size - ret, &skip);
             }
@@ -296,14 +302,21 @@ int up_backtrace(struct tcb_s *tcb,
     }
   else
     {
-      ret = 0;
+      uint32_t *regs = (uint32_t *)tcb->xcp.regs;
 
-      if (tcb->xcp.regs[REG_PC] && skip-- <= 0)
+      if (regs == NULL)
         {
-          buffer[ret++] = (void *)tcb->xcp.regs[REG_PC];
+          return 0;
         }
 
-      sp = tcb->xcp.regs[REG_SP];
+      ret = 0;
+
+      if (regs[REG_PC] && skip-- <= 0)
+        {
+          buffer[ret++] = (void *)regs[REG_PC];
+        }
+
+      sp = regs[REG_SP];
       ret += backtrace_branch((unsigned long)
                               tcb->stack_base_ptr +
                               tcb->adj_stack_size, sp,

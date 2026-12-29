@@ -117,6 +117,13 @@ if(CONFIG_STM32_SPI
   list(APPEND SRCS stm32_spi_v1v2.c)
 endif()
 
+if(CONFIG_STM32_PWM
+   AND (CONFIG_STM32_HAVE_IP_TIMERS_V1
+        OR CONFIG_STM32_HAVE_IP_TIMERS_V2
+        OR CONFIG_STM32_HAVE_IP_TIMERS_V3))
+  list(APPEND SRCS stm32_pwm.c)
+endif()
+
 if(CONFIG_STM32_SPI_SLAVE)
   list(APPEND SRCS stm32_spi_v3_slave.c)
 endif()
@@ -406,10 +413,6 @@ if(CONFIG_STM32_COMMON_LEGACY)
 
   if(CONFIG_STM32_LTDC AND CONFIG_STM32_HAVE_IP_LTDC_V1)
     list(APPEND SRCS stm32_ltdc_v1v2.c)
-  endif()
-
-  if(CONFIG_STM32_PWM)
-    list(APPEND SRCS stm32_pwm_m3m4_v1v2v3.c)
   endif()
 
   if(CONFIG_STM32_CAP)

@@ -248,6 +248,11 @@ struct xcpt_syscall_s
   uint32_t r2;          /* Saved R2 across syscall dispatch */
   uint32_t r3;          /* Saved R3 across syscall dispatch */
   uint32_t r12;         /* Saved R12 (ip) across syscall dispatch */
+#ifdef CONFIG_SCHED_BACKTRACE
+  uint32_t fp;          /* Saved FP for syscall backtrace */
+  uint32_t sp;          /* Saved SP for syscall backtrace */
+  uint32_t lr;          /* Saved LR for syscall backtrace */
+#endif
 };
 #endif
 
@@ -630,9 +635,28 @@ static __nx_always_inline_function uint32_t up_getsp(void)
 
 static __nx_always_inline_function uintptr_t up_getusrsp(void *regs)
 {
-  uint32_t *ptr = (uint32_t *)regs;
-  return ptr[REG_SP];
+  if (regs == NULL)
+    {
+      return getpsp();
+    }
+  else
+    {
+      uint32_t *ptr = (uint32_t *)regs;
+      return ptr[REG_SP];
+    }
 }
+
+/* Return the interrupted PC.  When regs is NULL (e.g. a peripheral IRQ
+ * dispatched via exception_direct() that never software-saved the
+ * context), fall back to the hardware-stacked exception frame at PSP.
+ * PSP points to the auto-saved area, which maps to &regs[SW_XCPT_REGS],
+ * so REG_PC is offset by -SW_XCPT_REGS to index into it.
+ */
+
+#define up_getusrpc(regs) \
+  ((regs) != NULL ? \
+   ((uint32_t *)(regs))[REG_PC] : \
+   ((uint32_t *)getpsp())[REG_PC - SW_XCPT_REGS])
 
 static __nx_always_inline_function bool up_interrupt_context(void)
 {

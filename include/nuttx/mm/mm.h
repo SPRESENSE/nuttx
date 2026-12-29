@@ -200,6 +200,13 @@ unsigned int mm_heap_ref(FAR struct mm_heap_s *heap, int delta);
 #  else
 #    define MM_INTERNAL_HEAP(heap) ((heap) == USR_HEAP || (heap) == g_kmmheap)
 #  endif
+#elif defined(CONFIG_MM_TASK_HEAP) && defined(CONFIG_BUILD_FLAT)
+/* USR_HEAP can be the heap of a task, which is freed when the task ends.
+ * The kernel uses the system heap.
+ */
+
+#  define KNR_HEAP g_mmheap
+#  define MM_INTERNAL_HEAP(heap) ((heap) == USR_HEAP || (heap) == KNR_HEAP)
 #else
 #  define KNR_HEAP USR_HEAP
 #  if defined(CONFIG_ARCH_ADDRENV) && defined(CONFIG_BUILD_KERNEL)
@@ -271,6 +278,7 @@ struct mm_heap_config_s
 struct mm_pool_config_s
 {
   FAR const size_t *poolsize;
+  FAR const size_t *poolcount;
   size_t            npools;
   size_t            throttle;
   size_t            threshold;

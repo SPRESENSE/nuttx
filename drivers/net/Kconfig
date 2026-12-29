@@ -966,4 +966,50 @@ config NET_PHY_MICROCHIP_KSZ9131
 
 endif # NET_PHYLIB
 
+config GDBSTUB_NETDEV
+	bool "GDBSTUB to netdev"
+	depends on LIBC_GDBSTUB && NETDEVICES && NET_NETPOLL && MM_IOB
+	depends on NET_UDP || NET_CAN
+	default n
+	---help---
+		Use the netdev as a GDBSTUB device
+
+if GDBSTUB_NETDEV
+
+config GDBSTUB_NETDEV_INTF
+	string "GDBSTUB netdev interface"
+	default "eth0" if NET_UDP
+	default "can0" if NET_CAN
+	---help---
+		Network interface used for netdev GDBSTUB.
+		Comma-separated list for multiple interfaces, e.g. "eth0.65,eth0.47".
+		For Ethernet: UDP transport is used.
+		For CAN: ISO-TP transport is used automatically.
+
+config GDBSTUB_NETDEV_PORT
+	int "GDBSTUB netdev port / CAN TX ID"
+	default 31337 if NET_UDP
+	default 1888 if NET_CAN
+	---help---
+		For UDP: UDP port for GDBSTUB.
+		For CAN ISO-TP: TX CAN ID used by NuttX to send GDB replies.
+		The RX CAN ID is GDBSTUB_NETDEV_PORT + 1.
+
+config GDBSTUB_NETDEV_PANIC_TIMEOUT
+	int "GDBSTUB netdev panic timeout"
+	default 10
+	---help---
+		Timeout in seconds to wait for GDB connection during panic.
+		Negative value: wait indefinitely for debugger.
+		Zero: disable panic gdbstub (no notifier registered).
+		Positive value: wait specified seconds, then continue panic flow.
+
+config GDBSTUB_NETDEV_WAIT_CONNECT
+	bool "GDBSTUB netdev wait for connection"
+	default n
+	---help---
+		Wait for gdbstub to connect before continuing boot.
+
+endif
+
 endif # NETDEVICES

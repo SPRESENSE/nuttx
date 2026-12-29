@@ -132,9 +132,96 @@
  * Public Types
  ****************************************************************************/
 
+#ifndef __ASSEMBLY__
+#ifdef CONFIG_ARCH_ADDRENV
+/* The task group resources are retained in a single structure, task_group_s
+ * that is defined in the header file nuttx/include/nuttx/sched.h. The type
+ * arch_addrenv_t must be defined by platform specific logic in
+ * nuttx/arch/<architecture>/include/arch.h.
+ *
+ * These tables would hold the physical address of the level 2 page tables.
+ * All would be initially NULL and would not be backed up with physical
+ * memory until mappings in the level 2 page table are required.
+ */
+
+#ifdef CONFIG_ARCH_USE_MPU
+struct arch_addrenv_s
+{
+  uintptr_t text;
+  size_t    textsize;
+  uintptr_t data;
+  size_t    datasize;
+  uintptr_t heap;
+  size_t    heapsize;
+};
+#endif
+
+typedef struct arch_addrenv_s arch_addrenv_t;
+#endif
+#endif /* __ASSEMBLY__ */
+
 /****************************************************************************
  * Public Function Prototypes
  ****************************************************************************/
+
+#ifndef __ASSEMBLY__
+#if defined(CONFIG_BUILD_FLAT) && defined(CONFIG_ARCH_ADDRENV)
+
+/****************************************************************************
+ * Name: up_addrenv_enter_kernel
+ *
+ * Description:
+ *   Enter kernel address environment.
+ *
+ ****************************************************************************/
+
+#define up_addrenv_enter_kernel() \
+do \
+  { \
+    irqstate_t _flags = up_irq_save(); \
+    mpu_control(false); \
+    mpu_set_active_set(MPU_KSET); \
+    mpu_control(true); \
+    up_irq_restore(_flags); \
+  } \
+while (0)
+
+/****************************************************************************
+ * Name: up_addrenv_leave_kernel
+ *
+ * Description:
+ *   Leave kernel address environment.
+ *
+ ****************************************************************************/
+
+#define up_addrenv_leave_kernel() \
+do \
+  { \
+    irqstate_t _flags = up_irq_save(); \
+    struct tcb_s *tcb_ = nxsched_self(); \
+    if (tcb_ && tcb_->addrenv_own != NULL && \
+        tcb_->addrenv_own->addrenv.data) \
+      { \
+        mpu_control(false); \
+        mpu_set_active_set(MPU_APP_SET); \
+        mpu_control(true); \
+      } \
+    up_irq_restore(_flags); \
+  } \
+while (0)
+
+#endif
+
+/****************************************************************************
+ * Included Files
+ ****************************************************************************/
+
+/* Add mpu.h later to avoid circular dependency of percpu */
+
+#include <arch/irq.h>
+#include <arch/mpu.h>
+
+#endif /* __ASSEMBLY__ */
 
 #ifdef __cplusplus
 extern "C"

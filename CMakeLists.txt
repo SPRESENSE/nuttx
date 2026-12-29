@@ -72,9 +72,20 @@ endif()
 
 set(CMAKE_CXX_EXTENSIONS OFF)
 list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
+if(CUSTOM_MODULE_PATH AND EXISTS
+                          ${CUSTOM_MODULE_PATH}/nuttx_custom_module.cmake)
+  set(NUTTX_HAVE_CUSTOM_CMAKE_MODULE ON)
+  list(APPEND CMAKE_MODULE_PATH ${CUSTOM_MODULE_PATH})
+endif()
+
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_USER_MAKE_RULES_OVERRIDE
     ${CMAKE_CURRENT_SOURCE_DIR}/cmake/nuttx_overrides.cmake)
+
+# default install path is from the original Makefile staging.
+set(CMAKE_INSTALL_PREFIX
+    ${CMAKE_BINARY_DIR}/staging
+    CACHE PATH "Global install prefix" FORCE)
 
 # Setup build type (Debug Release RelWithDebInfo MinSizeRel Coverage). Default
 # to minimum size release
@@ -455,6 +466,11 @@ include(nuttx_export_header)
 include(nuttx_remove_compile_options)
 include(nuttx_source_file_properties)
 include(menuconfig)
+
+# Add an externally provided NuttX CMake module.
+if(NUTTX_HAVE_CUSTOM_CMAKE_MODULE)
+  include(nuttx_custom_module)
+endif()
 
 include(ExternalProject)
 include(FetchContent)

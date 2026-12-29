@@ -35,6 +35,7 @@
 #include <syscall.h>
 
 #include <arch/irq.h>
+#include <nuttx/addrenv.h>
 #include <nuttx/macro.h>
 #include <nuttx/sched.h>
 #include <nuttx/userspace.h>
@@ -101,6 +102,9 @@ int arm_svcall(int irq, void *context, void *arg)
 
 #ifdef CONFIG_DEBUG_SYSCALL_INFO
           regs = tcb->xcp.regs;
+#endif
+#ifdef CONFIG_ARCH_ADDRENV
+          addrenv_switch(tcb);
 #endif
         }
         break;
@@ -357,6 +361,12 @@ int arm_svcall(int irq, void *context, void *arg)
           rtcb->xcp.syscall[index].r2         = regs[REG_R2];
           rtcb->xcp.syscall[index].r3         = regs[REG_R3];
           rtcb->xcp.syscall[index].r12        = regs[REG_R12];
+
+#ifdef CONFIG_SCHED_BACKTRACE
+          rtcb->xcp.syscall[index].fp        = regs[REG_FP];
+          rtcb->xcp.syscall[index].sp        = regs[REG_SP];
+          rtcb->xcp.syscall[index].lr        = regs[REG_LR];
+#endif
 
           rtcb->xcp.nsyscalls  = index + 1;
 
