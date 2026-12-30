@@ -741,9 +741,9 @@ static inline int note_isenabled_dump(FAR struct note_driver_s *driver,
                                       uint8_t tag, uint8_t level, int type)
 {
 #  ifdef CONFIG_SYSLOG_TO_SCHED_NOTE
-  if (tag == NOTE_TAG_LOG)
+  if (tag == NXTAG_LOG)
     {
-      /* For NOTE_TAG_LOG, use the syslog level mask */
+      /* For NXTAG_LOG, use the syslog level mask */
 
       return (g_syslog_mask & LOG_MASK(level)) != 0;
     }
@@ -1222,6 +1222,9 @@ void sched_note_suspend(FAR struct tcb_s *tcb)
 {
   struct note_suspend_s note;
   FAR struct note_driver_s **driver;
+#if CONFIG_SCHED_INSTRUMENTATION_SWITCH_BACKTRACE > 0
+  int n;
+#endif
   bool formatted = false;
 
   note_drivers_initialize();
@@ -1247,9 +1250,21 @@ void sched_note_suspend(FAR struct tcb_s *tcb)
       if (!formatted)
         {
           formatted = true;
-          note_common(tcb, &note.nsu_cmn, sizeof(struct note_suspend_s),
-                      NOTE_SUSPEND);
+          note_common(tcb, &note.nsu_cmn,
+                      sizeof(struct note_suspend_s), NOTE_SUSPEND);
           note.nsu_state = tcb->task_state;
+#if CONFIG_SCHED_INSTRUMENTATION_SWITCH_BACKTRACE > 0
+          n = sched_backtrace(tcb->pid,
+                (FAR void **)note.nsu_backtrace,
+                CONFIG_SCHED_INSTRUMENTATION_SWITCH_BACKTRACE,
+                2);
+          if (n < CONFIG_SCHED_INSTRUMENTATION_SWITCH_BACKTRACE)
+            {
+              memset(&note.nsu_backtrace[n], 0,
+                (CONFIG_SCHED_INSTRUMENTATION_SWITCH_BACKTRACE
+                 - n) * sizeof(uintptr_t));
+            }
+#endif
         }
 
       /* Add the note to circular buffer */
@@ -1699,9 +1714,12 @@ void sched_note_irqhandler(int irq, FAR void *handler, bool enter)
           note.nih_handler = (uintptr_t)handler;
         }
 
-      /* Add the note to circular buffer */
+      /* Add the note to circular buffer.
+       * Use noswitches=true because IRQ handler instrumentation must not
+       * trigger context switches (e.g. via poll_notify -> nxsem_post).
+       */
 
-      note_add(*driver, &note, note.nih_cmn.nc_length, false);
+      note_add(*driver, &note, note.nih_cmn.nc_length, true);
     }
 }
 

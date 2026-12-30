@@ -48,6 +48,13 @@
 
 #ifdef CONFIG_MM_UMM_CUSTOMIZE_MANAGER
 
+/* Keep the NuttX allocator symbols hidden so host code in sim_hostmemory.c
+ * resolves free/realloc/malloc_size to the host C library on macOS, where
+ * the Linux objcopy rename step is not used.
+ */
+
+#pragma GCC visibility push(hidden)
+
 /****************************************************************************
  * Pre-processor Definitions
  ****************************************************************************/
@@ -446,7 +453,7 @@ static void *reallocate(FAR struct mm_heap_s *heap, void *oldmem,
 
       if (new_alloc_addr == NULL)
         {
-          mm_trace_diag(DIAG_MM_ALLOC_FAIL, "Size:%zu", size);
+          mm_trace_event(LOG_EMERG, DIAG_MM_ALLOC_FAIL, "Size:%zu", size);
           return NULL;
         }
 
@@ -486,7 +493,7 @@ static void *reallocate(FAR struct mm_heap_s *heap, void *oldmem,
   new_alloc_addr = host_realloc(old_alloc_addr, aligned_size);
   if (new_alloc_addr == NULL)
     {
-      mm_trace_diag(DIAG_MM_ALLOC_FAIL, "Size:%zu", size);
+      mm_trace_event(LOG_EMERG, DIAG_MM_ALLOC_FAIL, "Size:%zu", size);
       update_stats(heap, oldmem, old_size, true);
       return NULL;
     }
@@ -954,6 +961,8 @@ int mm_heap_is_forbid(FAR struct mm_heap_s *heap)
   return atomic_read(&heap->forbid);
 }
 #endif
+
+#pragma GCC visibility pop
 
 #else /* CONFIG_MM_UMM_CUSTOMIZE_MANAGER */
 

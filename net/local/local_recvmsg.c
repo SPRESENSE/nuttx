@@ -76,6 +76,12 @@ static int psock_fifo_read(FAR struct socket *psock, FAR void *buf,
 
       ret = file_ioctl(&conn->lc_infile, PIPEIOC_PEEK,
                        (unsigned long)((uintptr_t)&peek));
+      if (ret >= 0)
+        {
+          /* There can be less than what the caller wants */
+
+          *readlen = ret;
+        }
     }
   else
     {
@@ -273,25 +279,28 @@ psock_stream_recvfrom(FAR struct socket *psock, FAR struct msghdr *msg,
       goto errout_with_lock;
     }
 
-  /* If it is non-blocking mode, the data in fifo is 0 and
-   * returns directly
+  /* The FIFO can be in blocking mode, so look for data before the read.
+   * Without data, this is -EAGAIN, or 0 if the peer sends nothing more.
    */
 
   if (flags & MSG_DONTWAIT)
     {
-      int data_len = 0;
+      uint8_t byte;
+      struct pipe_peek_s peek =
+        {
+          &byte,
+          0,
+          sizeof(byte)
+        };
 
-      ret = file_ioctl(&conn->lc_infile, FIONREAD, &data_len);
-      if (ret < 0)
+      ret = file_ioctl(&conn->lc_infile, PIPEIOC_PEEK,
+                       (unsigned long)((uintptr_t)&peek));
+      if (ret <= 0)
         {
           goto errout_with_lock;
         }
 
-      if (data_len == 0)
-        {
-          ret = -EAGAIN;
-          goto errout_with_lock;
-        }
+      ret = OK;
     }
 
   /* Read into user iovec buffers */

@@ -149,9 +149,9 @@ static int my_init(gspi_dev_t  *gspi)
   uint32_t              divisor;
   irqstate_t            flags;
   rp2040_pio_sm_config  config =
-    {
-      0
-    };
+  {
+    0
+  };
 
   /* Make sure the cyw43439 chip is deselected, and off.
    * so we know it is reset
@@ -186,7 +186,10 @@ static int my_init(gspi_dev_t  *gspi)
 
       /* If we did not get one try the next pio block, if any. */
 
-      if (rp_io->pio_sm < 0) continue;
+      if (rp_io->pio_sm < 0)
+        {
+          continue;
+        }
 
       /* See if we have space in this block to load our program. */
 
@@ -319,7 +322,10 @@ static int my_interrupt_enable(gspi_dev_t  *gspi,
 
   if (enable)
     {
-      if (--disable_count <= 0) rp2040_gpio_enable_irq(rp_io->gpio_intr);
+      if (--disable_count <= 0)
+        {
+          rp2040_gpio_enable_irq(rp_io->gpio_intr);
+        }
     }
   else
     {
@@ -342,7 +348,13 @@ static int my_deinit(gspi_dev_t *gspi)
 {
   rp2040_gspi_t *rp_io = (rp2040_gspi_t *)(gspi->io_dev);
 
-  rp2040_gpio_irq_attach(rp_io->gpio_data,
+  /* The interrupt is active while its line is high, and the line is not
+   * driven anymore when the chip is off.  Disable it while the handler is
+   * still there: without a handler, nothing would ever end the interrupt.
+   */
+
+  rp2040_gpio_disable_irq(rp_io->gpio_intr);
+  rp2040_gpio_irq_attach(rp_io->gpio_intr,
                          RP2040_GPIO_INTR_EDGE_LOW,
                          NULL,
                          NULL);

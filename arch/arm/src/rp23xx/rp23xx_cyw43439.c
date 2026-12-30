@@ -150,9 +150,9 @@ static int my_init(gspi_dev_t  *gspi)
   irqstate_t            flags;
   int                   pio_sm;
   rp23xx_pio_sm_config  config =
-    {
-      0
-    };
+  {
+    0
+  };
 
   /* Make sure the cyw43439 chip is deselected, and off.
    * so we know it is reset
@@ -187,7 +187,10 @@ static int my_init(gspi_dev_t  *gspi)
 
       /* If we did not get one try the next pio block, if any. */
 
-      if (pio_sm < 0) continue;
+      if (pio_sm < 0)
+        {
+          continue;
+        }
 
       rp_io->pio_sm = pio_sm;
 
@@ -333,7 +336,10 @@ static int my_interrupt_enable(gspi_dev_t  *gspi,
 
   if (enable)
     {
-      if (--disable_count <= 0) rp23xx_gpio_enable_irq(rp_io->gpio_intr);
+      if (--disable_count <= 0)
+        {
+          rp23xx_gpio_enable_irq(rp_io->gpio_intr);
+        }
     }
   else
     {
@@ -356,7 +362,13 @@ static int my_deinit(gspi_dev_t *gspi)
 {
   rp23xx_gspi_t *rp_io = (rp23xx_gspi_t *)(gspi->io_dev);
 
-  rp23xx_gpio_irq_attach(rp_io->gpio_data,
+  /* The interrupt is active while its line is high, and the line is not
+   * driven anymore when the chip is off.  Disable it while the handler is
+   * still there: without a handler, nothing would ever end the interrupt.
+   */
+
+  rp23xx_gpio_disable_irq(rp_io->gpio_intr);
+  rp23xx_gpio_irq_attach(rp_io->gpio_intr,
                          RP23XX_GPIO_INTR_EDGE_LOW,
                          NULL,
                          NULL);

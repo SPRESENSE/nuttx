@@ -215,7 +215,7 @@ int nxsig_clockwait(int clockid, int flags,
     }
 
   if (rqtp && (!clock_timespec_validate(rqtp) ||
-               rqtp->tv_sec >= TICK2SEC(WDOG_MAX_DELAY)))
+               !clock_delay_validate(rqtp)))
     {
       ret = -EINVAL;
     }
@@ -345,7 +345,12 @@ int nxsig_clockwait(int clockid, int flags,
 
           if ((flags & TIMER_ABSTIME) == 0)
             {
-              expect = tcb_timer_start(rtcb, clock_time2nsec(rqtp),
+              /* One tick is added so the wait is at least as long as
+               * requested
+               */
+
+              expect = tcb_timer_start(rtcb,
+                                       clock_time2nsec(rqtp) + NSEC_PER_TICK,
                                        nxsig_timeout);
             }
           else
