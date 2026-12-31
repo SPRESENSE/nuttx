@@ -195,6 +195,7 @@ SECTIONS
 
     *(.iram1)
     *(.iram1.*)
+    *(.ramfunc .ramfunc.*)
 
     *libcoexist.a:(.coexiram .coexiram.*)
 
@@ -342,6 +343,10 @@ SECTIONS
     EXCLUDE_FILE(*libpython3.13.a) *(.data.*)
     EXCLUDE_FILE(*libpython3.13.a) *(.gnu.linkonce.d.*)
     *(.data1)
+#ifdef CONFIG_PXSD_P4_NATIVE
+    /* Place initialized SDMMC DMA storage in internal SRAM. */
+    *(.dram0.data .dram0.data.*)
+#endif
     __global_pointer$ = . + 0x800;
     *(.sdata)
     *(.sdata.*)

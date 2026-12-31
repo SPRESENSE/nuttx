@@ -85,6 +85,8 @@ extern "C"
 #define kumm_delayfree(p)        umm_delayfree(p)
 #define kumm_delayfreecb(p,cb)   umm_delayfreecb(p,cb)
 #define kumm_mallinfo()          mallinfo()
+#define kumm_memdump(p)          umm_memdump(p)
+#define kumm_heapmember(p)       umm_heapmember(p)
 
 /* This family of allocators is used to manage kernel protected memory */
 
@@ -119,20 +121,20 @@ extern "C"
  */
 
 #  define kmm_initialize(h,s)    /* Initialization done by kumm_initialize */
-#  define kmm_addregion(h,s)     umm_addregion(h,s)
+#  define kmm_addregion(h,s)     kumm_addregion(h,s)
 
-#  define kmm_calloc(n,s)        calloc(n,s)
-#  define kmm_malloc(s)          malloc(s)
-#  define kmm_malloc_size(p)     malloc_size(p)
-#  define kmm_zalloc(s)          zalloc(s)
-#  define kmm_realloc(p,s)       realloc(p,s)
-#  define kmm_memalign(a,s)      memalign(a,s)
-#  define kmm_free(p)            free(p)
+#  define kmm_calloc(n,s)        kumm_calloc(n,s)
+#  define kmm_malloc(s)          kumm_malloc(s)
+#  define kmm_malloc_size(p)     kumm_malloc_size(p)
+#  define kmm_zalloc(s)          kumm_zalloc(s)
+#  define kmm_realloc(p,s)       kumm_realloc(p,s)
+#  define kmm_memalign(a,s)      kumm_memalign(a,s)
+#  define kmm_free(p)            kumm_free(p)
 #  define kmm_delayfree(p)       kumm_delayfree(p)
 #  define kmm_delayfreecb(p,cb)  kumm_delayfreecb(p,cb)
-#  define kmm_mallinfo()         mallinfo()
-#  define kmm_heapmember(p)      umm_heapmember(p)
-#  define kmm_memdump(p)         umm_memdump(p)
+#  define kmm_mallinfo()         kumm_mallinfo()
+#  define kmm_heapmember(p)      kumm_heapmember(p)
+#  define kmm_memdump(p)         kumm_memdump(p)
 
 #else
 /* Otherwise, the kernel-space allocators are declared in

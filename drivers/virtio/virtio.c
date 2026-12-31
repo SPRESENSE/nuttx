@@ -39,6 +39,7 @@
 #include <nuttx/virtio/virtio-ping.h>
 
 #include "virtio-blk.h"
+#include "virtio-can.h"
 #include "virtio-crypto.h"
 #include "virtio-gpio.h"
 #include "virtio-gpu.h"
@@ -49,6 +50,7 @@
 #include "virtio-rng.h"
 #include "virtio-rpmb.h"
 #include "virtio-rpmsg.h"
+#include "virtio-rtc.h"
 #include "virtio-serial.h"
 #include "virtio-snd.h"
 #include "virtio-spi.h"
@@ -305,6 +307,14 @@ void virtio_register_drivers(void)
     }
 #endif
 
+#ifdef CONFIG_DRIVERS_VIRTIO_CAN
+  ret = virtio_register_can_driver();
+  if (ret < 0)
+    {
+      vrterr("virtio_register_can_driver failed, ret=%d\n", ret);
+    }
+#endif
+
 #ifdef CONFIG_DRIVERS_VIRTIO_GPIO
   ret = virtio_register_gpio_driver();
   if (ret < 0)
@@ -358,6 +368,14 @@ void virtio_register_drivers(void)
   if (ret < 0)
     {
       vrterr("virtio_register_rng_driver failed, ret=%d\n", ret);
+    }
+#endif
+
+#ifdef CONFIG_DRIVERS_VIRTIO_RTC
+  ret = virtio_register_rtc_driver();
+  if (ret < 0)
+    {
+      vrterr("virtio_register_rtc_driver failed, ret=%d\n", ret);
     }
 #endif
 

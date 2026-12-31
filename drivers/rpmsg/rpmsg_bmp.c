@@ -333,37 +333,6 @@ rpmsg_bmp_wait_pool(FAR struct rpmsg_bmp_link_s *priv)
 }
 
 /****************************************************************************
- * Name: rpmsg_bmp_wait_peer
- *
- * Description:
- *   Wait until the peer's link towards this CPU is registered.  Cannot
- *   deadlock between two live CPUs: both mark themselves ready before
- *   waiting.  A peer that never starts keeps this worker here until this
- *   CPU tears the channel down.
- *
- * Returned Value:
- *   true once the peer is registered; false on teardown
- *
- ****************************************************************************/
-
-static inline_function bool
-rpmsg_bmp_wait_peer(FAR struct rpmsg_bmp_link_s *priv)
-{
-  while ((atomic_read_acquire(&RPMSG_BMP_RPOOL(priv)->peers) &
-          RPMSG_BMP_LBIT(priv)) == 0)
-    {
-      if (atomic_read_acquire(&RPMSG_BMP_POOL(priv->dev)->ready) == 0)
-        {
-          return false;
-        }
-
-      nxsig_usleep(USEC_PER_MSEC);
-    }
-
-  return true;
-}
-
-/****************************************************************************
  * Name: rpmsg_bmp_ns_callback
  ****************************************************************************/
 
@@ -728,6 +697,8 @@ static void rpmsg_bmp_dump(FAR struct rpmsg_s *rpmsg, bool verbose)
     container_of(rpmsg, struct rpmsg_bmp_link_s, rpmsg);
   FAR struct rpmsg_bmp_pool_s *lpool = RPMSG_BMP_POOL(priv->dev);
   FAR struct rpmsg_bmp_pool_s *rpool = RPMSG_BMP_RPOOL(priv);
+  int lsig = atomic_read_acquire(&lpool->ready);
+  int rsig = atomic_read_acquire(&rpool->ready);
 
   _emerg("rpmsg_bmp link %s <-> %s:\n",
          priv->rpmsg.local_cpuname, priv->rpmsg.cpuname);
@@ -735,16 +706,29 @@ static void rpmsg_bmp_dump(FAR struct rpmsg_s *rpmsg, bool verbose)
          lpool->buf_size, lpool->buf_num,
          rpmsg_bmp_mpmc_count(&lpool->free_q) == 0,
          mpsc_empty(&lpool->data_q));
-  _emerg("  rpool: size=%"PRIu32" num=%"PRIu32" empty=%d/%d\n",
-         rpool->buf_size, rpool->buf_num,
-         rpmsg_bmp_mpmc_count(&rpool->free_q) == 0,
-         mpsc_empty(&rpool->data_q));
-  _emerg("  rx_suppress=0x%"PRIx32" tx_wait=0x%"PRIx32"\n",
-         (uint32_t)atomic_read(&lpool->rx_suppress),
-         (uint32_t)atomic_read(&rpool->tx_wait));
-  _emerg("  peers=0x%"PRIx32"/0x%"PRIx32"\n",
-         (uint32_t)atomic_read(&lpool->peers),
-         (uint32_t)atomic_read(&rpool->peers));
+
+  if (rsig == 0 || rsig != lsig)
+    {
+      _emerg("  rpool: not ready (0x%"PRIx32"/0x%"PRIx32")\n",
+             (uint32_t)rsig, (uint32_t)lsig);
+      _emerg("  rx_suppress=0x%"PRIx32"\n",
+             (uint32_t)atomic_read(&lpool->rx_suppress));
+      _emerg("  peers=0x%"PRIx32"\n",
+             (uint32_t)atomic_read(&lpool->peers));
+    }
+  else
+    {
+      _emerg("  rpool: size=%"PRIu32" num=%"PRIu32" empty=%d/%d\n",
+             rpool->buf_size, rpool->buf_num,
+             rpmsg_bmp_mpmc_count(&rpool->free_q) == 0,
+             mpsc_empty(&rpool->data_q));
+      _emerg("  rx_suppress=0x%"PRIx32" tx_wait=0x%"PRIx32"\n",
+             (uint32_t)atomic_read(&lpool->rx_suppress),
+             (uint32_t)atomic_read(&rpool->tx_wait));
+      _emerg("  peers=0x%"PRIx32"/0x%"PRIx32"\n",
+             (uint32_t)atomic_read(&lpool->peers),
+             (uint32_t)atomic_read(&rpool->peers));
+    }
 
   if (verbose)
     {
@@ -1074,60 +1058,28 @@ rpmsg_bmp_rdev_init(FAR struct rpmsg_device *rdev)
 
 static void rpmsg_bmp_start_worker(FAR void *arg)
 {
-  static const struct rpmsg_ops_s g_rpmsg_bmp_ops =
-  {
-    rpmsg_bmp_wait,         /* wait */
-    rpmsg_bmp_post,         /* post */
-    NULL,                   /* ioctl */
-    NULL,                   /* panic */
-    rpmsg_bmp_dump,         /* dump */
-    NULL,                   /* get_timestamp */
-    rpmsg_bmp_alloc_buf,    /* alloc_buf */
-    rpmsg_bmp_free_buf,     /* free_buf */
-  };
-
   FAR struct rpmsg_bmp_link_s *priv = arg;
-  char name[64];
-  int ret;
 
   if (!rpmsg_bmp_wait_pool(priv))
     {
       return;
     }
 
-  /* This CPU receives only buffers of its own pool, so that bounds the
-   * buffers in flight on this link and thus its RX work slots.
-   */
-
-  snprintf(name, sizeof(name), "/dev/rpmsg/%s", priv->rpmsg.cpuname);
-  ret = rpmsg_register(name, &priv->rpmsg, &g_rpmsg_bmp_ops,
-                       RPMSG_BMP_POOL(priv->dev)->buf_num);
-  if (ret < 0)
-    {
-      rpmsgerr("rpmsg_register failed for cpu%d->cpu%d: %d\n",
-               RPMSG_BMP_CPU(priv), priv->rcpu, ret);
-      return;
-    }
-
-  /* Mark this link ready only once it can receive: the peer may send as
-   * soon as it sees the bit, and an NS message dropped here is never
-   * retransmitted.
-   */
+  /* The link is registered, so it can receive: let the peer send. */
 
   atomic_or(&RPMSG_BMP_POOL(priv->dev)->peers, RPMSG_BMP_RBIT(priv));
 
-  if (!rpmsg_bmp_wait_peer(priv))
-    {
-      return;
-    }
+  /* It can send as well, whether or not the peer started its own link,
+   * which is what rpmsg_ready() reports; the services may start now.
+   */
 
-  /* Handle messages that arrived before this link started */
+  rpmsg_device_created(&priv->rpmsg);
+
+  /* Handle messages that arrived before the RX irq was attached */
 
   rpmsg_bmp_lock(priv->dev);
   rpmsg_bmp_drain_pool(priv->dev);
   rpmsg_bmp_unlock(priv->dev);
-
-  rpmsg_device_created(&priv->rpmsg);
 }
 
 /****************************************************************************
@@ -1418,7 +1370,24 @@ rpmsg_bmp_link_init(FAR struct rpmsg_bmp_link_s *priv,
                     FAR const struct rpmsg_bmp_config_s *lcfg,
                     FAR const struct rpmsg_bmp_config_s *pcfg)
 {
+  static const struct rpmsg_ops_s g_rpmsg_bmp_ops =
+  {
+    rpmsg_bmp_wait,         /* wait */
+    rpmsg_bmp_post,         /* post */
+    NULL,                   /* ioctl */
+    NULL,                   /* panic */
+#if CONFIG_RPMSG_DUMP_LEVEL > RPMSG_DUMP_DISABLE
+    rpmsg_bmp_dump,         /* dump */
+#else
+    NULL,                   /* dump */
+#endif
+    NULL,                   /* get_timestamp */
+    rpmsg_bmp_alloc_buf,    /* alloc_buf */
+    rpmsg_bmp_free_buf,     /* free_buf */
+  };
+
   FAR const char *name = dev->cfg->name;
+  char path[64];
   int ret;
 
   priv->dev   = dev;
@@ -1453,6 +1422,23 @@ rpmsg_bmp_link_init(FAR struct rpmsg_bmp_link_s *priv,
                lcfg->cpu, priv->rcpu, ret);
       metal_mutex_deinit(&priv->rdev.lock);
       nxsem_destroy(&priv->wait);
+      return ret;
+    }
+
+  /* Before the RX irq is enabled, so no handler can reach a link whose RX
+   * work slots and endpoint mutex are not initialized yet.
+   */
+
+  snprintf(path, sizeof(path), "/dev/rpmsg/%s", priv->rpmsg.cpuname);
+  ret = rpmsg_register(path, &priv->rpmsg, &g_rpmsg_bmp_ops,
+                       RPMSG_BMP_POOL(priv->dev)->buf_num);
+  if (ret < 0)
+    {
+      rpmsgerr("rpmsg_register cpu%d->cpu%d: %d\n",
+               lcfg->cpu, priv->rcpu, ret);
+      rpmsg_deinit_wqueues(&priv->rpmsg);
+      metal_mutex_deinit(&priv->rdev.lock);
+      nxsem_destroy(&priv->wait);
     }
 
   return ret;
@@ -1465,6 +1451,11 @@ rpmsg_bmp_link_init(FAR struct rpmsg_bmp_link_s *priv,
 static inline_function void
 rpmsg_bmp_link_deinit(FAR struct rpmsg_bmp_link_s *priv)
 {
+  char path[64];
+
+  snprintf(path, sizeof(path), "/dev/rpmsg/%s", priv->rpmsg.cpuname);
+  rpmsg_unregister(path, &priv->rpmsg);
+
   metal_mutex_deinit(&priv->rdev.lock);
   rpmsg_deinit_wqueues(&priv->rpmsg);
   nxsem_destroy(&priv->wait);
@@ -1543,6 +1534,15 @@ rpmsg_bmp_dev_init(FAR struct rpmsg_bmp_s *bmp, FAR void *base,
       if (i == cfgid)
         {
           rpmsg_bmp_pool_init(pool, dev->cfg, sig);
+        }
+    }
+
+  /* Links register with the own pool size, so they come last */
+
+  for (i = 0; i < ncfg; i++)
+    {
+      if (i == cfgid || dev->pools[cfgs[i].cpu] == NULL)
+        {
           continue;
         }
 
@@ -1903,7 +1903,6 @@ void rpmsg_bmp_uninitialize(FAR struct rpmsg_bmp_s *bmp)
 {
   FAR struct rpmsg_bmp_dev_s *dev;
   FAR struct rpmsg_bmp_link_s *priv;
-  char name[64];
   int devid;
   int i;
 
@@ -1949,21 +1948,15 @@ void rpmsg_bmp_uninitialize(FAR struct rpmsg_bmp_s *bmp)
 
           /* Withdraw readiness so the peer stops.  The irq is already
            * detached, so drain cannot run on a link about to be freed.
-           * The bit is set only once rpmsg_register() succeeded: without
-           * it there is no device to destroy nor name to unregister.
            */
 
-          if ((atomic_and(&RPMSG_BMP_POOL(dev)->peers,
-                          ~RPMSG_BMP_RBIT(priv)) &
-               RPMSG_BMP_RBIT(priv)) != 0)
-            {
-              rpmsg_cancel_rx_works(&priv->rpmsg,
-                                    RPMSG_BMP_POOL(dev)->buf_num);
-              rpmsg_device_destroy(&priv->rpmsg);
+          atomic_and(&RPMSG_BMP_POOL(dev)->peers, ~RPMSG_BMP_RBIT(priv));
 
-              snprintf(name, sizeof(name), "/dev/rpmsg/%s",
-                       priv->rpmsg.cpuname);
-              rpmsg_unregister(name, &priv->rpmsg);
+          rpmsg_cancel_rx_works(&priv->rpmsg,
+                                RPMSG_BMP_POOL(dev)->buf_num);
+          if (priv->rpmsg.init)
+            {
+              rpmsg_device_destroy(&priv->rpmsg);
             }
         }
 
