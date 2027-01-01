@@ -1473,10 +1473,8 @@ FAR void *nrc7292_register(FAR const char *devpath,
     }
 
   dev->net_dev.d_pktsize  = MAX_PKT_LEN;
-  dev->net_dev.d_llhdrlen = 0;
 
   dev->net_relay_dev.d_pktsize  = MAX_PKT_LEN;
-  dev->net_relay_dev.d_llhdrlen = 0;
 
   return dev;
 
