@@ -183,9 +183,23 @@
 
 #undef offsetof
 
+/* undef __GNUC__ when __TASKING__ is present */
+#if defined(__TASKING__)
+#  undef __GNUC__
+#  undef __GLIBCXX__  // Do not use libstdc++/libsupc++ when tasking present
+#endif
+
 /* GCC-specific definitions *************************************************/
 
 #ifdef __GNUC__
+
+/* In strict C++ mode (-std=c++NN), typeof is not available as a keyword.
+ * Map it to __typeof__ which is a GCC built-in that works in all modes.
+ */
+
+#  if defined(__cplusplus) && defined(__STRICT_ANSI__)
+#    define typeof __typeof__
+#  endif
 
 /* Built-ins */
 #  if __GNUC__ >= 4 && !defined(__ghs__)
@@ -485,7 +499,8 @@
 #  endif
 
 #  if defined(__TRICORE__)
-#    undef code_unreachable
+#    undef nooptimiziation_function
+#    define nooptimiziation_function
 #  endif
 
 /* The nosanitize_undefined attribute informs GCC don't sanitize it */
@@ -624,6 +639,7 @@
 
 #    undef nosanitize_address
 #    define nosanitize_address
+#    undef code_unreachable
 
 #    if defined(__AVR_2_BYTE_PC__) || defined(__AVR_3_BYTE_PC__)
 /* 2-byte 3-byte PC does not support returnaddress */
@@ -832,6 +848,12 @@
 #    define atomic_compare_exchange_8(obj, expected, desired, weak, success, failure) \
        __atomic_compare_exchange_n(obj, expected, desired, weak, success, failure)
 #  endif
+
+/* GCC support expression statement, a compound statement enclosed in
+ * parentheses may appear as an expression in GNU C.
+ */
+
+#  define CONFIG_HAVE_EXPRESSION_STATEMENT 1
 
 /* SDCC-specific definitions ************************************************/
 
@@ -1319,8 +1341,14 @@
 #  define __nx_is_constexpr(x)  (0)
 #  define __nx_compiler_assume(x) __assume(x)
 #  define aligned_data(n)
-#  define locate_code(n)
-#  define locate_data(n)
+
+/* MSVC requires a section to be declared with its attributes before
+ * _declspec(allocate) can be place an object into it
+ */
+
+#  define locate_code(n)    __declspec(code_seg(n))
+#  define locate_data(n)    __pragma(section(n, read, write)) \
+                            __declspec(allocate(n))
 #  define begin_packed_struct __pragma(pack(push, 1))
 #  define end_packed_struct __pragma(pack(pop))
 #  define reentrant_function
@@ -1386,7 +1414,7 @@
 
 /* Memory barrier. */
 
-#  define __nx_memory_barrier()
+#  define __nx_memory_barrier() _ReadWriteBarrier()
 
 /* long double is suppose to be same as double on MSVC. */
 
@@ -1446,6 +1474,10 @@
 #  define __asm__       __asm
 #  define __volatile__  volatile
 
+/* TASKING does not predefine __SIZEOF_SIZE_T__, needed by libc++ bitset */
+
+#  define __SIZEOF_SIZE_T__             4
+
 /* Define these here and allow specific architectures to override as needed */
 
 #  define CONFIG_HAVE_FLOAT             1
@@ -1464,6 +1496,7 @@
 
 #  undef  CONFIG_CPP_HAVE_WARNING
 #  undef  CONFIG_HAVE_WEAKFUNCTIONS
+#  undef  code_unreachable
 #  define weak_alias(name, aliasname)
 #  define weak_data                     __attribute__((weak))
 #  define weak_function                 __attribute__((weak))
@@ -1477,7 +1510,6 @@
 #  define predict_false(x)              (_Pragma("assume_if false") (x) _Pragma("assume_if restore"))
 #  define __nx_is_constexpr(x)          __builtin_constant_p(x)
 #  define __nx_compiler_assume(x)
-#  define code_unreachable()            __builtin_unreachable()
 #  define aligned_data(n)               __attribute__((aligned(n)))
 #  define locate_code(n)                __attribute__((section(n)))
 #  define locate_data(n)                __attribute__((section(n)))
@@ -1532,7 +1564,7 @@
 #  endif
 
 #  define offsetof(a, b) ((size_t)(&(((a *)(0))->b)))
-#  define return_address(x) 0
+#  define return_address(x) __get_return_address()
 
 #  define PRAGMA(x)
 #  define unroll_loop(n)
@@ -1812,14 +1844,500 @@
  * Public Function Prototypes
  ****************************************************************************/
 
-/****************************************************************************
- * Public Function Prototypes
- ****************************************************************************/
-
 #ifdef __cplusplus
 extern "C"
 {
 #endif
+
+#if defined(__TASKING__)
+
+/* TASKING/TriCore intrinsic mappings */
+
+#define CONFIG_HAVE_BUILTIN_CLZ 1
+#define CONFIG_HAVE_BUILTIN_CTZ 1
+#define CONFIG_HAVE_BUILTIN_POPCOUNT 1
+#define CONFIG_HAVE_BUILTIN_POPCOUNTLL 1
+
+#define __builtin_clz(x)             __clz((int)(x))
+#define __builtin_clzl(x)            __clz((int)(x))
+#define __builtin_clzll(x)                                          \
+  ((unsigned long long)(x) >> 32 ?                                  \
+   __clz((int)((unsigned long long)(x) >> 32)) :                    \
+   32 + __clz((int)(unsigned int)(x)))
+
+/* TASKING has __clz but no count trailing zeros, so locate the lowest set
+ * bit instead.  ~x + 1 rather than -x so that the macro does not report
+ * W562 at every call site.
+ *
+ * A macro rather than an inline function because libc++ uses these inside a
+ * constant expression, so the operand is evaluated more than once.
+ */
+
+#define __builtin_ctz(x)                                            \
+  (31 - __clz((int)((unsigned int)(x) & (~(unsigned int)(x) + 1u))))
+#define __builtin_ctzll(x)                                          \
+  ((unsigned int)(x) ? __builtin_ctz((unsigned int)(x))             \
+                     : 32 + __builtin_ctz((unsigned int)            \
+                                          ((unsigned long long)(x) >> 32)))
+
+/* long is 32 bit here, so this is the plain form */
+
+#define __builtin_ctzl(x)             __builtin_ctz(x)
+
+#define __builtin_popcount(x)         __popcntw((unsigned int)(x))
+#define __builtin_popcountl(x)        __popcntw((unsigned int)(x))
+#define __builtin_popcountll(x)                                     \
+  (__popcntw((unsigned int)(x)) +                                   \
+   __popcntw((unsigned int)((unsigned long long)(x) >> 32)))
+
+#define __builtin_labs(x)             __labs(x)
+#define __builtin_fabsf(x)            __fabsf(x)
+#define __builtin_fabs(x)             __fabs(x)
+#define __builtin_parity(x)           __parity(x)
+
+/* Compiler/language utility mappings to NuttX libc or TASKING equivalents */
+
+#ifndef __ASSEMBLY__
+
+extern void up_exit(int status);
+#define __builtin_abort()             up_exit(1)
+
+/* No equivalent exists.  code_unreachable() above already falls back to a
+ * static inline with an endless loop when the compiler offers nothing
+ * better, so reuse it rather than expand to nothing.
+ */
+
+#define __builtin_unreachable()       code_unreachable()
+
+int __builtin_strcmp(const char *s1, const char *s2);
+void *__builtin_memchr(const void *s, int c, unsigned int n);
+unsigned int __builtin_strlen(const char *s);
+int __builtin_memcmp(const void *s1, const void *s2, unsigned int n);
+void *__builtin_memmove(void *dest, void *src, unsigned int n);
+
+#define __builtin_memmove(x, y, z) __builtin_memmove(x, (FAR void*)y, z)
+#define __builtin_memcpy __builtin_memmove
+
+long long llabs(long long x);
+#define __builtin_llabs(x)            llabs(x)
+
+/* isnan carries the width in its name at the call site, so it can be a
+ * macro like the plain math functions below.
+ */
+
+int _isnan(double x);
+#define __builtin_isnan(x)            _isnan(x)
+int _isnanf(float x);
+#define __builtin_isnanf(x)           _isnanf(x)
+int _isnanl(long double x);
+#define __builtin_isnanl(x)           _isnanl(x)
+
+/* The remaining classification builtins carry no width in their name: the
+ * call site selects them by argument type, so they have to be overloads.
+ * Only the libm entry points are declared here; the overloads are in the
+ * extern "C++" block at the end of this file.  These are also what the
+ * compiler's own isinf(), isnormal() and friends resolve to.
+ */
+
+int _isinf(double x);
+int _isinff(float x);
+int _isinfl(long double x);
+int _isfinite(double x);
+int _isfinitef(float x);
+int _isfinitel(long double x);
+int _signbit(double x);
+int _signbitf(float x);
+int _signbitl(long double x);
+int _isnormal(double x);
+int _isnormalf(float x);
+int _isnormall(long double x);
+int _fpclassify(double x);
+int _fpclassifyf(float x);
+int _fpclassifyl(long double x);
+int _isgreater(double x, double y);
+int _isgreaterf(float x, float y);
+int _isgreaterl(long double x, long double y);
+int _isgreaterequal(double x, double y);
+int _isgreaterequalf(float x, float y);
+int _isgreaterequall(long double x, long double y);
+int _isless(double x, double y);
+int _islessf(float x, float y);
+int _islessl(long double x, long double y);
+int _islessequal(double x, double y);
+int _islessequalf(float x, float y);
+int _islessequall(long double x, long double y);
+int _islessgreater(double x, double y);
+int _islessgreaterf(float x, float y);
+int _islessgreaterl(long double x, long double y);
+int _isunordered(double x, double y);
+int _isunorderedf(float x, float y);
+int _isunorderedl(long double x, long double y);
+
+/* Math builtins mapped to TASKING libm.a
+ *
+ * TASKING has none of the GCC __builtin_ math names, and declaring
+ * them would only move the failure to link time: no TASKING library
+ * exports a symbol under a __builtin_ name.  Declare the libm entry
+ * point instead and map the builtin onto it.
+ */
+
+/* Trigonometric */
+
+float acosf(float x);
+#  define __builtin_acosf(x) acosf(x)
+double acos(double x);
+#  define __builtin_acos(x) acos(x)
+long double acosl(long double x);
+#  define __builtin_acosl(x) acosl(x)
+float asinf(float x);
+#  define __builtin_asinf(x) asinf(x)
+double asin(double x);
+#  define __builtin_asin(x) asin(x)
+long double asinl(long double x);
+#  define __builtin_asinl(x) asinl(x)
+float atanf(float x);
+#  define __builtin_atanf(x) atanf(x)
+double atan(double x);
+#  define __builtin_atan(x) atan(x)
+long double atanl(long double x);
+#  define __builtin_atanl(x) atanl(x)
+float atan2f(float y, float x);
+#  define __builtin_atan2f(y, x) atan2f(y, x)
+double atan2(double y, double x);
+#  define __builtin_atan2(y, x) atan2(y, x)
+long double atan2l(long double y, long double x);
+#  define __builtin_atan2l(y, x) atan2l(y, x)
+float cosf(float x);
+#  define __builtin_cosf(x) cosf(x)
+double cos(double x);
+#  define __builtin_cos(x) cos(x)
+long double cosl(long double x);
+#  define __builtin_cosl(x) cosl(x)
+float sinf(float x);
+#  define __builtin_sinf(x) sinf(x)
+double sin(double x);
+#  define __builtin_sin(x) sin(x)
+long double sinl(long double x);
+#  define __builtin_sinl(x) sinl(x)
+float tanf(float x);
+#  define __builtin_tanf(x) tanf(x)
+double tan(double x);
+#  define __builtin_tan(x) tan(x)
+long double tanl(long double x);
+#  define __builtin_tanl(x) tanl(x)
+
+/* Hyperbolic */
+
+float acoshf(float x);
+#  define __builtin_acoshf(x) acoshf(x)
+double acosh(double x);
+#  define __builtin_acosh(x) acosh(x)
+long double acoshl(long double x);
+#  define __builtin_acoshl(x) acoshl(x)
+float asinhf(float x);
+#  define __builtin_asinhf(x) asinhf(x)
+double asinh(double x);
+#  define __builtin_asinh(x) asinh(x)
+long double asinhl(long double x);
+#  define __builtin_asinhl(x) asinhl(x)
+float atanhf(float x);
+#  define __builtin_atanhf(x) atanhf(x)
+double atanh(double x);
+#  define __builtin_atanh(x) atanh(x)
+long double atanhl(long double x);
+#  define __builtin_atanhl(x) atanhl(x)
+float coshf(float x);
+#  define __builtin_coshf(x) coshf(x)
+double cosh(double x);
+#  define __builtin_cosh(x) cosh(x)
+long double coshl(long double x);
+#  define __builtin_coshl(x) coshl(x)
+float sinhf(float x);
+#  define __builtin_sinhf(x) sinhf(x)
+double sinh(double x);
+#  define __builtin_sinh(x) sinh(x)
+long double sinhl(long double x);
+#  define __builtin_sinhl(x) sinhl(x)
+float tanhf(float x);
+#  define __builtin_tanhf(x) tanhf(x)
+double tanh(double x);
+#  define __builtin_tanh(x) tanh(x)
+long double tanhl(long double x);
+#  define __builtin_tanhl(x) tanhl(x)
+
+/* Exponential and logarithmic */
+
+float expf(float x);
+#  define __builtin_expf(x) expf(x)
+double exp(double x);
+#  define __builtin_exp(x) exp(x)
+long double expl(long double x);
+#  define __builtin_expl(x) expl(x)
+float expm1f(float x);
+#  define __builtin_expm1f(x) expm1f(x)
+double expm1(double x);
+#  define __builtin_expm1(x) expm1(x)
+long double expm1l(long double x);
+#  define __builtin_expm1l(x) expm1l(x)
+float frexpf(float x, int *exp);
+#  define __builtin_frexpf(x, exp) frexpf(x, exp)
+double frexp(double x, int *exp);
+#  define __builtin_frexp(x, exp) frexp(x, exp)
+long double frexpl(long double x, int *exp);
+#  define __builtin_frexpl(x, exp) frexpl(x, exp)
+float ldexpf(float x, int exp);
+#  define __builtin_ldexpf(x, exp) ldexpf(x, exp)
+double ldexp(double x, int exp);
+#  define __builtin_ldexp(x, exp) ldexp(x, exp)
+long double ldexpl(long double x, int exp);
+#  define __builtin_ldexpl(x, exp) ldexpl(x, exp)
+float logf(float x);
+#  define __builtin_logf(x) logf(x)
+double log(double x);
+#  define __builtin_log(x) log(x)
+long double logl(long double x);
+#  define __builtin_logl(x) logl(x)
+float log10f(float x);
+#  define __builtin_log10f(x) log10f(x)
+double log10(double x);
+#  define __builtin_log10(x) log10(x)
+long double log10l(long double x);
+#  define __builtin_log10l(x) log10l(x)
+float log2f(float x);
+#  define __builtin_log2f(x) log2f(x)
+double log2(double x);
+#  define __builtin_log2(x) log2(x)
+long double log2l(long double x);
+#  define __builtin_log2l(x) log2l(x)
+
+/* Power and root
+ *
+ * The TASKING math.h defines these names as function like macros, which fire
+ * on the declaration too.  The parentheses keep the declarator from looking
+ * like an invocation.  Uses still go through the macro.
+ */
+
+float (powf)(float x, float y);
+#  define __builtin_powf(x, y) powf(x, y)
+double (pow)(double x, double y);
+#  define __builtin_pow(x, y) pow(x, y)
+long double (powl)(long double x, long double y);
+#  define __builtin_powl(x, y) powl(x, y)
+float (sqrtf)(float x);
+#  define __builtin_sqrtf(x) sqrtf(x)
+double (sqrt)(double x);
+#  define __builtin_sqrt(x) sqrt(x)
+long double (sqrtl)(long double x);
+#  define __builtin_sqrtl(x) sqrtl(x)
+
+/* Rounding and remainder */
+
+extern float ceilf(float);
+#define __builtin_ceilf(x)            ceilf(x)
+extern long double ceill(long double);
+#define __builtin_ceill(x)            ceill(x)
+float floorf(float x);
+#  define __builtin_floorf(x) floorf(x)
+double floor(double x);
+#  define __builtin_floor(x) floor(x)
+long double floorl(long double x);
+#  define __builtin_floorl(x) floorl(x)
+float fmodf(float x, float y);
+#  define __builtin_fmodf(x, y) fmodf(x, y)
+double fmod(double x, double y);
+#  define __builtin_fmod(x, y) fmod(x, y)
+long double fmodl(long double x, long double y);
+#  define __builtin_fmodl(x, y) fmodl(x, y)
+float modff(float x, float *iptr);
+#  define __builtin_modff(x, iptr) modff(x, iptr)
+double modf(double x, double *iptr);
+#  define __builtin_modf(x, iptr) modf(x, iptr)
+long double modfl(long double x, long double *iptr);
+#  define __builtin_modfl(x, iptr) modfl(x, iptr)
+float rintf(float x);
+#  define __builtin_rintf(x) rintf(x)
+double rint(double x);
+#  define __builtin_rint(x) rint(x)
+long double rintl(long double x);
+#  define __builtin_rintl(x) rintl(x)
+float roundf(float x);
+#  define __builtin_roundf(x) roundf(x)
+double round(double x);
+#  define __builtin_round(x) round(x)
+long double roundl(long double x);
+#  define __builtin_roundl(x) roundl(x)
+float truncf(float x);
+#  define __builtin_truncf(x) truncf(x)
+double trunc(double x);
+#  define __builtin_trunc(x) trunc(x)
+long double truncl(long double x);
+#  define __builtin_truncl(x) truncl(x)
+long long llroundf(float x);
+#  define __builtin_llroundf(x) llroundf(x)
+long long llroundl(long double x);
+#  define __builtin_llroundl(x) llroundl(x)
+long lroundf(float x);
+#  define __builtin_lroundf(x) lroundf(x)
+long lroundl(long double x);
+#  define __builtin_lroundl(x) lroundl(x)
+float scalbnf(float x, int n);
+#  define __builtin_scalbnf(x, n) scalbnf(x, n)
+double scalbn(double x, int n);
+#  define __builtin_scalbn(x, n) scalbn(x, n)
+long double scalbnl(long double x, int n);
+#  define __builtin_scalbnl(x, n) scalbnl(x, n)
+
+/* Absolute value, sign, min/max
+ *
+ * The TASKING math.h defines these names as function like macros, which fire
+ * on the declaration too.  The parentheses keep the declarator from looking
+ * like an invocation.  Uses still go through the macro.
+ */
+
+long double (fabsl)(long double x);
+#  define __builtin_fabsl(x) fabsl(x)
+float copysignf(float x, float y);
+#  define __builtin_copysignf(x, y) copysignf(x, y)
+long double copysignl(long double x, long double y);
+#  define __builtin_copysignl(x, y) copysignl(x, y)
+double copysign(double x, double y);
+#  define __builtin_copysign(x, y) copysign(x, y)
+float (fmaxf)(float x, float y);
+#  define __builtin_fmaxf(x, y) fmaxf(x, y)
+long double (fmaxl)(long double x, long double y);
+#  define __builtin_fmaxl(x, y) fmaxl(x, y)
+double (fmax)(double x, double y);
+#  define __builtin_fmax(x, y) fmax(x, y)
+float (fminf)(float x, float y);
+#  define __builtin_fminf(x, y) fminf(x, y)
+double (fmin)(double x, double y);
+#  define __builtin_fmin(x, y) fmin(x, y)
+long double (fminl)(long double x, long double y);
+#  define __builtin_fminl(x, y) fminl(x, y)
+
+/* Error function */
+
+float erff(float x);
+#  define __builtin_erff(x) erff(x)
+double erf(double x);
+#  define __builtin_erf(x) erf(x)
+long double erfl(long double x);
+#  define __builtin_erfl(x) erfl(x)
+float erfcf(float x);
+#  define __builtin_erfcf(x) erfcf(x)
+double erfc(double x);
+#  define __builtin_erfc(x) erfc(x)
+long double erfcl(long double x);
+#  define __builtin_erfcl(x) erfcl(x)
+
+/* Added by C99 */
+
+float cbrtf(float x);
+#  define __builtin_cbrtf(x) cbrtf(x)
+double cbrt(double x);
+#  define __builtin_cbrt(x) cbrt(x)
+long double cbrtl(long double x);
+#  define __builtin_cbrtl(x) cbrtl(x)
+float exp2f(float x);
+#  define __builtin_exp2f(x) exp2f(x)
+double exp2(double x);
+#  define __builtin_exp2(x) exp2(x)
+long double exp2l(long double x);
+#  define __builtin_exp2l(x) exp2l(x)
+float fdimf(float x, float y);
+#  define __builtin_fdimf(x, y) fdimf(x, y)
+double fdim(double x, double y);
+#  define __builtin_fdim(x, y) fdim(x, y)
+long double fdiml(long double x, long double y);
+#  define __builtin_fdiml(x, y) fdiml(x, y)
+float fmaf(float x, float y, float z);
+#  define __builtin_fmaf(x, y, z) fmaf(x, y, z)
+double fma(double x, double y, double z);
+#  define __builtin_fma(x, y, z) fma(x, y, z)
+long double fmal(long double x, long double y, long double z);
+#  define __builtin_fmal(x, y, z) fmal(x, y, z)
+float hypotf(float x, float y);
+#  define __builtin_hypotf(x, y) hypotf(x, y)
+double hypot(double x, double y);
+#  define __builtin_hypot(x, y) hypot(x, y)
+long double hypotl(long double x, long double y);
+#  define __builtin_hypotl(x, y) hypotl(x, y)
+int ilogbf(float x);
+#  define __builtin_ilogbf(x) ilogbf(x)
+int ilogbl(long double x);
+#  define __builtin_ilogbl(x) ilogbl(x)
+float lgammaf(float x);
+#  define __builtin_lgammaf(x) lgammaf(x)
+double lgamma(double x);
+#  define __builtin_lgamma(x) lgamma(x)
+long double lgammal(long double x);
+#  define __builtin_lgammal(x) lgammal(x)
+long long llrintf(float x);
+#  define __builtin_llrintf(x) llrintf(x)
+long long llrintl(long double x);
+#  define __builtin_llrintl(x) llrintl(x)
+float log1pf(float x);
+#  define __builtin_log1pf(x) log1pf(x)
+double log1p(double x);
+#  define __builtin_log1p(x) log1p(x)
+long double log1pl(long double x);
+#  define __builtin_log1pl(x) log1pl(x)
+float logbf(float x);
+#  define __builtin_logbf(x) logbf(x)
+double logb(double x);
+#  define __builtin_logb(x) logb(x)
+long double logbl(long double x);
+#  define __builtin_logbl(x) logbl(x)
+long lrintf(float x);
+#  define __builtin_lrintf(x) lrintf(x)
+long lrintl(long double x);
+#  define __builtin_lrintl(x) lrintl(x)
+float nearbyintf(float x);
+#  define __builtin_nearbyintf(x) nearbyintf(x)
+double nearbyint(double x);
+#  define __builtin_nearbyint(x) nearbyint(x)
+long double nearbyintl(long double x);
+#  define __builtin_nearbyintl(x) nearbyintl(x)
+float nextafterf(float x, float y);
+#  define __builtin_nextafterf(x, y) nextafterf(x, y)
+double nextafter(double x, double y);
+#  define __builtin_nextafter(x, y) nextafter(x, y)
+long double nextafterl(long double x, long double y);
+#  define __builtin_nextafterl(x, y) nextafterl(x, y)
+float nexttowardf(float x, long double y);
+#  define __builtin_nexttowardf(x, y) nexttowardf(x, y)
+double nexttoward(double x, long double y);
+#  define __builtin_nexttoward(x, y) nexttoward(x, y)
+long double nexttowardl(long double x, long double y);
+#  define __builtin_nexttowardl(x, y) nexttowardl(x, y)
+float remainderf(float x, float y);
+#  define __builtin_remainderf(x, y) remainderf(x, y)
+double remainder(double x, double y);
+#  define __builtin_remainder(x, y) remainder(x, y)
+long double remainderl(long double x, long double y);
+#  define __builtin_remainderl(x, y) remainderl(x, y)
+float remquof(float x, float y, int *quo);
+#  define __builtin_remquof(x, y, quo) remquof(x, y, quo)
+double remquo(double x, double y, int *quo);
+#  define __builtin_remquo(x, y, quo) remquo(x, y, quo)
+long double remquol(long double x, long double y, int *quo);
+#  define __builtin_remquol(x, y, quo) remquol(x, y, quo)
+float scalblnf(float x, long int n);
+#  define __builtin_scalblnf(x, n) scalblnf(x, n)
+double scalbln(double x, long int n);
+#  define __builtin_scalbln(x, n) scalbln(x, n)
+long double scalblnl(long double x, long int n);
+#  define __builtin_scalblnl(x, n) scalblnl(x, n)
+float tgammaf(float x);
+#  define __builtin_tgammaf(x) tgammaf(x)
+double tgamma(double x);
+#  define __builtin_tgamma(x) tgamma(x)
+long double tgammal(long double x);
+#  define __builtin_tgammal(x) tgammal(x)
+
+#endif  // __ASSEMBLY__
+
+#endif  // __TASKING__
 
 #ifdef __cplusplus
 }
@@ -1836,4 +2354,191 @@ noreturn_function static inline void code_unreachable(void)
   for (; ; );
 }
 #endif
+/* overloaded version of builtin functions c++ needed */
+
+#if defined(__cplusplus) && defined(__TASKING__)
+
+extern "C++"
+{
+  inline int __builtin_isinf(float x)
+  {
+    return _isinff(x);
+  }
+
+  inline int __builtin_isinf(double x)
+  {
+    return _isinf(x);
+  }
+
+  inline int __builtin_isinf(long double x)
+  {
+    return _isinfl(x);
+  }
+
+  inline int __builtin_isfinite(float x)
+  {
+    return _isfinitef(x);
+  }
+
+  inline int __builtin_isfinite(double x)
+  {
+    return _isfinite(x);
+  }
+
+  inline int __builtin_isfinite(long double x)
+  {
+    return _isfinitel(x);
+  }
+
+  inline bool __builtin_signbit(float x)
+  {
+    return _signbitf(x) != 0;
+  }
+
+  inline bool __builtin_signbit(double x)
+  {
+    return _signbit(x) != 0;
+  }
+
+  inline bool __builtin_signbit(long double x)
+  {
+    return _signbitl(x) != 0;
+  }
+
+  /* __builtin_fpclassify picks whichever of its five code arguments
+   * matches the class of x.  _fpclassify already returns the FP_ codes,
+   * and those are what libc++ passes in, so hand its result back
+   * unchanged.  The codes cannot be compared here because <math.h>
+   * defines them and this header cannot include it.
+   */
+
+  inline int __builtin_fpclassify(int, int, int, int, int, float x)
+  {
+    return _fpclassifyf(x);
+  }
+
+  inline int __builtin_fpclassify(int, int, int, int, int, double x)
+  {
+    return _fpclassify(x);
+  }
+
+  inline int __builtin_fpclassify(int, int, int, int, int, long double x)
+  {
+    return _fpclassifyl(x);
+  }
+
+  inline bool __builtin_isnormal(float x)
+  {
+    return _isnormalf(x) != 0;
+  }
+
+  inline bool __builtin_isnormal(double x)
+  {
+    return _isnormal(x) != 0;
+  }
+
+  inline bool __builtin_isnormal(long double x)
+  {
+    return _isnormall(x) != 0;
+  }
+
+  /* The ordered comparison builtins take two arguments of the same type,
+   * so they are selected by argument type as well.  They must not raise an
+   * exception for a NaN operand, which is why libm carries them rather
+   * than the plain relational operators being used here.
+   */
+
+  inline bool __builtin_isgreater(float x, float y)
+  {
+    return _isgreaterf(x, y) != 0;
+  }
+
+  inline bool __builtin_isgreater(double x, double y)
+  {
+    return _isgreater(x, y) != 0;
+  }
+
+  inline bool __builtin_isgreater(long double x, long double y)
+  {
+    return _isgreaterl(x, y) != 0;
+  }
+
+  inline bool __builtin_isgreaterequal(float x, float y)
+  {
+    return _isgreaterequalf(x, y) != 0;
+  }
+
+  inline bool __builtin_isgreaterequal(double x, double y)
+  {
+    return _isgreaterequal(x, y) != 0;
+  }
+
+  inline bool __builtin_isgreaterequal(long double x, long double y)
+  {
+    return _isgreaterequall(x, y) != 0;
+  }
+
+  inline bool __builtin_isless(float x, float y)
+  {
+    return _islessf(x, y) != 0;
+  }
+
+  inline bool __builtin_isless(double x, double y)
+  {
+    return _isless(x, y) != 0;
+  }
+
+  inline bool __builtin_isless(long double x, long double y)
+  {
+    return _islessl(x, y) != 0;
+  }
+
+  inline bool __builtin_islessequal(float x, float y)
+  {
+    return _islessequalf(x, y) != 0;
+  }
+
+  inline bool __builtin_islessequal(double x, double y)
+  {
+    return _islessequal(x, y) != 0;
+  }
+
+  inline bool __builtin_islessequal(long double x, long double y)
+  {
+    return _islessequall(x, y) != 0;
+  }
+
+  inline bool __builtin_islessgreater(float x, float y)
+  {
+    return _islessgreaterf(x, y) != 0;
+  }
+
+  inline bool __builtin_islessgreater(double x, double y)
+  {
+    return _islessgreater(x, y) != 0;
+  }
+
+  inline bool __builtin_islessgreater(long double x, long double y)
+  {
+    return _islessgreaterl(x, y) != 0;
+  }
+
+  inline bool __builtin_isunordered(float x, float y)
+  {
+    return _isunorderedf(x, y) != 0;
+  }
+
+  inline bool __builtin_isunordered(double x, double y)
+  {
+    return _isunordered(x, y) != 0;
+  }
+
+  inline bool __builtin_isunordered(long double x, long double y)
+  {
+    return _isunorderedl(x, y) != 0;
+  }
+}
+
+#endif  // __cplusplus
+
 #endif /* __INCLUDE_NUTTX_COMPILER_H */

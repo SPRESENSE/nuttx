@@ -478,7 +478,10 @@ CONTEXTDIRS_DEPS = $(patsubst %,%/.context,$(CONTEXTDIRS))
 # symbols to wrap, and the wrapper sources, before anything is compiled.
 
 MKSYSCALL = "$(TOPDIR)$(DELIM)tools$(DELIM)mksyscall$(HOSTEXEEXT)"
-CSVFILE = "$(TOPDIR)$(DELIM)syscall$(DELIM)syscall.csv"
+CSVFILE = $(TOPDIR)$(DELIM)syscall$(DELIM)syscall.csv
+ifneq ($(CONFIG_LIB_SYSCALL_FILES),"")
+  CSVFILE += $(addprefix $(TOPDIR)$(DELIM),$(subst ",,$(subst ;, ,$(CONFIG_LIB_SYSCALL_FILES))))
+endif
 SYSCALLWRAPS = wrapsymbol.cmd
 
 wrapper_symbol: include/nuttx/config.h .dirlinks
@@ -502,10 +505,14 @@ staging:
 	$(Q) $(MAKE) -C $(patsubst %.context,%,$@) TOPDIR="$(TOPDIR)" context
 	$(Q) touch $@
 
-# wrapper_symbol and syscall/.context both build and run tools/mksyscall.  Do
-# not let a parallel make do this at the same time.
+# The generated syscall_lookup.h is needed by other context directories and
+# by wrapper_symbol, so syscall/.context must be built first.  This also keeps
+# wrapper_symbol and syscall/.context from building tools/mksyscall at the same
+# time.
 
-syscall/.context: | wrapper_symbol
+ifneq ($(filter syscall,$(CONTEXTDIRS)),)
+$(filter-out syscall/.context,$(CONTEXTDIRS_DEPS)) wrapper_symbol: | syscall/.context
+endif
 
 ifeq ($(NEED_MATH_H),y)
 context: include/math.h

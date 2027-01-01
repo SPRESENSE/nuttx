@@ -163,27 +163,6 @@ int nxtask_init_with_heapsize(FAR struct tcb_s *tcb, const char *name,
       return -EINVAL;
     }
 
-#ifdef CONFIG_ARCH_ADDRENV
-  /* Kernel threads do not own any address environment */
-
-  if (ttype == TCB_FLAG_TTYPE_KERNEL)
-    {
-      tcb->addrenv_own = NULL;
-    }
-  else if (tcb->addrenv_own == NULL)
-    {
-      FAR struct addrenv_s *addrenv = addrenv_allocate();
-
-      if (addrenv == NULL)
-        {
-          ret = -ENOMEM;
-          goto errout;
-        }
-
-      addrenv_attach(tcb, addrenv);
-    }
-#endif
-
   /* Create a new task group */
 
   ret = group_allocate(tcb, tcb->flags, heapsize, NULL, NULL);
@@ -332,7 +311,17 @@ errout_with_group:
 
 errout:
 #ifdef CONFIG_ARCH_ADDRENV
-  addrenv_drop(tcb->addrenv_own, false);
+  if (tcb->group != NULL)
+    {
+      addrenv_drop(tcb->group->tg_addrenv_own, false);
+      tcb->group->tg_addrenv_own = NULL;
+    }
+  else
+    {
+      addrenv_drop(tcb->addrenv_curr, false);
+    }
+
+  tcb->addrenv_curr = NULL;
 #endif
 
   sched_trace_end();

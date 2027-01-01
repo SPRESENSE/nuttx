@@ -438,10 +438,21 @@ FAR struct addrenv_s *addrenv_allocate(void)
 
 int addrenv_attach(FAR struct tcb_s *tcb, FAR struct addrenv_s *addrenv)
 {
-  /* Attach the address environment */
+  FAR struct task_group_s *group = tcb->group;
 
-  tcb->addrenv_own = addrenv;
-  tcb->addrenv_curr = tcb->addrenv_own;
+  /* Attach the address environment to the group if it already exists */
+
+  if (group != NULL)
+    {
+      if (group->tg_addrenv_own != NULL && group->tg_addrenv_own != addrenv)
+        {
+          addrenv_drop(group->tg_addrenv_own, false);
+        }
+
+      group->tg_addrenv_own = addrenv;
+    }
+
+  tcb->addrenv_curr = addrenv;
 
   return OK;
 }
@@ -465,7 +476,14 @@ int addrenv_attach(FAR struct tcb_s *tcb, FAR struct addrenv_s *addrenv)
 
 int addrenv_join(FAR struct tcb_s *ptcb, FAR struct tcb_s *tcb)
 {
+  FAR struct task_group_s *group = tcb->group;
   int ret;
+
+  if (group == NULL)
+    {
+      berr("ERROR: group is NULL for tcb=%p\n", tcb);
+      return -EINVAL;
+    }
 
   ret = up_addrenv_attach(ptcb, tcb);
   if (ret < 0)
@@ -474,14 +492,26 @@ int addrenv_join(FAR struct tcb_s *ptcb, FAR struct tcb_s *tcb)
     }
   else
     {
+      /* A fork child group may hold a fresh addrenv pre-created by
+       * group_allocate(); replace it with the parent's shared environment.
+       * Pthreads join their parent's group (same group pointer).
+       */
+
+      if (group != ptcb->group && group->tg_addrenv_own != NULL &&
+          group->tg_addrenv_own != ptcb->group->tg_addrenv_own)
+        {
+          addrenv_drop(group->tg_addrenv_own, false);
+          group->tg_addrenv_own = NULL;
+        }
+
       /* Take a reference to the address environment */
 
-      addrenv_take(ptcb->addrenv_own);
+      addrenv_take(ptcb->group->tg_addrenv_own);
 
       /* Share the parent's address environment */
 
-      tcb->addrenv_own = ptcb->addrenv_own;
-      tcb->addrenv_curr = tcb->addrenv_own;
+      group->tg_addrenv_own = ptcb->group->tg_addrenv_own;
+      tcb->addrenv_curr = group->tg_addrenv_own;
     }
 
   return ret;
@@ -525,7 +555,8 @@ int addrenv_fork(FAR struct tcb_s *ptcb, FAR struct tcb_s *tcb)
   FAR struct addrenv_s *addrenv;
   int ret;
 
-  DEBUGASSERT(ptcb->addrenv_own != NULL);
+  DEBUGASSERT(ptcb->group != NULL &&
+              ptcb->group->tg_addrenv_own != NULL);
 
   addrenv = addrenv_allocate();
   if (addrenv == NULL)
@@ -537,7 +568,8 @@ int addrenv_fork(FAR struct tcb_s *ptcb, FAR struct tcb_s *tcb)
    * the same virtual addresses.
    */
 
-  ret = up_addrenv_fork(&ptcb->addrenv_own->addrenv, &addrenv->addrenv);
+  ret = up_addrenv_fork(&ptcb->group->tg_addrenv_own->addrenv,
+                        &addrenv->addrenv);
   if (ret < 0)
     {
       berr("ERROR: up_addrenv_fork failed: %d\n", ret);
@@ -575,10 +607,15 @@ int addrenv_leave(FAR struct tcb_s *tcb)
 
   ret = up_addrenv_detach(tcb);
 
-  /* Then drop the address environment */
+  /* Clear tg_addrenv_own only when the last reference is dropped so no
+   * later TCB release callback observes a freed environment.
+   */
 
-  addrenv_drop(tcb->addrenv_own, false);
-  tcb->addrenv_own = NULL;
+  if (tcb->group != NULL &&
+      addrenv_drop(tcb->group->tg_addrenv_own, false))
+    {
+      tcb->group->tg_addrenv_own = NULL;
+    }
 
   return ret;
 }
@@ -706,11 +743,11 @@ int addrenv_give(FAR struct addrenv_s *addrenv)
  *              no:  The address environment can be dropped at once
  *
  * Returned Value:
- *   None.
+ *   true if the address environment was actually destroyed, false otherwise.
  *
  ****************************************************************************/
 
-void addrenv_drop(FAR struct addrenv_s *addrenv, bool deferred)
+bool addrenv_drop(FAR struct addrenv_s *addrenv, bool deferred)
 {
   /* If no more users, the address environment can be dropped */
 
@@ -728,6 +765,8 @@ void addrenv_drop(FAR struct addrenv_s *addrenv, bool deferred)
         {
           addrenv_destroy(addrenv);
         }
+
+      return true;
     }
 #if defined(CONFIG_BUILD_KERNEL) && defined(CONFIG_SMP)
   else if (addrenv != NULL)
@@ -737,6 +776,8 @@ void addrenv_drop(FAR struct addrenv_s *addrenv, bool deferred)
       addrenv_wake(addrenv);
     }
 #endif
+
+  return false;
 }
 
 /****************************************************************************

@@ -120,7 +120,6 @@
  */
 
 #define STACK_COLOR    0xdeadbeef
-#define INTSTACK_COLOR 0xdeadbeef
 #define HEAP_COLOR     'h'
 
 #define getreg8(a)     (*(volatile uint8_t *)(a))
@@ -317,7 +316,9 @@ void arm_pminitialize(void);
 /* Interrupt handling *******************************************************/
 
 #if CONFIG_ARCH_INTERRUPTSTACK > 7 || !defined(CONFIG_UP)
-void weak_function arm_initialize_stack(void);
+void weak_function arm_initialize_stack(void) noinstrument_function;
+#else
+#  define arm_initialize_stack()
 #endif
 
 /* Interrupt acknowledge and dispatch */

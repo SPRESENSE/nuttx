@@ -164,9 +164,10 @@ static int regulator_procfs_close(FAR struct file *filep)
  *   software last left it.
  *
  *   That is why this takes the list mutex rather than the list spinlock,
- *   which cannot be held across a wait.  Asking a regulator on a bus what
- *   it is doing means bus traffic, and bus traffic waits; a reader of this
- *   file is always a task and can afford to.
+ *   which cannot be held across a wait, and the lock of each regulator
+ *   while it is read.  Asking a regulator on a bus what it is doing means
+ *   bus traffic, and bus traffic waits; a reader of this file is always a
+ *   task and can afford to.
  *
  * Input Parameters:
  *   filep  - The open file, carrying the offset reached so far
@@ -183,12 +184,9 @@ static ssize_t regulator_procfs_read(FAR struct file *filep,
                                      FAR char *buffer, size_t buflen)
 {
   FAR struct regulator_dev_s *rdev;
-  size_t remaining = buflen;
-  FAR char *dest = buffer;
-  off_t pos = filep->f_pos;
-  char line[192];
+  off_t offset = filep->f_pos;
+  irqstate_t flags;
   char extra[48];
-  size_t n;
   int ret;
 
   ret = nxrmutex_lock(&g_reg_lock);
@@ -200,16 +198,25 @@ static ssize_t regulator_procfs_read(FAR struct file *filep,
   list_for_every_entry(&g_reg_list, rdev, struct regulator_dev_s, list)
     {
       FAR const struct regulator_desc_s *desc = rdev->desc;
+      uint32_t open_count;
+      uint32_t use_count;
       int enabled;
       int uv;
 
-      if (remaining == 0)
+      /* A negative offset is what has been copied: stop once it fills
+       * the buffer.
+       */
+
+      if (offset < 0 && -offset >= (off_t)buflen)
         {
           break;
         }
 
-      n = snprintf(line, sizeof(line), "%-20s",
-                   desc->name != NULL ? desc->name : "-");
+      /* The regulator lock keeps the calls below from running in the
+       * driver beside a consumer call on the same regulator.
+       */
+
+      flags = regulator_lock(rdev);
 
       /* Both of these reach the hardware and can fail; a failure reports
        * - rather than an errno formatted as a voltage, or as a rail that
@@ -217,73 +224,72 @@ static ssize_t regulator_procfs_read(FAR struct file *filep,
        */
 
       uv = _regulator_get_voltage(rdev);
-      if (uv >= 0)
-        {
-          n += snprintf(line + n, sizeof(line) - n, " uv:%d", uv);
-        }
-      else
-        {
-          n += snprintf(line + n, sizeof(line) - n, " uv:-");
-        }
-
-      n += snprintf(line + n, sizeof(line) - n, " min:%u max:%u",
-                    desc->min_uv, desc->max_uv);
-
       enabled = _regulator_is_enabled(rdev);
-      if (enabled >= 0)
-        {
-          n += snprintf(line + n, sizeof(line) - n, " enabled:%d",
-                        enabled != 0);
-        }
-      else
-        {
-          n += snprintf(line + n, sizeof(line) - n, " enabled:-");
-        }
+      use_count = rdev->use_count;
+      open_count = rdev->open_count;
 
-      n += snprintf(line + n, sizeof(line) - n,
-                    " users:%" PRIu32 " opens:%" PRIu32
-                    " supply:%s always_on:%u boot_on:%u",
-                    rdev->use_count, rdev->open_count,
-                    desc->supply_name != NULL ? desc->supply_name : "-",
-                    desc->always_on, desc->boot_on);
-
-      /* Whatever the driver has that the fields above cannot hold.  The
-       * lock this runs under is the list mutex rather than the framework's
-       * own, so a driver reading its part over a bus is allowed to wait.
-       */
+      /* Whatever the driver has that the fields below cannot hold */
 
       extra[0] = '\0';
       if (rdev->ops->describe != NULL &&
-          rdev->ops->describe(rdev, extra, sizeof(extra)) >= 0)
+          rdev->ops->describe(rdev, extra, sizeof(extra)) < 0)
         {
-          extra[sizeof(extra) - 1] = '\0';
-          if (extra[0] != '\0')
-            {
-              n += snprintf(line + n, sizeof(line) - n, " %s", extra);
-            }
+          extra[0] = '\0';
         }
 
-      n += snprintf(line + n, sizeof(line) - n, "\n");
+      extra[sizeof(extra) - 1] = '\0';
+      regulator_unlock(rdev, flags);
 
-      /* snprintf() reports the length it wanted, so a line longer than
-       * the buffer would otherwise carry n past it.
+      /* procfs_sprintf() formats each field into a bounded buffer and
+       * copies only what fits the caller buffer at the file offset.
        */
 
-      if (n >= sizeof(line))
+      procfs_sprintf(buffer, buflen, &offset, "%-20s",
+                     desc->name != NULL ? desc->name : "-");
+
+      if (uv >= 0)
         {
-          n = sizeof(line) - 1;
-          line[n - 1] = '\n';
+          procfs_sprintf(buffer, buflen, &offset, " uv:%d", uv);
+        }
+      else
+        {
+          procfs_sprintf(buffer, buflen, &offset, " uv:-");
         }
 
-      n = procfs_memcpy(line, n, dest, remaining, &pos);
-      dest      += n;
-      remaining -= n;
+      procfs_sprintf(buffer, buflen, &offset, " min:%u max:%u",
+                     desc->min_uv, desc->max_uv);
+
+      if (enabled >= 0)
+        {
+          procfs_sprintf(buffer, buflen, &offset, " enabled:%d",
+                         enabled != 0);
+        }
+      else
+        {
+          procfs_sprintf(buffer, buflen, &offset, " enabled:-");
+        }
+
+      procfs_sprintf(buffer, buflen, &offset,
+                     " users:%" PRIu32 " opens:%" PRIu32,
+                     use_count, open_count);
+      procfs_sprintf(buffer, buflen, &offset, " supply:%s",
+                     desc->supply_name != NULL ? desc->supply_name : "-");
+      procfs_sprintf(buffer, buflen, &offset, " always_on:%u boot_on:%u",
+                     desc->always_on, desc->boot_on);
+
+      if (extra[0] != '\0')
+        {
+          procfs_sprintf(buffer, buflen, &offset, " %s", extra);
+        }
+
+      procfs_sprintf(buffer, buflen, &offset, "\n");
     }
 
   nxrmutex_unlock(&g_reg_lock);
 
-  filep->f_pos += dest - buffer;
-  return dest - buffer;
+  offset = offset < 0 ? -offset : 0;
+  filep->f_pos += offset;
+  return offset;
 }
 
 /****************************************************************************

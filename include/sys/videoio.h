@@ -1783,7 +1783,7 @@ struct v4l2_decoder_cmd
 
 /* Query control */
 
-#define VIDIOC_QUERY_EXT_CTRL         _VIDIOCWR(0x00c0, struct v4l2_query_ext_ctrl)
+#define VIDIOC_QUERY_EXT_CTRL         _VIDIOCWR(0x0067, struct v4l2_query_ext_ctrl)
 
 /* Cancel DQBUF
  *  enum #v4l2_buf_type
@@ -1832,6 +1832,15 @@ struct v4l2_decoder_cmd
  */
 
 #define V4SIOC_S_EXT_CTRLS_SCENE      _VIDIOCWR(0x00c8, struct v4s_ext_controls_scene)
+
+/* Driver private commands: nr 0xd6-0xff.  Pick _VIDIOCR(), _VIDIOCW() or
+ * _VIDIOCWR() by the direction of the command, and keep the argument flat:
+ * the forwarders move _IOC_SIZE() bytes and never follow a pointer.
+ */
+
+#define BASE_VIDIOC_PRIVATE           0x00d6
+#define VIDIOC_PRIVATE_VALID(c)       \
+  (_VIDIOCVALID(c) && _IOC_NR(c) >= BASE_VIDIOC_PRIVATE)
 
 #ifdef __cplusplus
 }

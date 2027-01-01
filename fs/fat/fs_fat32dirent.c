@@ -1133,6 +1133,7 @@ static int fat_path2dirname(FAR const char **path,
                             FAR char *terminator)
 {
 #ifdef CONFIG_FAT_LFN
+  FAR const char *name = *path;
   int ret;
 
   /* Assume no long file name */
@@ -1147,37 +1148,26 @@ static int fat_path2dirname(FAR const char **path,
     {
       return ret;
     }
-  else
+
+  /* Does the name fit into a short file name, too?  If so, then this is
+   * actually a short file name.
+   *
+   * There are following possibilities:
+   *   - file was created on Linux and is written as long file name
+   *   - file was created on Windows and is written as short file name
+   *   - we are creating file on NuttX -> write it as short file name
+   */
+
+  if (fat_parsesfname(&name, dirinfo, NULL) != OK)
     {
-      /* Does the long file name fit into short file name? This means
-       * this is actually a short file name.
-       *
-       * There are following possibilities:
-       *   - file was created on Linux and is written as long file name
-       *   - file was created on Windows and is written as short file name
-       *   - we are creating file on NuttX -> write it as short file name
+      /* The failed parse has already filled the short name buffer with
+       * spaces, and fat_dirnamewrite() writes long name entries only while
+       * the buffer holds its empty marker.  Without the marker the file
+       * gets eleven spaces for a name, and every such file aliases to every
+       * other.
        */
 
-      if (strlen((FAR const char *)dirinfo->fd_lfname) <= DIR_MAXFNAME)
-        {
-          /* Get short file name for given path */
-
-          FAR const char *tmp = (FAR const char *)dirinfo->fd_lfname;
-
-          if (fat_parsesfname(&tmp, dirinfo, NULL) != OK)
-            {
-              /* The name fits the short form's length but cannot be
-               * expressed as one (lower case, for example).  The failed
-               * parse has already filled the short name buffer with
-               * spaces, and fat_dirnamewrite() writes long name entries
-               * only while the buffer holds its empty marker.  Without
-               * the marker the file gets eleven spaces for a name, and
-               * every such file aliases to every other.
-               */
-
-              dirinfo->fd_name[0] = '\0';
-            }
-        }
+      dirinfo->fd_name[0] = '\0';
     }
 
   return ret;
@@ -2637,6 +2627,9 @@ int fat_finddirentry(FAR struct fat_mountpt_s *fs,
   /* This is not the root directory */
 
   dirinfo->fd_root = false;
+#if defined(CONFIG_FS_FATTIME) && !defined(CONFIG_FS_FAT_READONLY)
+  dirinfo->fd_parentsector = (off_t)-1;
+#endif
 
   /* Now loop until the directory entry corresponding to the path is found */
 
@@ -2735,6 +2728,13 @@ int fat_finddirentry(FAR struct fat_mountpt_s *fs,
         {
           return OK;
         }
+
+#if defined(CONFIG_FS_FATTIME) && !defined(CONFIG_FS_FAT_READONLY)
+      /* Save the short entry before descending into this directory. */
+
+      dirinfo->fd_parentsector = fs->fs_currentsector;
+      dirinfo->fd_parentoffset = dirinfo->fd_seq.ds_offset;
+#endif
 
       /* Get the cluster number of this directory */
 
@@ -3371,6 +3371,27 @@ int fat_remove(FAR struct fat_mountpt_s *fs, FAR const char *relpath,
           return ret;
         }
     }
+
+#if defined(CONFIG_FS_FATTIME) && !defined(CONFIG_FS_FAT_READONLY)
+  /* The root directory has no parent entry to update. */
+
+  if (dirinfo.fd_parentsector != (off_t)-1)
+    {
+      uint32_t wrttime;
+
+      ret = fat_fscacheread(fs, dirinfo.fd_parentsector);
+      if (ret < 0)
+        {
+          return ret;
+        }
+
+      direntry = &fs->fs_buffer[dirinfo.fd_parentoffset];
+      wrttime  = fat_systime2fattime();
+      DIR_PUTWRTTIME(direntry, wrttime & 0xffff);
+      DIR_PUTWRTDATE(direntry, wrttime >> 16);
+      fs->fs_dirty = true;
+    }
+#endif
 
   /* Update the FSINFO sector (FAT32) */
 

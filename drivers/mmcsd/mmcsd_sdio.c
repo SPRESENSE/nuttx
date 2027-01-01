@@ -2519,6 +2519,16 @@ static ssize_t mmcsd_read(FAR struct inode *inode, unsigned char *buffer,
           return ret;
         }
 
+      /* Reject the entire request before issuing the first chunk. */
+
+      if (startsector >= part->nblocks ||
+          nsectors > part->nblocks - startsector ||
+          startsector > SIZE_MAX - nsectors)
+        {
+          mmcsd_unlock(priv);
+          return -EINVAL;
+        }
+
       ret = nsectors;
       endsector = startsector + nsectors;
       blocklimit = mmcsd_blocklimit(priv);
@@ -2606,6 +2616,16 @@ static ssize_t mmcsd_write(FAR struct inode *inode,
       if (ret < 0)
         {
           return ret;
+        }
+
+      /* Reject the entire request before issuing the first chunk. */
+
+      if (startsector >= part->nblocks ||
+          nsectors > part->nblocks - startsector ||
+          startsector > SIZE_MAX - nsectors)
+        {
+          mmcsd_unlock(priv);
+          return -EINVAL;
         }
 
       ret = nsectors;
@@ -2754,6 +2774,14 @@ static int mmcsd_ioctl(FAR struct inode *inode, int cmd, unsigned long arg)
 
   switch (cmd)
     {
+      case BIOC_FLUSH:
+        {
+          /* Wait for the previous SD programming operation. */
+
+          ret = IS_SD(priv->type) ? mmcsd_transferready(priv) : -ENOTTY;
+        }
+        break;
+
       case BIOC_PROBE: /* Check for media in the slot */
         {
           finfo("BIOC_PROBE\n");

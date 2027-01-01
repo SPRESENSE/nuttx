@@ -50,6 +50,12 @@ static void userled_setall(FAR const struct userled_lowerhalf_s *lower,
 static void userled_getall(FAR const struct userled_lowerhalf_s *lower,
                            userled_set_t *ledset);
 #endif
+#ifdef CONFIG_USERLED_EFFECTS
+static void userled_effect_sup(FAR const struct userled_lowerhalf_s *lower,
+                               FAR struct userled_effect_sup_s *supp);
+static int userled_effect_set(FAR const struct userled_lowerhalf_s *lower,
+                              FAR struct userled_effect_set_s *effect);
+#endif
 
 /****************************************************************************
  * Private Data
@@ -61,11 +67,15 @@ static uint32_t g_lednum;
 
 static const struct userled_lowerhalf_s g_userled_lower =
 {
-  userled_supported,    /* ll_supported */
-  userled_setled,       /* ll_setled */
-  userled_setall        /* ll_setall */
+  userled_supported,     /* ll_supported */
+  userled_setled,        /* ll_setled */
+  userled_setall,        /* ll_setall */
 #ifdef CONFIG_USERLED_LOWER_READSTATE
-  , userled_getall      /* ll_getall */
+  userled_getall,        /* ll_getall */
+#endif
+#ifdef CONFIG_USERLED_EFFECTS
+  userled_effect_sup,    /* ll_effect_sup */
+  userled_effect_set,    /* ll_effect_set */
 #endif
 };
 
@@ -129,6 +139,71 @@ static void userled_getall(FAR const struct userled_lowerhalf_s *lower,
                            userled_set_t *ledset)
 {
   board_userled_getall(ledset);
+}
+#endif
+
+#ifdef CONFIG_USERLED_EFFECTS
+/****************************************************************************
+ * Name: board_userled_effect_sup
+ *
+ * Description:
+ *   Report that the board supports no LED effect.  A board with LED
+ *   effects provides its own definition.
+ *
+ ****************************************************************************/
+
+void weak_function board_userled_effect_sup(FAR struct
+                                            userled_effect_sup_s *supp)
+{
+  supp->int_on  = 0;
+  supp->int_off = 0;
+  supp->t_on    = 0;
+  supp->t_off   = 0;
+  supp->t_fade  = 0;
+  supp->t_fall  = 0;
+}
+
+/****************************************************************************
+ * Name: board_userled_effect_set
+ *
+ * Description:
+ *   Reject every LED effect.  A board with LED effects provides its own
+ *   definition.
+ *
+ ****************************************************************************/
+
+int weak_function board_userled_effect_set(FAR const struct
+                                           userled_effect_set_s *effect)
+{
+  return -ENOSYS;
+}
+
+/****************************************************************************
+ * Name: userled_effect_sup
+ *
+ * Description:
+ *   Return the LED effects supported by a given LED
+ *
+ ****************************************************************************/
+
+static void userled_effect_sup(FAR const struct userled_lowerhalf_s *lower,
+                               FAR struct userled_effect_sup_s *supp)
+{
+  board_userled_effect_sup(supp);
+}
+
+/****************************************************************************
+ * Name: userled_effect_set
+ *
+ * Description:
+ *   Set the effect of one LED
+ *
+ ****************************************************************************/
+
+static int userled_effect_set(FAR const struct userled_lowerhalf_s *lower,
+                              FAR struct userled_effect_set_s *effect)
+{
+  return board_userled_effect_set(effect);
 }
 #endif
 

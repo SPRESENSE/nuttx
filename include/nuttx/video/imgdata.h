@@ -77,6 +77,9 @@
    (d)->ops->start_capture(d, n, f, i, c, a) : -ENOTTY)
 #define IMGDATA_STOP_CAPTURE(d) \
   ((d)->ops->stop_capture ? (d)->ops->stop_capture(d) : -ENOTTY)
+#define IMGDATA_PRIVATE_IOCTL(d, c, a) \
+  ((d)->ops->private_ioctl ? \
+   (d)->ops->private_ioctl(d, c, a) : -ENOTTY)
 
 /****************************************************************************
  * Public Types
@@ -102,10 +105,11 @@ typedef struct imgdata_interval_s
  * Parameters:
  *   result - 0 on success, non-zero error code on failure
  *   size   - Number of bytes captured. A driver that sets
- *            IMGDATA_CAP_DROP_FRAME reports a dropped frame with 0: it
- *            had no buffer (set_buf was called with addr=NULL) and
- *            consumed the frame without storing data. The upper layer
- *            re-supplies a buffer via set_buf when one becomes available.
+ *            IMGDATA_CAP_DROP_FRAME reports a dropped frame with 0 and
+ *            result 0: it had no buffer (set_buf was called with
+ *            addr=NULL) and consumed the frame without storing data.
+ *            The upper layer re-supplies a buffer via set_buf when one
+ *            becomes available.
  *   ts     - Timestamp of the captured frame
  *   arg    - Opaque argument passed to start_capture
  */
@@ -147,6 +151,8 @@ struct imgdata_ops_s
                             FAR imgdata_capture_t callback,
                             FAR void *arg);
   CODE int (*stop_capture)(FAR struct imgdata_s *data);
+  CODE int (*private_ioctl)(FAR struct imgdata_s *data, int cmd,
+                            unsigned long arg);
 
   /* This is a pair of user define frame memory allocation interface.
    * If both are NULL, just using system memory operations.

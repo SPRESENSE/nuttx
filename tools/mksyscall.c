@@ -34,11 +34,18 @@
 #include "csvparser.h"
 
 /****************************************************************************
+ * Pre-processor Definitions
+ ****************************************************************************/
+
+#define MAX_SYSCALL_PARMS 6
+
+/****************************************************************************
  * Private Data
  ****************************************************************************/
 
 static bool g_inline;
 static FILE *g_stubstream;
+static FILE *g_lookupstream;
 
 /****************************************************************************
  * Private Functions
@@ -59,6 +66,11 @@ static bool is_path(const char *type)
   size_t len = strlen(type);
 
   return len > 5 && strcmp(type + len - 5, "|path") == 0;
+}
+
+static bool is_struct(const char *type)
+{
+  return strstr(type, "struct") != NULL && strchr(type, '*') == NULL;
 }
 
 static const char *check_funcptr(const char *type)
@@ -180,6 +192,27 @@ static void get_fieldname(const char *arg, char *fieldname)
   exit(15);
 }
 
+static void generate_return_ref(FILE *stream)
+{
+  char formal[MAX_PARMSIZE];
+
+  if (strcmp(g_parm[RETTYPE_INDEX], "noreturn") != 0 &&
+      strcmp(g_parm[RETTYPE_INDEX], "void") != 0)
+    {
+      get_formalparmtype(g_parm[RETTYPE_INDEX], formal);
+      if (is_union(formal) || is_struct(formal))
+        {
+          fprintf(stream, "#define RET_REF 1\n");
+        }
+      else
+        {
+          fprintf(stream,
+                  "#define RET_REF (sizeof(%s) > sizeof(uintptr_t))\n",
+                  g_parm[RETTYPE_INDEX]);
+        }
+    }
+}
+
 static FILE *open_proxy(void)
 {
   char filename[MAX_PARMSIZE + 10];
@@ -198,12 +231,40 @@ static FILE *open_proxy(void)
   return stream;
 }
 
+static void generate_proxy_call(FILE *stream, int nparms, bool ret_ref)
+{
+  int i;
+
+  fprintf(stream, "sys_call%d(", ret_ref ? nparms + 1 : nparms);
+
+  /* Create the parameter list with the matching types.  The first parameter
+   * is always the syscall number.
+   */
+
+  fprintf(stream, "SYS_%s", g_parm[NAME_INDEX]);
+
+  for (i = 0; i < nparms; i++)
+    {
+      fprintf(stream, ", PARM%d", i + 1);
+    }
+
+  if (ret_ref)
+    {
+      /* If the return type need be passed by reference. */
+
+      fprintf(stream, ", (uintptr_t)&ret");
+    }
+
+  /* Handle the tail end of the function. */
+
+  fprintf(stream, ");\n");
+}
+
 static void generate_proxy(int nfixed, int nparms)
 {
   FILE *stream = open_proxy();
   char formal[MAX_PARMSIZE];
   char actual[MAX_PARMSIZE];
-  char fieldname[MAX_PARMSIZE];
   int i = 0;
 
   /* Generate "up-front" information, include correct header files */
@@ -247,6 +308,30 @@ static void generate_proxy(int nfixed, int nparms)
     {
       fprintf(stream, "#if %s\n\n", g_parm[COND_INDEX]);
     }
+
+  generate_return_ref(stream);
+
+  for (i = 0; i < nparms; i++)
+    {
+      get_actualparmtype(g_parm[PARM1_INDEX + i], actual);
+      get_formalparmtype(g_parm[PARM1_INDEX + i], formal);
+
+      if (is_union(formal) || is_struct(formal))
+        {
+          fprintf(stream,
+                  "#define PARM%d ((uintptr_t)(&parm%d))\n",
+                  i + 1, i + 1);
+        }
+      else
+        {
+          fprintf(stream,
+                  "#define PARM%d (sizeof(%s) > sizeof(uintptr_t) ?"
+                  " (uintptr_t)(&parm%d) : (uintptr_t)(parm%d))\n",
+                  i + 1, actual , i + 1, i + 1);
+        }
+    }
+
+  fprintf(stream, "\n");
 
   /* Generate the function definition that matches standard function
    * prototype
@@ -341,49 +426,51 @@ static void generate_proxy(int nfixed, int nparms)
   if (strcmp(g_parm[RETTYPE_INDEX], "void") == 0 ||
       strcmp(g_parm[RETTYPE_INDEX], "noreturn") == 0)
     {
-      fprintf(stream, "  sys_call%d(", nparms);
+      fprintf(stream, "  ");
+      generate_proxy_call(stream, nparms, false);
+    }
+  else if (nparms >= MAX_SYSCALL_PARMS)
+    {
+      fprintf(stream, "  %s ret;\n\n  ret = (%s)",
+              g_parm[RETTYPE_INDEX], g_parm[RETTYPE_INDEX]);
+      generate_proxy_call(stream, nparms, false);
     }
   else
     {
-      fprintf(stream, "  return (%s)sys_call%d(", g_parm[RETTYPE_INDEX],
-              nparms);
+      fprintf(stream, "  %s ret;\n\n", g_parm[RETTYPE_INDEX]);
+      fprintf(stream, "  if (RET_REF)\n");
+      fprintf(stream, "    {\n");
+      fprintf(stream, "      ");
+      generate_proxy_call(stream, nparms, true);
+      fprintf(stream, "    }\n");
+      fprintf(stream, "  else\n");
+      fprintf(stream, "    {\n");
+      fprintf(stream, "      ret = (%s)", g_parm[RETTYPE_INDEX]);
+      generate_proxy_call(stream, nparms, false);
+      fprintf(stream, "    }\n\n");
     }
 
-  /* Create the parameter list with the matching types.  The first parameter
-   * is always the syscall number.
-   */
-
-  fprintf(stream, "(unsigned int)SYS_%s", g_parm[NAME_INDEX]);
-
-  for (i = 0; i < nparms; i++)
-    {
-      /* Is the parameter a union member */
-
-      if (is_union(g_parm[PARM1_INDEX + i]))
-        {
-          /* Then we will have to pick a field name that can be cast to a
-           * uintptr_t.  There probably should be some error handling here
-           * to catch the case where the fieldname was not supplied.
-           */
-
-          get_fieldname(g_parm[PARM1_INDEX + i], fieldname);
-          fprintf(stream, ", (uintptr_t)parm%d.%s", i + 1, fieldname);
-        }
-      else
-        {
-          fprintf(stream, ", (uintptr_t)parm%d", i + 1);
-        }
-    }
-
-  /* Handle the tail end of the function. */
-
-  fprintf(stream, ");\n");
   if (strcmp(g_parm[RETTYPE_INDEX], "noreturn") == 0)
     {
       fprintf(stream, "  while(1);\n");
     }
+  else if (strcmp(g_parm[RETTYPE_INDEX], "void") != 0)
+    {
+      fprintf(stream, "  return ret;\n");
+    }
 
   fprintf(stream, "}\n");
+
+  if (strcmp(g_parm[RETTYPE_INDEX], "noreturn") != 0 &&
+      strcmp(g_parm[RETTYPE_INDEX], "void") != 0)
+    {
+      fprintf(stream, "#undef RET_REF\n");
+    }
+
+  for (i = 0; i < nparms; i++)
+    {
+      fprintf(stream, "#undef PARM%d\n", i + 1);
+    }
 
   if (g_parm[COND_INDEX][0] != '\0')
     {
@@ -443,11 +530,39 @@ static void stub_close(FILE *stream)
     }
 }
 
+static void generate_stub_call(FILE *stream, int nparms)
+{
+  int i;
+
+  fprintf(stream, "%s(", g_parm[NAME_INDEX]);
+
+  /* The pass all of the system call parameters, casting to the correct type
+   * as necessary.
+   */
+
+  for (i = 0; i < nparms; i++)
+    {
+      /* Treat the first argument in the list differently from the others..
+       * It does not need a comma before it.
+       */
+
+      if (i > 0)
+        {
+          fprintf(stream, ", ");
+        }
+
+      fprintf(stream, "PARM%d", i + 1);
+    }
+
+  fprintf(stream, ");\n");
+}
+
 static void generate_stub(int nfixed, int nparms)
 {
   FILE *stream = open_stub();
   char formal[MAX_PARMSIZE];
   char actual[MAX_PARMSIZE];
+  char fieldname[MAX_PARMSIZE];
   int i;
 
   /* Generate "up-front" information, include correct header files */
@@ -456,6 +571,8 @@ static void generate_stub(int nfixed, int nparms)
           g_parm[0]);
   fprintf(stream, "#include <nuttx/config.h>\n");
   fprintf(stream, "#include <stdint.h>\n");
+  fprintf(stream, "#include <syscall.h>\n");
+  fprintf(stream, "#include <nuttx/sched_note.h>\n");
   fprintf(stream, "#ifdef CONFIG_ARCH_TOOLCHAIN_TASKING\n");
   fprintf(stream, "#include <string.h>\n");
   fprintf(stream, "#endif\n");
@@ -503,6 +620,34 @@ static void generate_stub(int nfixed, int nparms)
    * prototype
    */
 
+  generate_return_ref(stream);
+
+  for (i = 0; i < nparms; i++)
+    {
+      get_actualparmtype(g_parm[PARM1_INDEX + i], actual);
+      get_formalparmtype(g_parm[PARM1_INDEX + i], formal);
+
+      if (is_union(formal))
+        {
+          fprintf(stream,
+                  "#define PARM%d (*(FAR %s *)(parm%d))\n",
+                  i + 1, formal, i + 1);
+        }
+      else if (is_struct(formal))
+        {
+          fprintf(stream,
+                  "#define PARM%d (*(FAR %s *)(parm%d))\n",
+                  i + 1, actual, i + 1);
+        }
+      else
+        {
+          fprintf(stream,
+                  "#define PARM%d (sizeof(%s) > sizeof(uintptr_t) ?"
+                  " (*(FAR %s *)parm%d) : ((%s)parm%d))\n",
+                  i + 1, actual, actual, i + 1, actual, i + 1);
+        }
+    }
+
   if (g_inline)
     {
       fprintf(stream, "static inline ");
@@ -515,6 +660,13 @@ static void generate_stub(int nfixed, int nparms)
   for (i = 0; i < nparms; i++)
     {
       fprintf(stream, ", uintptr_t parm%d", i + 1);
+    }
+
+  if (nparms < MAX_SYSCALL_PARMS)
+    {
+      /* If the return type need be passed by pointer. */
+
+      fprintf(stream, ", uintptr_t ret");
     }
 
   fprintf(stream, ")\n{\n");
@@ -564,27 +716,32 @@ static void generate_stub(int nfixed, int nparms)
       fprintf(stream, "#endif\n\n");
     }
 
-  /* Fixed union illegal type for cast */
+  /* Call system call enter hook function */
+
+  fprintf(stream, "\n  sched_note_syscall_enter(SYS_%s, %d",
+          g_parm[NAME_INDEX], nparms);
 
   for (i = 0; i < nparms; i++)
     {
-      get_formalparmtype(g_parm[PARM1_INDEX + i], formal);
-      get_actualparmtype(g_parm[PARM1_INDEX + i], actual);
+      /* Is the parameter a union member */
 
-      if (is_union(formal))
+      if (is_union(g_parm[PARM1_INDEX + i]))
         {
-          fprintf(stream, "  %s _parm%d;\n", formal, i + 1);
-          fprintf(stream, "#ifdef CONFIG_ARCH_TOOLCHAIN_TASKING\n");
-          fprintf(stream, "  memcpy((FAR void *)&_parm%d, "
-                          "(FAR void *)&parm%d,\n"
-                          "         sizeof(uintptr_t));\n",
-                          i + 1, i + 1);
-          fprintf(stream, "#else\n");
-          fprintf(stream, "  _parm%d = (%s)((%s)parm%d);\n",
-                          i + 1, formal, actual, i + 1);
-          fprintf(stream, "#endif\n");
+          /* Then we will have to pick a field name that can be cast to a
+           * uintptr_t.  There probably should be some error handling here<
+           * to catch the case where the fieldname was not supplied.
+           */
+
+          get_fieldname(g_parm[PARM1_INDEX + i], fieldname);
+          fprintf(stream, ", (uintptr_t)PARM%d.%s", i + 1, fieldname);
+        }
+      else
+        {
+          fprintf(stream, ", (uintptr_t)PARM%d", i + 1);
         }
     }
+
+  fprintf(stream, ");\n\n");
 
   /* Then call the proxied function.  Functions that have no return value are
    * a special case.
@@ -593,60 +750,63 @@ static void generate_stub(int nfixed, int nparms)
   if (strcmp(g_parm[RETTYPE_INDEX], "void") == 0 ||
       strcmp(g_parm[RETTYPE_INDEX], "noreturn") == 0)
     {
-      fprintf(stream, "  %s(", g_parm[NAME_INDEX]);
+      fprintf(stream, "  ");
+      generate_stub_call(stream, nparms);
+    }
+  else if (nparms >= MAX_SYSCALL_PARMS)
+    {
+      fprintf(stream, "  uintptr_t ret = (uintptr_t)");
+      generate_stub_call(stream, nparms);
     }
   else
     {
-      fprintf(stream, "  return (uintptr_t)%s(", g_parm[NAME_INDEX]);
+      fprintf(stream, "  if (RET_REF)\n");
+      fprintf(stream, "    {\n");
+      fprintf(stream, "      *(FAR %s *)ret = ", g_parm[RETTYPE_INDEX]);
+      generate_stub_call(stream, nparms);
+      fprintf(stream, "    }\n");
+      fprintf(stream, "  else\n");
+      fprintf(stream, "    {\n");
+      fprintf(stream, "      ret = (uintptr_t)");
+      generate_stub_call(stream, nparms);
+      fprintf(stream, "    }\n\n");
     }
 
-  /* The pass all of the system call parameters, casting to the correct type
-   * as necessary.
-   */
+  /* Call system call leave hook function */
 
-  for (i = 0; i < nparms; i++)
+  fprintf(stream, "  sched_note_syscall_leave(SYS_%s, ", g_parm[NAME_INDEX]);
+  if (strcmp(g_parm[RETTYPE_INDEX], "void") == 0 ||
+      strcmp(g_parm[RETTYPE_INDEX], "noreturn") == 0)
     {
-      /* Get the formal type of the parameter, and get the type that we
-       * actually have to cast to.  For example for a formal type like
-       * 'int parm[]' we have to cast the actual parameter to 'int *'.
-       * The worst is a union type like 'union sigval' where we have to
-       * cast to (union sigval)((FAR void *)parm)
-       * -- Yech.
-       */
-
-      get_formalparmtype(g_parm[PARM1_INDEX + i], formal);
-      get_actualparmtype(g_parm[PARM1_INDEX + i], actual);
-
-      /* Treat the first argument in the list differently from the others..
-       * It does not need a comma before it.
-       */
-
-      if (i > 0)
-        {
-          fprintf(stream, ", ");
-        }
-
-      if (is_union(formal))
-        {
-          fprintf(stream, "_parm%d", i + 1);
-        }
-      else
-        {
-          fprintf(stream, "(%s)parm%d", actual, i + 1);
-        }
+      fprintf(stream, "0");
+    }
+  else
+    {
+      fprintf(stream, "(uintptr_t)ret");
     }
 
-  /* Tail end of the function.  If the stubs function has no return
-   * value, just return zero (OK).
-   */
+  fprintf(stream, ");\n\n");
 
   if (strcmp(g_parm[RETTYPE_INDEX], "void") == 0)
     {
-      fprintf(stream, ");\n  return 0;\n}\n");
+      fprintf(stream, "  return 0;\n");
     }
-  else
+  else if (strcmp(g_parm[RETTYPE_INDEX], "noreturn") != 0)
     {
-      fprintf(stream, ");\n}\n");
+      fprintf(stream, "  return ret;\n");
+    }
+
+  fprintf(stream, "}\n");
+
+  if (strcmp(g_parm[RETTYPE_INDEX], "noreturn") != 0 &&
+      strcmp(g_parm[RETTYPE_INDEX], "void") != 0)
+    {
+      fprintf(stream, "#undef RET_REF\n");
+    }
+
+  for (i = 0; i < nparms; i++)
+    {
+      fprintf(stream, "#undef PARM%d\n", i + 1);
     }
 
   if (g_parm[COND_INDEX][0] != '\0')
@@ -984,6 +1144,43 @@ static void generate_wrapper(int nfixed, int nparms)
   fclose(stream);
 }
 
+static FILE *open_lookup(void)
+{
+  if (!g_lookupstream)
+    {
+      g_lookupstream = fopen("syscall_lookup.h", "w");
+      if (g_lookupstream == NULL)
+        {
+          fprintf(stderr, "Failed to open syscall_lookup.h: %s\n",
+                  strerror(errno));
+          exit(11);
+        }
+
+      fprintf(g_lookupstream,
+              "/* Auto-generated syscall_lookup.h header file -- "
+              "do not edit */\n\n");
+    }
+
+  return g_lookupstream;
+}
+
+static void generate_lookup(int nparms)
+{
+  FILE *lookup = open_lookup();
+
+  if (g_parm[COND_INDEX][0] != '\0')
+    {
+      fprintf(lookup, "#if %s\n", g_parm[COND_INDEX]);
+    }
+
+  fprintf(lookup, "SYSCALL_LOOKUP(%s, %d)\n", g_parm[NAME_INDEX], nparms);
+
+  if (g_parm[COND_INDEX][0] != '\0')
+    {
+      fprintf(lookup, "#endif /* %s */\n", g_parm[COND_INDEX]);
+    }
+}
+
 static void show_usage(const char *progname)
 {
   fprintf(stderr, "USAGE: %s [-p|s|i] <CSV file>\n\n", progname);
@@ -1005,6 +1202,7 @@ int main(int argc, char **argv, char **envp)
   char *csvpath;
   bool proxies = false;
   bool wrappers = false;
+  bool lookup = false;
   FILE *stream;
   char *ptr;
   int ch;
@@ -1014,8 +1212,10 @@ int main(int argc, char **argv, char **envp)
 
   g_debug = false;
   g_inline = false;
+  g_stubstream = NULL;
+  g_lookupstream = NULL;
 
-  while ((ch = getopt(argc, argv, ":dpsw")) > 0)
+  while ((ch = getopt(argc, argv, ":dpswl")) > 0)
     {
       switch (ch)
         {
@@ -1039,6 +1239,10 @@ int main(int argc, char **argv, char **envp)
             wrappers = true;
             break;
 
+          case 'l':
+            lookup = true;
+            break;
+
           case '?' :
             fprintf(stderr, "Unrecognized option: %c\n", optopt);
             show_usage(argv[0]);
@@ -1059,97 +1263,117 @@ int main(int argc, char **argv, char **envp)
       show_usage(argv[0]);
     }
 
-  csvpath = argv[optind];
-  if (++optind < argc)
+  /* all the follow arguments are treated to be csv files */
+
+  while (optind < argc)
     {
-      fprintf(stderr, "Unexpected garbage at the end of the line\n");
-      show_usage(argv[0]);
-    }
-
-  /* Open the CSV file */
-
-  stream = fopen(csvpath, "r");
-  if (!stream)
-    {
-      fprintf(stderr, "open %s failed: %s\n", csvpath, strerror(errno));
-      exit(3);
-    }
-
-  /* Process each line in the CVS file */
-
-  while ((ptr = read_line(stream)) != NULL)
-    {
-      int nfixed;
-
-      /* Parse the line from the CVS file */
-
-      int nargs = parse_csvline(ptr);
-
-      if (nargs < PARM1_INDEX)
+      if (g_debug)
         {
-          fprintf(stderr, "Only %d arguments found: %s\n", nargs, g_line);
-          exit(8);
+          printf("Processing the csv file: %s\n", argv[optind]);
         }
 
-      /* Assume no variable arguments by default */
+      csvpath = argv[optind];
 
-      nfixed = nargs - PARM1_INDEX;
+      /* Open the CSV file */
 
-      /* Search for an occurrence of "...".  This is followed by the list
-       * types in the variable arguments.  The number of types is the
-       * maximum number of variable arguments.
-       */
-
-      for (i = PARM1_INDEX; i < nargs; i++)
+      stream = fopen(csvpath, "r");
+      if (!stream)
         {
-          if (is_vararg(g_parm[i]))
+          fprintf(stderr, "open %s failed: %s\n", csvpath, strerror(errno));
+          exit(3);
+        }
+
+      /* Process each line in the CVS file */
+
+      while ((ptr = read_line(stream)) != NULL)
+        {
+          int nfixed;
+
+          /* Parse the line from the CVS file */
+
+          int nargs = parse_csvline(ptr);
+
+          if (nargs < PARM1_INDEX)
             {
-              /* "..." is the last argument? */
+              fprintf(stderr,
+                "Only %d arguments found: %s\n", nargs, g_line);
+              exit(8);
+            }
 
-              if (i == --nargs)
+          /* Assume no variable arguments by default */
+
+          nfixed = nargs - PARM1_INDEX;
+
+          /* Search for an occurrence of "...".  This is followed by the list
+           * types in the variable arguments.  The number of types is the
+           * maximum number of variable arguments.
+           */
+
+          for (i = PARM1_INDEX; i < nargs; i++)
+            {
+              if (is_vararg(g_parm[i]))
                 {
-                  /* Yes, generate the default variable arguments */
+                  /* "..." is the last argument? */
 
-                  while (nargs < PARM1_INDEX + 6)
+                  if (i == --nargs)
                     {
-                      strcpy(g_parm[nargs++], "uintptr_t");
+                      /* Yes, generate the default variable arguments */
+
+                      while (nargs < PARM1_INDEX + 6)
+                        {
+                          strcpy(g_parm[nargs++], "uintptr_t");
+                        }
                     }
-                }
-              else
-                {
-                  /* Move up one slot to overwrite "..." */
+                  else
+                    {
+                      /* Move up one slot to overwrite "..." */
 
-                  memmove(g_parm[i], g_parm[i + 1],
-                          sizeof(g_parm[i]) * (nargs - i));
-                }
+                      memmove(g_parm[i], g_parm[i + 1],
+                              sizeof(g_parm[i]) * (nargs - i));
+                    }
 
-              nfixed = i - PARM1_INDEX;
-              break;
+                  nfixed = i - PARM1_INDEX;
+                  break;
+                }
             }
-        }
 
-      if (proxies)
-        {
-          generate_proxy(nfixed, nargs - PARM1_INDEX);
-        }
-      else if (wrappers)
-        {
-          generate_wrapper(nfixed, nargs - PARM1_INDEX);
-        }
-      else
-        {
-          g_stubstream = NULL;
-          generate_stub(nfixed, nargs - PARM1_INDEX);
-          if (g_stubstream != NULL)
+          if (lookup)
             {
-              fprintf(g_stubstream, "\n#endif /* __STUB_H */\n");
-              fclose(g_stubstream);
+              generate_lookup(nargs - PARM1_INDEX);
+            }
+          else if (proxies)
+            {
+              generate_proxy(nfixed, nargs - PARM1_INDEX);
+            }
+          else if (wrappers)
+            {
+              generate_wrapper(nfixed, nargs - PARM1_INDEX);
+            }
+          else
+            {
+              generate_stub(nfixed, nargs - PARM1_INDEX);
             }
         }
+
+      /* Close the CSV file */
+
+      fclose(stream);
+
+      /* Move to the next CSV file */
+
+      optind++;
     }
 
-  /* Close the CSV file */
+  if (g_stubstream != NULL)
+    {
+      fprintf(g_stubstream, "\n#endif /* __STUB_H */\n");
+      fclose(g_stubstream);
+    }
 
-  fclose(stream);
+  if (g_lookupstream != NULL)
+    {
+      fclose(g_lookupstream);
+    }
+
   return 0;
 }

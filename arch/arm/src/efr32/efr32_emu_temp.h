@@ -1,5 +1,5 @@
 /****************************************************************************
- * sched/task/task_getpid.c
+ * arch/arm/src/efr32/efr32_emu_temp.h
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -20,60 +20,46 @@
  *
  ****************************************************************************/
 
+#ifndef __ARCH_ARM_SRC_EFR32_EFR32_EMU_TEMP_H
+#define __ARCH_ARM_SRC_EFR32_EFR32_EMU_TEMP_H
+
 /****************************************************************************
  * Included Files
  ****************************************************************************/
 
-#include <sys/types.h>
-#include <unistd.h>
-#include <sched.h>
-#include <errno.h>
-
-#include "sched/sched.h"
-#include "task/task.h"
+#include <nuttx/config.h>
 
 /****************************************************************************
- * Public Functions
+ * Public Function Prototypes
  ****************************************************************************/
 
+#ifndef __ASSEMBLY__
+
+#ifdef __cplusplus
+extern "C"
+{
+#endif
+
 /****************************************************************************
- * Name: nxsched_getpid
+ * Name: efr32_emu_temp_register
  *
  * Description:
- *   Get the Process ID of the currently executing task.
+ *   Register the temperature sensor of the EMU, which measures the die, as
+ *   /dev/uorb/sensor_temp<devno>.
  *
- * Input parameters:
- *   None
+ * Input Parameters:
+ *   devno - The number of the topic: 0 for /dev/uorb/sensor_temp0
  *
  * Returned Value:
- *   Normally when called from user applications, nxsched_getpid() will
- *   return the Process ID of the currently executing task. that is,
- *   the main task for the task groups. There is no specification for
- *   any errors returned from nxsched_getpid().
+ *   Zero (OK) on success; a negated errno value on failure.
  *
  ****************************************************************************/
 
-pid_t nxsched_getpid(void)
-{
-  FAR struct tcb_s *rtcb;
-  pid_t ret = IDLE_PROCESS_ID;
+int efr32_emu_temp_register(int devno);
 
-  /* Get the TCB at the head of the ready-to-run task list.  That
-   * will usually be the currently executing task.  There is are two
-   * exceptions to this:
-   *
-   * Early in the start-up sequence, the ready-to-run list may be
-   * empty!  In this case, of course, the CPU0 start-up/IDLE thread with
-   * pid == 0 must be running, and
-   */
-
-  rtcb = this_task();
-  if (rtcb != NULL)
-    {
-      /* Yes.. Return the Process ID */
-
-      ret = rtcb->group->tg_pid;
-    }
-
-  return ret;
+#ifdef __cplusplus
 }
+#endif
+
+#endif /* __ASSEMBLY__ */
+#endif /* __ARCH_ARM_SRC_EFR32_EFR32_EMU_TEMP_H */

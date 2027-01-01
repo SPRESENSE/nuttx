@@ -21,15 +21,17 @@
 # ##############################################################################
 nuttx_add_kernel_library(wraps)
 
-list(TRANSFORM SYSCALLS PREPEND "${CMAKE_CURRENT_BINARY_DIR}/WRAP_")
-
-# generate files
-add_custom_command(
-  OUTPUT ${SYSCALLS}
-  COMMAND ${NUTTX_BINARY_DIR}/bin_host/mksyscall -w
-          ${CMAKE_CURRENT_LIST_DIR}/../syscall.csv
-  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
-  DEPENDS mksyscall)
+generate_syscall_files(
+  OUTPUT_VAR
+  GENERATED_WRAPS
+  MODE
+  WRAP
+  OUTPATH
+  ${CMAKE_CURRENT_BINARY_DIR}
+  ALL_SYSCALLS
+  ${SYSCALLS}
+  CSV_FILES
+  ${SYSCALLFILES})
 
 set(WRAP_LD_CMD "${CMAKE_BINARY_DIR}/syscall_wraps.ldcmd")
 
@@ -50,7 +52,7 @@ if(CONFIG_ARCH_SIM)
     COMMAND
       bash -c
       "sed -e '1,/WRAPOPTSTARTS/d' -e '/^#/d' -e 's/--wrap=/-Wl,--wrap=/g' ${WRAP_LD_CMD}tmp > ${WRAP_LD_CMD}"
-    DEPENDS ${CMAKE_CURRENT_LIST_DIR}/../syscall_wraps.h
+    DEPENDS ${CMAKE_CURRENT_LIST_DIR}/../syscall_wraps.h ${LOOKUPFILE}
     VERBATIM)
 
   add_custom_target(wrap_ld_cmd DEPENDS ${WRAP_LD_CMD})
@@ -64,7 +66,7 @@ else()
 
   nuttx_generate_preprocess_target(
     SOURCE_FILE ${CMAKE_CURRENT_LIST_DIR}/../syscall_wraps.h TARGET_FILE
-    ${SYSCALLWRAPS}tmp)
+    ${SYSCALLWRAPS}tmp DEPENDS ${LOOKUPFILE})
 
   add_custom_command(
     OUTPUT ${SYSCALLWRAPS}
@@ -79,4 +81,4 @@ else()
 endif()
 
 # add sources to target
-target_sources(wraps PRIVATE ${SYSCALLS})
+target_sources(wraps PRIVATE ${GENERATED_WRAPS})

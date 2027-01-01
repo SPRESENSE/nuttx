@@ -2088,9 +2088,18 @@ static int uvc_capture_thread(int argc, FAR char *argv[])
               if (dev->capture_callback)
                 {
                   struct timeval tv;
+                  irqstate_t flags;
+                  uint8_t result = 0;
 
                   gettimeofday(&tv, NULL);
-                  dev->capture_callback(0, 0, &tv, dev->capture_arg);
+                  flags = spin_lock_irqsave(&dev->buffer_lock);
+                  if (dev->buffer_addr != NULL)
+                    {
+                      result = EIO;
+                    }
+
+                  spin_unlock_irqrestore(&dev->buffer_lock, flags);
+                  dev->capture_callback(result, 0, &tv, dev->capture_arg);
                 }
 
               uvc_iso_restart(dev);
@@ -2851,6 +2860,7 @@ static int uvc_register(FAR struct uvc_priv_s *priv)
   priv->dev          = dev;
   dev->minor         = priv->minor;
   dev->imgdata.ops   = &g_uvc_imgdata_ops;
+  dev->imgdata.caps  = IMGDATA_CAP_DROP_FRAME;
   dev->imgsensor.ops = &g_uvc_imgsensor_ops;
 
   spin_lock_init(&dev->buffer_lock);

@@ -839,6 +839,12 @@ static const char *g_white_content_list[] =
   "zError",
 
   /* Ref:
+   * apps/system/curl/curl_main.c
+   */
+
+  "inflateInit2",
+
+  /* Ref:
    * apps/tee/libteec/optee_client/libteec/include/tee_client_api.h
    */
 
@@ -930,6 +936,16 @@ static const char *g_white_headers[] =
 
 static const char *g_white_files[] =
 {
+  /* Skip syscall file headers
+   * include/sys/syscall.h
+   * syscall/syscall_names.c
+   * syscall/syscall_stublookup.c
+   */
+
+  "sys/syscall.h",
+  "syscall_names.c",
+  "syscall_stublookup.c",
+
   /* Skip assembler file headers
    * Ref:
    * libs/libc/machine/arm/arm-acle-compat.h

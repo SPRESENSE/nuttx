@@ -1,5 +1,5 @@
 /****************************************************************************
- * sched/instrument/instrument.c
+ * include/nuttx/sensors/sc7u22.h
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -20,41 +20,68 @@
  *
  ****************************************************************************/
 
+#ifndef __INCLUDE_NUTTX_SENSORS_SC7U22_H
+#define __INCLUDE_NUTTX_SENSORS_SC7U22_H
+
 /****************************************************************************
  * Included Files
  ****************************************************************************/
 
-#include <nuttx/instrument.h>
+#include <nuttx/config.h>
+#include <nuttx/spi/spi.h>
 
 /****************************************************************************
- * External Definitions
+ * Public Types
  ****************************************************************************/
 
-#if CONFIG_SCHED_STACK_RECORD > 0
-extern struct instrument_s g_stack_monitor;
+/* Connects the handler to the data ready line of the chip and returns zero
+ * or a negated errno value.
+ */
+
+typedef int (*sc7u22_attach_t)(xcpt_t handler, FAR void *arg);
+
+/* Board support for the data ready line (INT1) of the chip. */
+
+struct sc7u22_config_s
+{
+  sc7u22_attach_t attach;
+};
+
+/****************************************************************************
+ * Public Function Prototypes
+ ****************************************************************************/
+
+#ifdef __cplusplus
+extern "C"
+{
 #endif
 
 /****************************************************************************
- * Public Functions
- ****************************************************************************/
-
-/****************************************************************************
- * Name: instrument_initialize
+ * Name: sc7u22_register
  *
  * Description:
- *   This function is called to initialize all the instrument functions
+ *   Register the SC7U22 as uORB accelerometer and gyroscope topics.  The
+ *   chip stops converting when a ready sample is not read in time, so the
+ *   driver takes every sample from its data ready interrupt, and the board
+ *   has to provide config->attach().
  *
  * Input Parameters:
- *   None
+ *   spi     - An instance of the SPI interface to use to communicate with
+ *             the SC7U22.  The driver selects the device with ID 0.
+ *   devno   - The device number of the topics, i.e. sensor_accel<n> and
+ *             sensor_gyro<n>
+ *   config  - Board support for the data ready line.  Must not be NULL.
  *
  * Returned Value:
- *   Does not return.
+ *   Zero (OK) on success; a negated errno value on failure.
  *
  ****************************************************************************/
 
-void instrument_initialize(void)
-{
-#if CONFIG_SCHED_STACK_RECORD > 0
-  instrument_register(&g_stack_monitor);
-#endif
+int sc7u22_register(FAR struct spi_dev_s *spi, uint8_t devno,
+                    FAR const struct sc7u22_config_s *config);
+
+#ifdef __cplusplus
 }
+#endif
+
+#endif /* __INCLUDE_NUTTX_SENSORS_SC7U22_H */

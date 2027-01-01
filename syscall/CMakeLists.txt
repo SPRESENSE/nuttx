@@ -19,13 +19,46 @@
 # the License.
 #
 # ##############################################################################
-# Parse CSV file to get expected output source files for each target
-file(STRINGS syscall.csv SYSCALLS)
-list(TRANSFORM SYSCALLS REPLACE "^\"([^,]+)\",.+" "\\1")
-list(TRANSFORM SYSCALLS APPEND ".c")
+include(nuttx_syscall_utils)
 
-# generate the host tool
-nuttx_build_host_target(mksyscall ${NUTTX_DIR}/tools/mksyscall.c)
+# Get all the system call CSV files
+set(SYSCALLFILES)
+list(APPEND SYSCALLFILES ${NUTTX_DIR}/syscall/syscall.csv)
+if(NOT CONFIG_LIB_SYSCALL_FILES STREQUAL "")
+  foreach(file IN LISTS CONFIG_LIB_SYSCALL_FILES)
+    list(APPEND SYSCALLFILES "${NUTTX_DIR}/${file}")
+  endforeach()
+endif()
+
+# Parse CSV file to get expected output source files for each target
+parse_syscall_csv(SYSCALLS ${SYSCALLFILES})
+
+if(CONFIG_LIB_SYSCALL_WRAPPER OR CONFIG_LIB_SYSCALL)
+  # generate the host tool
+  nuttx_build_host_target(mksyscall ${NUTTX_DIR}/tools/mksyscall.c)
+
+  # generate the syscall lookup table
+  generate_syscall_files(
+    OUTPUT_VAR
+    GENERATED_LOOKUP
+    MODE
+    LOOKUP
+    OUTPATH
+    ${CMAKE_CURRENT_BINARY_DIR}
+    CSV_FILES
+    ${SYSCALLFILES})
+
+  set(LOOKUPFILE "${CMAKE_BINARY_DIR}/include/syscall_lookup.h")
+  add_custom_command(
+    OUTPUT ${LOOKUPFILE}
+    COMMAND cp ${CMAKE_CURRENT_BINARY_DIR}/syscall_lookup.h ${LOOKUPFILE}
+    DEPENDS ${GENERATED_LOOKUP}
+    COMMENT "Copying syscall_lookup.h to include"
+    VERBATIM)
+
+  add_custom_target(syscall_lookup_header DEPENDS ${LOOKUPFILE})
+  add_dependencies(nuttx_context syscall_lookup_header)
+endif()
 
 if(CONFIG_LIB_SYSCALL)
   # The proxies trap into the kernel with sys_callN(), which a flat build does
